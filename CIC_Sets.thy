@@ -223,4 +223,45 @@ next
   ultimately show ?thesis using Suc by (simp add: sortV_def)
 qed
 
+section \<open>Dependent pairs\<close>
+
+text \<open>
+  Structures are interpreted by dependent pairs. The universes are closed under them: a second
+  AXIOM, which holds of the universes that the first one describes.
+\<close>
+axiomatization where
+  U_Sigma: "A \<in> elts (U n) \<Longrightarrow> (\<And>a. a \<in> elts A \<Longrightarrow> B a \<in> elts (U n)) \<Longrightarrow>
+            VSigma A B \<in> elts (U n)"
+
+lemma sortV_mono: "m \<le> n \<Longrightarrow> 0 < n \<Longrightarrow> x \<in> elts (sortV m) \<Longrightarrow> x \<in> elts (sortV n)"
+proof -
+  assume mn: "m \<le> n" and n: "0 < n" and x: "x \<in> elts (sortV m)"
+  from n obtain n' where n': "n = Suc n'" by (cases n) auto
+  show ?thesis
+  proof (cases m)
+    case 0
+    with x have "x \<in> elts Props" by (simp add: sortV_def)
+    then have "x \<in> elts (U n')" using Props_in_U U_elem by blast
+    with n' show ?thesis by (simp add: sortV_def)
+  next
+    case (Suc m')
+    with x mn n' show ?thesis by (auto simp: sortV_def intro: U_mem_mono[rotated])
+  qed
+qed
+
+lemma sortV_one: "0 < n \<Longrightarrow> 1 \<in> elts (sortV n)"
+proof -
+  assume "0 < n"
+  moreover have "1 \<in> elts (sortV 0)" by (simp add: sortV_def Props_def)
+  ultimately show ?thesis using sortV_mono[of 0 n 1] by simp
+qed
+
+lemma sortV_Sigma:
+  assumes "0 < n" "A \<in> elts (sortV n)" "\<And>a. a \<in> elts A \<Longrightarrow> B a \<in> elts (sortV n)"
+  shows "VSigma A B \<in> elts (sortV n)"
+  using assms by (cases n) (simp_all add: sortV_def U_Sigma)
+
+lemma aapp_alam_out: "a \<notin> elts A \<Longrightarrow> aapp (alam A f) a = 0"
+  by (rule V_equalityI) (auto simp: elts_aapp elts_alam)
+
 end

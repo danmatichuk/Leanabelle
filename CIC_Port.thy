@@ -1,5 +1,5 @@
 theory CIC_Port
-  imports CIC_SRun CIC_Model_Defs
+  imports CIC_SRun CIC_Model_Ext
 begin
 
 text \<open>
@@ -26,7 +26,7 @@ definition base_model :: model where
        else if c = ''Nat.rec'' then natrecV (hd ns) else if c = ''Eq'' then eqV (hd ns)
        else if c = ''Eq.refl'' then 0 else if c = ''Eq.rec'' then eqrecV (hd ns) (hd (tl ns))
        else 0),
-     m_proj = (\<lambda>_ _ _. 0),
+     m_proj = (\<lambda>_. projV),
      m_lit = (\<lambda>l. case l of literal.Nat n \<Rightarrow> ord_of_nat n | _ \<Rightarrow> 0)\<rparr>"
 
 lemma base_dom: "s_const base_senv c = Some x \<Longrightarrow> c \<in> base_names"
@@ -49,6 +49,8 @@ proof (intro conjI)
     unfolding defs_ok_def using base_dom by (auto simp: base_senv_def)
   show "closed_env base_senv"
     unfolding closed_env_def using base_dom by (auto simp: base_senv_def)
+  show "structs_ok base_model base_senv"
+    by (simp add: structs_ok_def base_model_def base_senv_def)
 qed
 
 theorem inv_port:

@@ -187,8 +187,8 @@ definition has_type :: "senv \<Rightarrow> name \<Rightarrow> name list \<Righta
   "has_type C c ps e \<equiv> \<exists>\<tau>. s_const C c = Some (ps, \<tau>) \<and> Rep_tm \<tau> = e"
 
 text \<open>
-  The environment declares \<open>Nat\<close> and \<open>Eq\<close> as expected, does not unfold any of their constants,
-  and has no structures.
+  The environment declares \<open>Nat\<close> and \<open>Eq\<close> as expected and does not unfold any of their
+  constants.
 \<close>
 definition base_env :: "senv \<Rightarrow> bool" where
   "base_env C \<equiv>
@@ -196,7 +196,7 @@ definition base_env :: "senv \<Rightarrow> bool" where
      has_type C ''Nat.succ'' [] succ_ty \<and> has_type C ''Nat.rec'' [''u''] natrec_ty \<and>
      has_type C ''Eq'' [''u_1''] eq_ty \<and> has_type C ''Eq.refl'' [''u_1''] eqrefl_ty \<and>
      has_type C ''Eq.rec'' [''u'', ''u_1''] eqrec_ty \<and>
-     (\<forall>c \<in> base_names. s_defn C c = None) \<and> s_struct C = Map.empty"
+     (\<forall>c \<in> base_names. s_defn C c = None)"
 
 text \<open>The model gives the constants of \<open>Nat\<close> and \<open>Eq\<close> the values above.\<close>
 definition base_vals :: "model \<Rightarrow> bool" where
@@ -465,8 +465,23 @@ definition defs_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
      (\<forall>c ps v h us \<sigma> \<rho>. s_defn C c = Some (ps, v, h) \<longrightarrow> length us = length ps \<longrightarrow>
         m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v)"
 
+text \<open>The conditions on projections.\<close>
+definition projs_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
+  "projs_ok M C \<equiv>
+     (\<forall>S ctor np nf ps cty us as i T s \<tau> \<sigma> \<rho>.
+        s_struct C S = Some (ctor, np, nf) \<longrightarrow> s_const C ctor = Some (ps, cty) \<longrightarrow>
+        length us = length ps \<longrightarrow> length as = np \<longrightarrow> i < nf \<longrightarrow>
+        tforalls as (tInstL ps us cty) = Some T \<longrightarrow> tproj_type S s 0 i T = Some \<tau> \<longrightarrow>
+        sem M \<sigma> \<rho> s \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as)) \<longrightarrow>
+        m_proj M S i (sem M \<sigma> \<rho> s) \<in> elts (sem M \<sigma> \<rho> \<tau>)) \<and>
+     (\<forall>S ctor np nf ps cty us as i \<sigma> \<rho>.
+        s_struct C S = Some (ctor, np, nf) \<longrightarrow> s_const C ctor = Some (ps, cty) \<longrightarrow>
+        length us = length ps \<longrightarrow> length as = np + nf \<longrightarrow> i < nf \<longrightarrow>
+        sem_spine M \<sigma> \<rho> (tInstL ps us cty) as \<longrightarrow>
+        m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i)))"
+
 theorem smodel_base:
-  assumes bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C"
+  assumes bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and pr: "projs_ok M C"
   shows "smodel M C"
 proof
   fix c ps \<tau> \<sigma> \<rho> and us :: "level list"
@@ -507,6 +522,21 @@ next
     "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
   from eqrec_app[OF bv be this]
   show "sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)" .
-qed (use be in \<open>simp_all add: base_env_def\<close>)
+next
+  fix S ctor np nf ps cty as i T s \<tau> \<sigma> \<rho> and us :: "level list"
+  assume "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
+    "length us = length ps" "length as = np" "i < nf"
+    "tforalls as (tInstL ps us cty) = Some T" "tproj_type S s 0 i T = Some \<tau>"
+    "sem M \<sigma> \<rho> s \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))"
+  with pr show "m_proj M S i (sem M \<sigma> \<rho> s) \<in> elts (sem M \<sigma> \<rho> \<tau>)"
+    unfolding projs_ok_def by blast
+next
+  fix S ctor np nf ps cty as i \<sigma> \<rho> and us :: "level list"
+  assume a: "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
+    "length us = length ps" "length as = np + nf" "i < nf"
+    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
+  from pr[unfolded projs_ok_def, THEN conjunct2, rule_format, OF a]
+  show "m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i))" .
+qed
 
 end
