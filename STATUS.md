@@ -129,6 +129,15 @@ result.
   constructors (default 8; `declare [[lean_share_min = n]]`, 0 for none) gets a constant of its
   own. On `natlib6`, import + setup + one `port` call: 44 s without sharing, 30 s at 2 or 8,
   38 s at 32 (one run each). The test session went from 2:06 to 1:19.
+- **Where evaluation time goes** (measured on `natlib6`): compiling the checker itself takes
+  0.1 s, so precompiling it would gain nothing. The code generator translates the
+  environment's constants into its intermediate program, about 6.5 s, and keeps the result only
+  for the exact theory it was made in; a second evaluation in the same theory takes 0.8 s. So
+  every command that evaluates after the theory has changed pays the translation again.
+  `Lean_Setup.setup_port b path specs` therefore does setup and porting in one step, with all
+  evaluation before anything is added to the theory; a separate `Lean_Port.port` later costs
+  one more translation. (`code_reflect` is not usable here: it refuses types with an abstract
+  code representation, and `nat`, `name` and `tm` have one.)
 - **Sessions** (`ROOT`): the theories are in four directories, one session each, so that a
   change rebuilds only what lies above it.
   - `Base/` (`CIC_Base`, image, about 50 s): type theory, both checkers with their soundness

@@ -16,6 +16,11 @@
         HOL (b_ops), so that ported theorems are stated with those.
     After that, Lean_Port.port with b_inv carries definitions and theorems over.
 
+    setup_port b path specs: the same, and ports specs as Lean_Port.port does. This is faster
+    than a separate call: the code generator translates an environment anew in every theory
+    that evaluates something, which is most of the time spent, and here all evaluation happens
+    before anything is added to the theory.
+
     Generating code for an environment is what takes time. So everything is defined first; then
     one evaluation reads off all that is needed from the environment, and one more proves all
     that is proved by evaluation, as a single conjunction. That includes what porting the
@@ -25,6 +30,8 @@
 signature LEAN_SETUP =
 sig
   val setup: binding -> string -> local_theory -> local_theory
+  val setup_port: binding -> string -> (Lean_Port.kind * string * binding) list ->
+    local_theory -> local_theory
 end;
 
 structure Lean_Setup: LEAN_SETUP =
@@ -96,7 +103,7 @@ fun port_operations inv const_names b eqs lthy =
       lthy' |> Local_Theory.note ((bn "ops", @{attributes [lean_ops]}), ops) |> snd
   end;
 
-fun setup b path lthy0 =
+fun setup_port b path ports lthy0 =
   let
     val name = Binding.name_of b;
     fun bn s = Binding.suffix_name ("_" ^ s) b;
@@ -164,7 +171,8 @@ fun setup b path lthy0 =
          read ("Some (Rep_tm (snd (snd " ^ nm "ax" ^ ")))")]
       else [];
     val env_tm = read (nm "env");
-    val op_specs = map (fn (kind, c, _) => (kind, c)) (operation_specs const_names b);
+    val n_ops = length (operation_specs const_names b);
+    val op_specs = map (fn (kind, c, _) => (kind, c)) (operation_specs const_names b @ ports);
     val op_tms = Lean_Port.lookup_terms env_tm op_specs;
     val lookup_tms = conn_tms @ ax_tms @ op_tms;
     val left_tm =
@@ -286,7 +294,10 @@ fun setup b path lthy0 =
     lthy
     |> Local_Theory.note ((bn "inv", []), [inv]) |> snd
     |> Local_Theory.note ((bn "connectives", @{attributes [lean_emb]}), rules @ ex_rules) |> snd
-    |> port_operations inv const_names b (map #1 op_goals ~~ op_eqs)
+    |> port_operations inv const_names b (take n_ops (map #1 op_goals ~~ op_eqs))
+    |> Lean_Port.port_with inv ports (drop n_ops (map #1 op_goals ~~ op_eqs))
   end;
+
+fun setup b path = setup_port b path [];
 
 end;

@@ -44,11 +44,11 @@ section \<open>Powers, minimum and maximum, divisibility, predecessor\<close>
 
 text \<open>\<open>export/natlib7.sexp\<close>, written by \<open>lean/NatLib7.lean\<close>.\<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>N7\<close> "../export/natlib7.sexp"\<close>
+text \<open>Setup and porting in one step, which is faster.\<close>
 
 local_setup \<open>
   let open Lean_Port in
-    port @{thm N7_inv}
+    Lean_Setup.setup_port \<^binding>\<open>N7\<close> "../export/natlib7.sexp"
      [(Theorem, "Nat.pow_succ", \<^binding>\<open>pow_succ\<close>),
       (Theorem, "Nat.pow_le_pow_left", \<^binding>\<open>pow_le_pow_left\<close>),
       (Theorem, "Nat.min_comm", \<^binding>\<open>min_comm\<close>),
