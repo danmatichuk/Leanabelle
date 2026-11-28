@@ -50,7 +50,98 @@ def Bool.rec.{u} {motive : Impl.Bool → Sort u} (f : motive Impl.Bool.false)
 
 end Impl
 
+namespace Impl
+
+def True.rec.{u} {motive : Impl.True → Sort u} (intro : motive Impl.True.intro)
+    (t : Impl.True) : motive t := intro
+
+def Iff.mp {a b : Prop} (self : Impl.Iff a b) : a → b := self (a → b) (fun x _ => x)
+def Iff.mpr {a b : Prop} (self : Impl.Iff a b) : b → a := self (b → a) (fun _ y => y)
+def Iff.rec.{u} {a b : Prop} {motive : Impl.Iff a b → Sort u}
+    (intro : (mp : a → b) → (mpr : b → a) → motive (Impl.Iff.intro mp mpr))
+    (t : Impl.Iff a b) : motive t := intro (Impl.Iff.mp t) (Impl.Iff.mpr t)
+
+def And (a b : Prop) : Prop := ∀ p : Prop, (a → b → p) → p
+def And.intro {a b : Prop} (left : a) (right : b) : Impl.And a b := fun _ k => k left right
+def And.left {a b : Prop} (self : Impl.And a b) : a := self a (fun x _ => x)
+def And.right {a b : Prop} (self : Impl.And a b) : b := self b (fun _ y => y)
+def And.rec.{u} {a b : Prop} {motive : Impl.And a b → Sort u}
+    (intro : (left : a) → (right : b) → motive (Impl.And.intro left right))
+    (t : Impl.And a b) : motive t := intro (Impl.And.left t) (Impl.And.right t)
+
+/- Lean's `casesOn` of a structure uses primitive projections, which are not available for
+   a structure in `Prop` that is implemented here. -/
+def Iff.casesOn.{u} {a b : Prop} {motive : Impl.Iff a b → Sort u} (t : Impl.Iff a b)
+    (intro : (mp : a → b) → (mpr : b → a) → motive (Impl.Iff.intro mp mpr)) : motive t :=
+  intro (Impl.Iff.mp t) (Impl.Iff.mpr t)
+def And.casesOn.{u} {a b : Prop} {motive : Impl.And a b → Sort u} (t : Impl.And a b)
+    (intro : (left : a) → (right : b) → motive (Impl.And.intro left right)) : motive t :=
+  intro (Impl.And.left t) (Impl.And.right t)
+
+def Or (a b : Prop) : Prop := ∀ p : Prop, (a → p) → (b → p) → p
+def Or.inl {a b : Prop} (h : a) : Impl.Or a b := fun _ f _ => f h
+def Or.inr {a b : Prop} (h : b) : Impl.Or a b := fun _ _ g => g h
+def Or.rec {a b : Prop} {motive : Impl.Or a b → Prop}
+    (inl : ∀ h : a, motive (Impl.Or.inl h)) (inr : ∀ h : b, motive (Impl.Or.inr h))
+    (t : Impl.Or a b) : motive t := t (motive t) (fun h => inl h) (fun h => inr h)
+
+def Exists.{u} {α : Sort u} (p : α → Prop) : Prop := ∀ q : Prop, (∀ x, p x → q) → q
+def Exists.intro.{u} {α : Sort u} {p : α → Prop} (w : α) (h : p w) : Impl.Exists p :=
+  fun _ k => k w h
+def Exists.rec.{u} {α : Sort u} {p : α → Prop} {motive : Impl.Exists p → Prop}
+    (intro : ∀ (w : α) (h : p w), motive (Impl.Exists.intro w h))
+    (t : Impl.Exists p) : motive t := t (motive t) (fun w h => intro w h)
+
+/- Heterogeneous equality: the types are equal, and the values are equal along that equation. -/
+def HEq.{u} {α : Sort u} (a : α) {β : Sort u} (b : β) : Prop :=
+  ∀ p : Prop, ((h : α = β) → cast h a = b → p) → p
+def HEq.refl.{u} {α : Sort u} (a : α) : Impl.HEq a a := fun _ k => k rfl rfl
+noncomputable def HEq.rec.{u_1, u} {α : Sort u} {a : α}
+    {motive : {β : Sort u} → (b : β) → Impl.HEq a b → Sort u_1}
+    (refl : motive a (Impl.HEq.refl a)) {β : Sort u} {b : β} (t : Impl.HEq a b) : motive b t := by
+  have h : α = β := t (α = β) (fun h _ => h)
+  subst h
+  have e : cast rfl a = b := t (cast rfl a = b) (fun _ e => e)
+  subst e
+  exact refl
+
+/- Recursors of structures, by projections. -/
+
+def PUnit.rec.{u_1, u} {motive : _root_.PUnit.{u} → Sort u_1} (unit : motive _root_.PUnit.unit)
+    (t : _root_.PUnit.{u}) : motive t := unit
+
+def PProd.rec.{u_1, u, v} {α : Sort u} {β : Sort v} {motive : _root_.PProd α β → Sort u_1}
+    (mk : (fst : α) → (snd : β) → motive ⟨fst, snd⟩) (t : _root_.PProd α β) : motive t :=
+  mk t.1 t.2
+
+def PSigma.rec.{u_1, u, v} {α : Sort u} {β : α → Sort v} {motive : _root_.PSigma β → Sort u_1}
+    (mk : (fst : α) → (snd : β fst) → motive ⟨fst, snd⟩) (t : _root_.PSigma β) : motive t :=
+  mk t.1 t.2
+
+/- `Decidable p`: a `Bool` with a proof of `p` or of its negation. -/
+
+def Decidable (p : Prop) : Type :=
+  _root_.PSigma (fun b : _root_.Bool => @_root_.Bool.rec (fun _ => Prop) (¬ p) p b)
+def Decidable.isFalse {p : Prop} (h : ¬ p) : Impl.Decidable p := ⟨false, h⟩
+def Decidable.isTrue {p : Prop} (h : p) : Impl.Decidable p := ⟨true, h⟩
+noncomputable def Decidable.rec.{u} {p : Prop} {motive : Impl.Decidable p → Sort u}
+    (isFalse : (h : ¬ p) → motive (Impl.Decidable.isFalse h))
+    (isTrue : (h : p) → motive (Impl.Decidable.isTrue h))
+    (t : Impl.Decidable p) : motive t :=
+  @_root_.Bool.rec
+    (fun b => (h : @_root_.Bool.rec (fun _ => Prop) (¬ p) p b) → motive ⟨b, h⟩)
+    (fun h => isFalse h) (fun h => isTrue h) t.1 t.2
+
+end Impl
+
 /-- What to export along with the targets. -/
 def implRoots : List Lean.Name :=
-  [``Impl.True, ``Impl.True.intro, ``Impl.False, ``Impl.False.rec, ``Impl.Iff, ``Impl.Iff.intro,
-   ``ImplAux.BoolP, ``Impl.Bool, ``Impl.Bool.false, ``Impl.Bool.true, ``Impl.Bool.rec]
+  [``Impl.True, ``Impl.True.intro, ``Impl.True.rec, ``Impl.False, ``Impl.False.rec,
+   ``Impl.Iff, ``Impl.Iff.intro, ``Impl.Iff.mp, ``Impl.Iff.mpr, ``Impl.Iff.rec,
+   ``Impl.And, ``Impl.And.intro, ``Impl.And.left, ``Impl.And.right, ``Impl.And.rec,
+   ``Impl.And.casesOn, ``Impl.Iff.casesOn, ``Impl.HEq, ``Impl.HEq.refl, ``Impl.HEq.rec,
+   ``Impl.Or, ``Impl.Or.inl, ``Impl.Or.inr, ``Impl.Or.rec,
+   ``Impl.Exists, ``Impl.Exists.intro, ``Impl.Exists.rec,
+   ``ImplAux.BoolP, ``Impl.Bool, ``Impl.Bool.false, ``Impl.Bool.true, ``Impl.Bool.rec,
+   ``Impl.PUnit.rec, ``Impl.PProd.rec, ``Impl.PSigma.rec,
+   ``Impl.Decidable, ``Impl.Decidable.isFalse, ``Impl.Decidable.isTrue, ``Impl.Decidable.rec]

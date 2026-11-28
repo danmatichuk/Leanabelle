@@ -103,7 +103,8 @@ definition ddecl_of :: "cenv \<Rightarrow> decl \<Rightarrow> ddecl" where
 
 text \<open>
   The same for a list of definitions and structures. Of the declarations without a body:
-  \<^item> one that has an implementation is a definition: the body is that of the declaration
+  \<^item> one that has an implementation is a definition (this also overrides a body that Lean
+    gives, as for the projections of structures in \<open>Prop\<close>): the body is that of the declaration
     \<open>Impl.c\<close> for a constant \<open>c\<close>, with the prefix removed from the constants in it (this is how
     inductive types other than \<open>Nat\<close>, \<open>Eq\<close> and structures come in: their constants are
     implemented on the Lean side, and the implementation is checked against Lean's types here);
@@ -134,15 +135,15 @@ definition unimpl :: "name \<Rightarrow> name" where
 definition item_of :: "cenv \<Rightarrow> (name \<rightharpoonup> expr) \<Rightarrow> decl \<Rightarrow> item option" where
   "item_of C bodies d = (case d of (nm, ty, v) \<Rightarrow>
      if is_impl nm \<and> c_const C (unimpl nm) \<noteq> None then None
-     else (case v of
-        Some v \<Rightarrow> Some (Def (unimpl nm, (case c_const C nm of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []),
-          the_tm (rename_consts unimpl ty), the_tm (rename_consts unimpl v),
-          map_option (\<lambda>(ps, v, h). h) (c_defn C nm)))
-      | None \<Rightarrow> (case (bodies (''Impl.'' @ nm), c_const C nm) of
-          (Some body, Some (ps, _)) \<Rightarrow>
-            Some (Def (nm, ps, the_tm ty, the_tm (rename_consts unimpl body),
-              map_option (\<lambda>(ps, v, h). h) (c_defn C (''Impl.'' @ nm))))
-        | _ \<Rightarrow> (case c_struct C nm of
+     else (case (bodies (''Impl.'' @ nm), c_const C nm) of
+        (Some body, Some (ps, _)) \<Rightarrow>
+          Some (Def (nm, ps, the_tm ty, the_tm (rename_consts unimpl body),
+            map_option (\<lambda>(ps, v, h). h) (c_defn C (''Impl.'' @ nm))))
+      | _ \<Rightarrow> (case v of
+          Some v \<Rightarrow> Some (Def (unimpl nm, (case c_const C nm of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []),
+            the_tm (rename_consts unimpl ty), the_tm (rename_consts unimpl v),
+            map_option (\<lambda>(ps, v, h). h) (c_defn C nm)))
+        | None \<Rightarrow> (case c_struct C nm of
             Some (ctor, np, nf) \<Rightarrow> (case (c_const C nm, c_const C ctor) of
                 (Some (ps, _), Some (_, cty)) \<Rightarrow>
                   Some (Struct (nm, ctor, ps, the_tm ty, the_tm cty, np, nf))

@@ -35,19 +35,6 @@ definition n3_name :: "integer \<Rightarrow> String.literal" where
 definition "n3_len = integer_of_nat (length n3_seq)"
 definition "n3_left = map (String.implode \<circ> hd \<circ> item_names) (snd n3_sorted2)"
 
-definition "n3_len_all = integer_of_nat (length n3_all)"
-definition "n3_len1 = integer_of_nat (length n3_items1)"
-
-ML \<open>
-  fun timed name f =
-    let val start = Timing.start ();
-        val r = \<^try>\<open>string_of_int (Timeout.apply (Time.fromSeconds 20) f ())
-          catch Timeout.TIMEOUT _ => "TIMEOUT"\<close>
-    in writeln (name ^ ": " ^ r ^ " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)") end;
-  val _ = timed "all" (fn () => @{code n3_len_all});
-  val _ = timed "items1" (fn () => @{code n3_len1});
-\<close>
-
 ML \<open>
   val n = @{code n3_len};
   val _ = writeln ("not placed: " ^ commas (@{code n3_left}));

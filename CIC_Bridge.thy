@@ -71,7 +71,7 @@ definition EMB :: "V \<Rightarrow> V \<Rightarrow> ('a \<Rightarrow> V) \<Righta
   "EMB v T e a \<equiv> tyemb T e \<and> v = e a"
 
 definition PRP :: "V \<Rightarrow> bool \<Rightarrow> bool" where
-  "PRP P Q \<equiv> (P \<noteq> 0) = Q"
+  "PRP P Q \<equiv> P \<in> elts Props \<and> (P \<noteq> 0) = Q"
 
 lemma PRP_D: "v \<in> elts P \<Longrightarrow> PRP P Q \<Longrightarrow> Q"
   by (auto simp: PRP_def)
@@ -160,11 +160,13 @@ lemma PRP_all:
   assumes A: "tyemb A eA" and b: "\<And>x a. EMB x A eA a \<Longrightarrow> PRP (F x) (Q a)"
   shows "PRP (aPi A F) (\<forall>a. Q a)"
 proof -
-  have "(F (eA a) \<noteq> 0) = Q a" for a
+  have 1: "F (eA a) \<in> elts Props \<and> (F (eA a) \<noteq> 0) = Q a" for a
     using b[of "eA a" a] A by (simp add: EMB_def PRP_def)
-  moreover have "elts A = range eA" using A by (simp add: tyemb_def)
+  have el: "elts A = range eA" using A by (simp add: tyemb_def)
   then have "(\<forall>x \<in> elts A. F x \<noteq> 0) = (\<forall>a. F (eA a) \<noteq> 0)" by auto
-  ultimately show ?thesis by (simp add: PRP_def aPi_nonempty)
+  moreover have "aPi A F \<in> elts Props"
+    by (rule aPi_Props_mem) (use 1 el in auto)
+  ultimately show ?thesis using 1 by (simp add: PRP_def aPi_nonempty)
 qed
 
 lemma PRP_imp:
@@ -172,7 +174,9 @@ lemma PRP_imp:
   shows "PRP (aPi P (\<lambda>_. Q)) (p \<longrightarrow> q)"
 proof -
   have "(\<forall>x \<in> elts P. Q \<noteq> 0) = (P \<noteq> 0 \<longrightarrow> Q \<noteq> 0)" by (auto simp: V_nonempty[of P])
-  with assms show ?thesis by (simp add: PRP_def aPi_nonempty)
+  moreover have "aPi P (\<lambda>_. Q) \<in> elts Props"
+    by (rule aPi_Props_mem) (use assms in \<open>simp add: PRP_def\<close>)
+  ultimately show ?thesis using assms by (simp add: PRP_def aPi_nonempty)
 qed
 
 lemma PRP_eq:

@@ -32,7 +32,9 @@ result.
     constant, without an equation (its properties come from ported theorems);
   - `Lean_Port.theorem`: a Lean theorem becomes a HOL theorem.
   Covered in statements: `Nat`, functions between covered types, `Nat.zero`, `Nat.succ`,
-  `Nat.rec` with a constant motive, `Eq`, universal quantification and implication.
+  `Nat.rec` with a constant motive, `Eq`, universal quantification and implication; and, with
+  rules that are stated once per environment (`CIC_Axioms.thy`, see `Test_NatLib4.thy`):
+  `False`, `True`, `And`, `Or`, `Iff`, `Exists`.
 - **Ported results**
   - `Port_Thm.thy` (from `lean/Port.lean`): `myadd`, `mydouble`, and `myadd_comm`,
     `myadd_assoc`, `mydouble_congr`.
@@ -47,14 +49,25 @@ result.
     whose proofs use `True`, `Iff` and the axiom `propext`.
   - `Test_NatLib3.thy` (from `lean/NatLib3.lean`): `Nat.succ_ne_zero`, as
     `Suc n = 0 ==> False`. Its proof uses `False.rec` and `Bool.rec`.
+  - `Test_NatLib4.thy` (from `lean/NatLib4.lean`): `Nat.succ.inj`, `Nat.add_left_cancel`,
+    `Nat.mul_eq_zero` (one direction), `Nat.exists_eq_succ_of_ne_zero`, `Nat.add_eq_zero_iff`
+    (one direction), with `∨`, `∧` and `∃` in the statements. The cone has 147 items; they
+    check in about 1 s once compiled.
 - **Inductive types by implementation** (`lean/Impl.lean`): a non-recursive inductive type is
   not modelled as such. Its constants are implemented by ordinary definitions on the Lean side,
   in the namespace `Impl`, and each implementation is checked here against the type that Lean
   gives to the constant. Nothing about them is trusted: a wrong implementation fails the check.
-  - Propositions by their impredicative encodings: `True`, `False`, `Iff` (for example
+  - Propositions by their impredicative encodings: `True`, `False`, `Iff`, `And`, `Or`,
+    `Exists`, `HEq`, with constructors and recursors (for example
     `Impl.True := ∀ p : Prop, p → p`).
-  - Large elimination (`False.rec`) by a cast along an equation between types.
-  - `Bool` as the numbers below two, with `Bool.rec` by `Nat.rec`.
+  - Large elimination (`False.rec`, `And.rec`, `HEq.rec`) by proof irrelevance, or by a cast
+    along an equation between types.
+  - `Bool` as the numbers below two, with `Bool.rec` by `Nat.rec`; `Decidable p` as a `Bool`
+    with a proof.
+  - Recursors of structures (`PUnit.rec`, `PProd.rec`, `PSigma.rec`) by projections.
+  - Projections of structures in `Prop`: the projection functions (`And.left`, `Iff.mp`) and
+    `casesOn` are implemented too, overriding Lean's bodies, which use primitive projections.
+    A primitive projection on such a structure elsewhere in a term is still rejected.
   - The items of an export are sorted by dependency (`sort_items`), since implementations use
     constants that the export lists later.
 - **Structure eta** in the semantic checker (`s_struct_eta`), proved sound: two terms of a
@@ -77,7 +90,8 @@ result.
 ### What does not work yet
 
 - Inductive types other than `Nat`, `Eq`, structures, and those implemented in `lean/Impl.lean`:
-  `List`, `Option`, `Or`, `Exists`, `And`, `Decidable`, `Nat.le` and so on.
+  `List`, `Option`, `Sum`, `Nat.le` and so on.
+- The rules that relate the connectives to HOL's are registered by hand in each test theory.
 - Recursors of structures (`PProd.rec` and so on) are dropped from the environment; a
   declaration that uses one is rejected.
 - Statements have to be put in terms of constants whose types have HOL counterparts. A statement
@@ -90,28 +104,27 @@ result.
 
 ## Plan
 
-1. **More inductive types by implementation**
-   - `Or`, `Exists`, `And` (type, constructors, recursors); `Decidable`, `Option`, `Sum` and
-     similar as subtypes or pairs over `Bool`, in the way `Bool` sits over `Nat`.
-   - Recursors of structures (`PProd.rec` and so on) by projections, now that the checker has
-     structure eta. Projections of structures in `Prop` (`And.left`, `Iff.mp`) need separate
-     care: the checker and the model know projections only for modelled structures.
-   - Recursive types (`List`) cannot be implemented this way without an encoding over `Nat`.
-   - `Nat.le`: modelled by hand as the one recursive family, or avoided by wrapping statements
-     with a characterisation.
+No specific target has been named yet, so the order follows what Lean's `Nat` library needs.
 
-2. **Further data types, on demand**
-   - `List`, `Option`, `Bool`, `Decidable`: each needs a value, recursor equations and a built-in
-     recursor step. After two or three by hand, decide whether a generic schema for inductive
-     types is worth formalising.
+Steps 1 to 3 of the previous plan (remaining connectives, structure recursors, `Decidable`,
+projections of structures in `Prop`, bridge rules for the connectives) are done.
 
-3. **Bridge**
-   - Type classes in statements: describe an instance applied to `Nat` by the HOL operation, so
-     that wrappers on the Lean side are no longer needed.
-   - Universe-polymorphic and type-polymorphic constants.
+1. **`Nat.le` and order theorems**
+   - First attempt: implement `Nat.le n m` as `∃ k, n + k = m` on the Lean side; `Nat.le.rec` is
+     the hard part. Otherwise model it by hand like `Nat` and `Eq`. `Nat.le_trans` also needs
+     `HEq`.
 
-4. **Performance, when needed**
-   - Add the cache to the semantic checker through the code generator, leaving the HOL definitions
-     as they are.
-   - `Lean_Port.port` consults the environment once for a list of declarations; what remains
-     is about 1 s per declaration on the 97-item environment.
+2. **Type classes in statements**
+   - Register the connective rules automatically instead of by hand per environment.
+   - Describe an instance applied at `Nat` by the HOL operation, so that wrappers on the Lean
+     side (`nadd n m := n + m` with its equations) are no longer needed. Mostly ML work in
+     `lean_port.ML`.
+
+3. **Speed**
+   - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
+     Compile once per theory and reuse.
+   - The semantic checker has no cache; nothing has needed it yet.
+
+4. **Recursive data types** (`List` first)
+   - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive
+     types. Deferred until a target needs it.
