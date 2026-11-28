@@ -256,6 +256,15 @@ proof -
   ultimately show ?thesis using sortV_mono[of 0 n 1] by simp
 qed
 
+lemma sortV_one': "1 \<in> elts (sortV n)"
+proof (cases "n = 0")
+  case True
+  then show ?thesis by (simp add: sortV_def Props_def)
+next
+  case False
+  then show ?thesis by (simp add: sortV_one)
+qed
+
 lemma sortV_Sigma:
   assumes "0 < n" "A \<in> elts (sortV n)" "\<And>a. a \<in> elts A \<Longrightarrow> B a \<in> elts (sortV n)"
   shows "VSigma A B \<in> elts (sortV n)"

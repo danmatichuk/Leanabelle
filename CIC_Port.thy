@@ -1,5 +1,5 @@
 theory CIC_Port
-  imports CIC_SRun CIC_Model_Ext
+  imports CIC_SRun CIC_Struct_Ext
 begin
 
 text \<open>
@@ -57,6 +57,10 @@ theorem inv_port:
   "ok_all base_senv ds \<Longrightarrow> inv (foldl add1 base_model ds) (foldl ext1 base_senv ds)"
   by (rule inv_all[OF inv_base])
 
+theorem inv_port_items:
+  "ok_items base_senv is \<Longrightarrow> inv (foldl add_item base_model is) (foldl ext_item base_senv is)"
+  by (rule inv_items[OF inv_base])
+
 text \<open>What the invariant says about a constant without universe parameters.\<close>
 
 lemma defs_okD1:
@@ -96,5 +100,21 @@ definition ddecl_of :: "cenv \<Rightarrow> decl \<Rightarrow> ddecl" where
      (nm, (case c_const C nm of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []), the_tm ty,
       the_tm (case v of Some v \<Rightarrow> v | None \<Rightarrow> Sort level.Zero),
       map_option (\<lambda>(ps, v, h). h) (c_defn C nm)))"
+
+text \<open>
+  The same for a list of definitions and structures. Of the declarations without a body, the
+  structures are kept (constructors come with them); the rest is dropped: \<open>Nat\<close> and \<open>Eq\<close> are
+  in the base, and recursors of structures are not modelled.
+\<close>
+definition item_of :: "cenv \<Rightarrow> decl \<Rightarrow> item option" where
+  "item_of C d = (case d of (nm, ty, v) \<Rightarrow>
+     (case c_struct C nm of
+        Some (ctor, np, nf) \<Rightarrow> (case (c_const C nm, c_const C ctor) of
+            (Some (ps, _), Some (_, cty)) \<Rightarrow> Some (Struct (nm, ctor, ps, the_tm ty, the_tm cty, np, nf))
+          | _ \<Rightarrow> None)
+      | None \<Rightarrow> (case v of Some _ \<Rightarrow> Some (Def (ddecl_of C d)) | None \<Rightarrow> None)))"
+
+definition items_of :: "cenv \<Rightarrow> decl list \<Rightarrow> item list" where
+  "items_of C ds = List.map_filter (item_of C) ds"
 
 end

@@ -228,6 +228,9 @@ lemmas inv_const_expr0 = inv_const_expr[where \<sigma> = "\<lambda>_. 0" and \<r
 lemma EMB_eqI: "w = v \<Longrightarrow> EMB v T e a \<Longrightarrow> EMB w T e a"
   by simp
 
+lemma EMB_inv: "v \<in> elts T \<Longrightarrow> tyemb T e \<Longrightarrow> EMB v T e (inv_into UNIV e v)"
+  by (simp add: EMB_def tyemb_surj)
+
 lemma EMB_fold: "EMB v T e a \<Longrightarrow> b \<equiv> a \<Longrightarrow> EMB v T e b"
   by simp
 

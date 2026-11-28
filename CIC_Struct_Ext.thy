@@ -73,6 +73,12 @@ fun tele_eq :: "nat \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" wh
 | "tele_eq (Suc n) (ForallE A B) (ForallE A' B') = (A = A' \<and> tele_eq n B B')"
 | "tele_eq (Suc n) a b = False"
 
+lemma tele_eq_code [code]:
+  "tele_eq n a b = (if n = 0 then True else
+     case a of ForallE A B \<Rightarrow> (case b of ForallE A' B' \<Rightarrow> A = A' \<and> tele_eq (n - 1) B B' | _ \<Rightarrow> False)
+     | _ \<Rightarrow> False)"
+  by (cases n; cases a; cases b) simp_all
+
 lemma tele_eq_arity: "tele_eq n a b \<Longrightarrow> n \<le> arity a"
   by (induction n a b rule: tele_eq.induct) auto
 
@@ -112,13 +118,25 @@ primrec tele_ok :: "senv \<Rightarrow> level \<Rightarrow> nat \<Rightarrow> nat
          tele_ok C l nf n ((x, A) # \<Gamma>) (bopen B (tFVar x)))
     | _ \<Rightarrow> False)"
 
+lemma tele_ok_code [code]:
+  "tele_ok C l nf n \<Gamma> T = (if n = 0 then True else case tview T of
+      VPi A B \<Rightarrow>
+        (nf \<le> n - 1 \<or> (case schk C (RSort \<Gamma> A) of Some (PLvl u) \<Rightarrow> level_le u l | _ \<Rightarrow> False)) \<and>
+        (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B)) in
+         tele_ok C l nf (n - 1) ((x, A) # \<Gamma>) (bopen B (tFVar x)))
+    | _ \<Rightarrow> False)"
+proof (cases n)
+  case (Suc m)
+  show ?thesis unfolding Suc by (simp cong: view.case_cong)
+qed simp
+
 lemma (in smodel) tele_ok_sound:
   "tele_ok C l nf n \<Gamma> T \<Longrightarrow> n \<le> arity (Rep_tm T) \<Longrightarrow> length pv = n - nf \<Longrightarrow>
-   ctxs M \<sigma> \<rho> \<Gamma> \<Longrightarrow> rspine M \<sigma> \<rho> (Rep_tm T) [] pv \<Longrightarrow> 0 < evalL \<sigma> l \<Longrightarrow>
+   ctxs M \<sigma> \<rho> \<Gamma> \<Longrightarrow> rspine M \<sigma> \<rho> (Rep_tm T) [] pv \<Longrightarrow> nf = 0 \<or> 0 < evalL \<sigma> l \<Longrightarrow>
    structE M \<sigma> \<rho> (skip (Rep_tm T) (n - nf)) (rev pv) (min nf n) \<in> elts (sortV (evalL \<sigma> l))"
 proof (induction n arbitrary: \<Gamma> T \<rho> pv)
   case 0
-  then show ?case by (simp add: sortV_one)
+  then show ?case by (simp add: sortV_one')
 next
   case (Suc n)
   from Suc.prems(1) obtain A B where T: "tview T = VPi A B"
@@ -172,11 +190,12 @@ next
   next
     case False
     with Suc.prems(3) have pv: "pv = []" and nf: "Suc n \<le> nf" by auto
+    from Suc.prems(6) nf have pos: "0 < evalL \<sigma> l" by auto
     from fld False obtain u where u: "schk C (RSort \<Gamma> A) = Some (PLvl u)" and le: "level_le u l"
       by (auto split: option.splits resp.splits)
     from schk_sound[OF u] Suc.prems(4) have Au: "sem M \<sigma> \<rho> A \<in> elts (sortV (evalL \<sigma> u))" by simp
     have A: "sem M \<sigma> \<rho> A \<in> elts (sortV (evalL \<sigma> l))"
-      by (rule sortV_mono[OF level_leD[OF le] Suc.prems(6) Au])
+      by (rule sortV_mono[OF level_leD[OF le] pos Au])
     have "structE M \<sigma> \<rho> ?B [v] n \<in> elts (sortV (evalL \<sigma> l))" if v: "v \<in> elts (sem M \<sigma> \<rho> A)" for v
     proof -
       define \<rho>' where "\<rho>' = \<rho>(x := v)"
@@ -190,7 +209,7 @@ next
         using structE_instB[OF lcx arB, of 0 "[]" M \<sigma> \<rho>'] by (simp only: \<rho>'x) simp
       ultimately show ?thesis by (simp add: rep' fr)
     qed
-    with A Suc.prems(6) nf pv rep show ?thesis
+    with A pos nf pv rep show ?thesis
       by (simp add: min_def sem_rep sortV_Sigma)
   qed
 qed
@@ -232,7 +251,8 @@ definition ok_struct :: "senv \<Rightarrow> sdecl \<Rightarrow> bool" where
      ttele_eq np tyS cty \<and>
      tskip cty (np + nf) = mkApps (Const S (map level.Param ps)) (map BVar (rev [nf..<nf + np])) \<and>
      (case tskip tyS np of
-        Sort l \<Rightarrow> equivL_dec (level.Max (level.Succ level.Zero) l) l \<and> tele_ok C l nf (np + nf) [] cty
+        Sort l \<Rightarrow> (nf = 0 \<or> equivL_dec (level.Max (level.Succ level.Zero) l) l) \<and>
+          tele_ok C l nf (np + nf) [] cty
       | _ \<Rightarrow> False))"
 
 lemma good_agree:
@@ -266,12 +286,17 @@ proof -
     and teq: "tele_eq np (Rep_tm tyS) ?e"
     and res: "skip ?e (np + nf) = mkApps (Const S (map level.Param ps)) (map BVar (rev [nf..<nf + np]))"
     and srt: "skip (Rep_tm tyS) np = Sort l"
-    and pos: "equivL_dec (level.Max (level.Succ level.Zero) l) l"
+    and pos: "nf = 0 \<or> equivL_dec (level.Max (level.Succ level.Zero) l) l"
     and tok: "tele_ok C l nf (np + nf) [] cty"
     by (auto simp: ok_struct_def tarity.rep_eq ttele_all.rep_eq ttele_eq.rep_eq tskip.rep_eq
         list_all_iff split: expr.splits)
-  have lpos: "0 < evalL \<sigma> l" for \<sigma>
-    using equivL_dec_sound[OF pos] by (auto simp: equivL_def max_def split: if_splits dest: spec[of _ \<sigma>])
+  have lpos: "nf = 0 \<or> 0 < evalL \<sigma> l" for \<sigma>
+  proof (cases "nf = 0")
+    case False
+    with pos have "equivL_dec (level.Max (level.Succ level.Zero) l) l" by simp
+    from equivL_dec_sound[OF this] show ?thesis
+      by (auto simp: equivL_def max_def split: if_splits dest: spec[of _ \<sigma>])
+  qed simp
   have nbS: "S \<notin> base_names" and nbc: "ctor \<notin> base_names"
     using base_declared[OF be] newS newc by blast+
   have mc: "m_const ?M x = m_const M x" if "s_const C x \<noteq> None" for x
@@ -588,5 +613,42 @@ proof -
   qed
   from bv' be' d' cl' so' show ?thesis by (simp add: inv_def)
 qed
+
+section \<open>Lists of definitions and structures\<close>
+
+datatype item = Def ddecl | Struct sdecl
+
+primrec ext_item :: "senv \<Rightarrow> item \<Rightarrow> senv" where
+  "ext_item C (Def d) = ext1 C d"
+| "ext_item C (Struct d) = ext_struct C d"
+
+primrec add_item :: "model \<Rightarrow> item \<Rightarrow> model" where
+  "add_item M (Def d) = add1 M d"
+| "add_item M (Struct d) = add_struct M d"
+
+primrec ok_item :: "senv \<Rightarrow> item \<Rightarrow> bool" where
+  "ok_item C (Def d) = ok1 C d"
+| "ok_item C (Struct d) = ok_struct C d"
+
+primrec ok_items :: "senv \<Rightarrow> item list \<Rightarrow> bool" where
+  "ok_items C [] = True"
+| "ok_items C (i # is) = (ok_item C i \<and> ok_items (ext_item C i) is)"
+
+theorem inv_items:
+  "inv M C \<Longrightarrow> ok_items C is \<Longrightarrow> inv (foldl add_item M is) (foldl ext_item C is)"
+proof (induction "is" arbitrary: M C)
+  case (Cons i "is")
+  have "inv (add_item M i) (ext_item C i)"
+  proof (cases i)
+    case (Def d)
+    obtain c ps ty v h where d: "d = (c, ps, ty, v, h)" by (cases d)
+    from Cons.prems inv_step[of M C c ps ty v h] show ?thesis by (simp add: Def d)
+  next
+    case (Struct d)
+    obtain S ctor ps tyS cty np nf where d: "d = (S, ctor, ps, tyS, cty, np, nf)" by (cases d)
+    from Cons.prems inv_struct[of M C S ctor ps tyS cty np nf] show ?thesis by (simp add: Struct d)
+  qed
+  with Cons show ?case by simp
+qed simp
 
 end

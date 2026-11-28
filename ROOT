@@ -13,3 +13,4 @@ session CIC = HOL +
     Test_Init1
     Test_Cases
     Port_Thm
+    Test_AddComm

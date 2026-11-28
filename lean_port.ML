@@ -1,7 +1,10 @@
 (*  Porting checked Lean declarations to HOL.
 
     For an environment with a valid model (a theorem "inv M C"):
-      define: a Lean definition becomes a HOL constant, with a theorem that relates the two
+      define: a Lean definition becomes a HOL constant, with a theorem that relates the two;
+        the HOL constant is defined by the translated body
+      constant: the same for any Lean constant whose type has a HOL counterpart; the HOL
+        constant is the one that the Lean constant's value describes, with no equation for it
       theorem: a Lean theorem becomes a HOL theorem
     Both read the declaration off the environment by evaluation, compute its value in the model
     by rewriting, and describe that value in HOL by resolution with the rules of CIC_Bridge.
@@ -10,6 +13,7 @@
 signature LEAN_PORT =
 sig
   val define: thm -> string -> binding -> local_theory -> local_theory
+  val constant: thm -> string -> binding -> local_theory -> local_theory
   val theorem: thm -> string -> binding -> local_theory -> local_theory
 end;
 
@@ -77,7 +81,8 @@ fun define inv c b lthy =
       Local_Theory.note ((Binding.suffix_name "_emb" b, @{attributes [lean_emb]}), [emb']) lthy';
   in lthy'' end;
 
-fun theorem inv c b lthy =
+(*the constant lies in the value of its type*)
+fun membership inv c lthy =
   let
     val (_, C) = dest_inv inv;
     val eq = lookup lthy (fn s => \<^Const>\<open>const_expr for C s\<close>) "constant" c;
@@ -87,12 +92,33 @@ fun theorem inv c b lthy =
           (HOLogic.mk_mem (HOLogic.mk_string c, \<^Const>\<open>base_names\<close>))))
         (fn {context = ctxt, ...} =>
           simp_tac (ctxt |> Simplifier.add_simps @{thms base_names_def}) 1);
-    val mem =
-      (@{thm inv_const_expr0} OF [inv, eq, not_base])
-      |> Conv.fconv_rule (HOLogic.Trueprop_conv (Conv.arg_conv (Conv.arg_conv
-          (Simplifier.rewrite (value_ss lthy inv)))));
+  in
+    (@{thm inv_const_expr0} OF [inv, eq, not_base])
+    |> Conv.fconv_rule (HOLogic.Trueprop_conv (Conv.arg_conv (Conv.arg_conv
+        (Simplifier.rewrite (value_ss lthy inv)))))
+  end;
+
+fun constant inv c b lthy =
+  let
+    val mem = membership inv c lthy;
+    val emb = solve lthy (quote c) (@{thm EMB_inv} OF [mem]) |> Thm.solve_constraints;
+    val rhs =
+      (case HOLogic.dest_Trueprop (Thm.concl_of emb) of
+        _ $ _ $ _ $ _ $ t => t
+      | _ => raise THM ("constant", 0, [emb]));
+    val _ = null (Term.add_vars rhs []) andalso null (Term.add_tvars rhs []) orelse
+      error ("Schematic variables in the HOL counterpart of " ^ quote c);
+    val ((_, (_, def)), lthy') =
+      Local_Theory.define ((b, NoSyn), ((Thm.def_binding b, []), rhs)) lthy;
+    val emb' = @{thm EMB_fold} OF [Thm.transfer' lthy' emb, def];
+    val (_, lthy'') =
+      Local_Theory.note ((Binding.suffix_name "_emb" b, @{attributes [lean_emb]}), [emb']) lthy';
+  in lthy'' end;
+
+fun theorem inv c b lthy =
+  let
     val th =
-      solve lthy (quote c) (@{thm PRP_D} OF [mem])
+      solve lthy (quote c) (@{thm PRP_D} OF [membership inv c lthy])
       |> Object_Logic.rulify lthy;
     val (_, lthy') = Local_Theory.note ((b, []), [th]) lthy;
   in lthy' end;

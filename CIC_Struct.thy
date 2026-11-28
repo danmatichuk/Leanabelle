@@ -57,6 +57,16 @@ fun tele_all :: "(expr \<Rightarrow> bool) \<Rightarrow> expr \<Rightarrow> nat 
 lemma tele_all_mono: "tele_all P e n \<Longrightarrow> (\<And>A. P A \<Longrightarrow> Q A) \<Longrightarrow> tele_all Q e n"
   by (induction P e n rule: tele_all.induct) auto
 
+text \<open>For generated code with integers for \<open>nat\<close>: equations that do not match on \<open>Suc\<close>.\<close>
+lemma skip_code [code]:
+  "skip e n = (if n = 0 then e else case e of ForallE A B \<Rightarrow> skip B (n - 1) | _ \<Rightarrow> e)"
+  by (cases n; cases e) simp_all
+
+lemma tele_all_code [code]:
+  "tele_all P e n = (if n = 0 then True else
+     case e of ForallE A B \<Rightarrow> P A \<and> tele_all P B (n - 1) | _ \<Rightarrow> True)"
+  by (cases n; cases e) simp_all
+
 text \<open>Two interpretations agree on an expression.\<close>
 definition agree ::
   "model \<Rightarrow> (name \<Rightarrow> nat) \<Rightarrow> (fvarId \<Rightarrow> V) \<Rightarrow> model \<Rightarrow> (name \<Rightarrow> nat) \<Rightarrow> (fvarId \<Rightarrow> V) \<Rightarrow> expr \<Rightarrow> bool"
