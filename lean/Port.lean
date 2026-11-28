@@ -22,7 +22,16 @@ theorem myadd_comm (n m : Nat) : myadd n m = myadd m n :=
   Nat.rec (motive := fun m => myadd n m = myadd m n) (Eq.symm (zero_myadd n))
     (fun m ih => Eq.trans (congrArg Nat.succ ih) (Eq.symm (succ_myadd m n))) m
 
+theorem myadd_assoc (a b c : Nat) : myadd (myadd a b) c = myadd a (myadd b c) :=
+  Nat.rec (motive := fun c => myadd (myadd a b) c = myadd a (myadd b c)) rfl
+    (fun _ ih => congrArg Nat.succ ih) c
+
+noncomputable def mydouble (n : Nat) : Nat := myadd n n
+
+theorem mydouble_congr (a b : Nat) (h : a = b) : mydouble a = mydouble b :=
+  congrArg mydouble h
+
 elab "#dump_port" : command => do
-  dumpTo (← getEnv) "../export/port.sexp" [``myadd_comm]
+  dumpTo (← getEnv) "../export/port.sexp" [``myadd_comm, ``myadd_assoc, ``mydouble_congr]
 
 #dump_port

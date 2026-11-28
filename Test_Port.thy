@@ -4,7 +4,7 @@ begin
 
 text \<open>
   \<open>export/port.sexp\<close>, written by \<open>lean/Port.lean\<close>: commutativity of an addition defined with
-  \<open>Nat.rec\<close>, stated and proved with \<open>Nat\<close> and \<open>Eq\<close> only (15 declarations).
+  \<open>Nat.rec\<close>, stated and proved with \<open>Nat\<close> and \<open>Eq\<close> only (18 declarations).
 \<close>
 
 local_setup \<open>Lean_Exec.import \<^binding>\<open>Port\<close> (Path.explode "export/port.sexp")\<close>
