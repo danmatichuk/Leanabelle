@@ -61,6 +61,10 @@ result.
     `Nat.mul_eq_zero` (one direction), `Nat.exists_eq_succ_of_ne_zero`, `Nat.add_eq_zero_iff`
     (one direction), with `∨`, `∧` and `∃` in the statements. The cone has 147 items; they
     check in about 1 s once compiled.
+  - `Test_Setup.thy` (from `lean/NatLib5.lean`, exported with `#port_dump`): `Nat.lt_irrefl`,
+    `Nat.lt_trans`, `Nat.le_of_lt`, `Nat.lt_or_ge`, `Nat.add_le_add`, `Nat.le_antisymm_iff` as
+    statements about HOL's `<`, `≤` and `+`; the cone also has `forall_congr`, which uses
+    `funext`.
   - `Test_Setup.thy` (from `lean/NatLe.lean`): `Nat.le_trans`, `Nat.le_antisymm` and
     `Nat.le_total` as statements about HOL's `≤`. The cone has 169 items.
 - **Inductive types by implementation** (`lean/Impl.lean`): a non-recursive inductive type is
@@ -87,7 +91,9 @@ result.
   structure type are equal if their projections are, when one is a constructor application or
   the structure has no fields. `Bool.rec` above needs it.
 - **Axioms** (`inv_ax` in `CIC_Struct_Ext.thy`, `CIC_Axioms.thy`): an axiom is added in a step of
-  its own, with a HOL proof that its statement holds in the model. Done for `propext`.
+  its own, with a HOL proof that its statement holds in the model. Done for `propext`, and for
+  `funext`: Lean proves it from quotients, which the model does not have, but functions in the
+  model are extensional, so the statement holds and replaces Lean's proof.
 - **Survey** (`lean/Survey.lean`): what a few more `Nat` theorems depend on. `Nat.mul_assoc`,
   `Nat.add_sub_cancel` and `Nat.succ_ne_zero` need `True`, `Iff`, `False`, `Bool` and the axiom
   `propext`; `Nat.le_refl` and `Nat.le_trans` need the inductive family `Nat.le` (and `HEq`).
@@ -104,10 +110,9 @@ result.
   `lean/ImplGen.lean` produces, for a structure in `Prop` whose fields are proofs, the type,
   constructor, projection functions, `rec` and `casesOn`. With that, 639 of 639 placed items
   check (15 s).
-- 5 items cannot be placed because they need quotients: `funext` (through `Quot.sound`) and four
-  that use it.
-
-So the remaining gap for this part of the library is `funext`.
+- 5 items could not be placed because they need quotients: `funext` (through `Quot.sound`) and
+  four that use it. `funext` is now added as an axiom that holds in the model (see below), so
+  only `Quot.liftOn`, which nothing else uses, stays out.
 
 A technical note: ML code that is generated statically (`@{code ...}`) for an environment of
 this size fails without a message; evaluation that generates code dynamically works.
@@ -132,7 +137,10 @@ this size fails without a message; evaluation that generates code dynamically wo
 - The bridge handles only constants without universe parameters.
 - The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
-- Strings and quotients are not modelled. The semantic checker has no cache.
+- Strings and quotients are not modelled (only `funext` is available, as above). The semantic
+  checker has no cache.
+- The bridge cannot describe an equation between propositions, or a statement that quantifies
+  over predicates and compares them.
 
 ## Plan
 
@@ -141,13 +149,11 @@ No specific target has been named yet, so the order follows what Lean's `Nat` li
 Done from the previous plan: the remaining connectives, structure recursors, projections of
 structures in `Prop`, bridge rules for the connectives, and `Nat.le` with the order theorems.
 
-0. **`funext`**: it holds in the model (functions are extensional there), so it can be added
-   like `propext`, as an axiom with a proof, instead of going through quotients.
-
 1. **Generate the encodings of inductive predicates**
    - The encoding of `Nat.le` and `Nat.le.below` follows a fixed recipe. A Lean metaprogram
      could produce the `Impl` definitions for any inductive predicate that eliminates into
-     `Prop` only, instead of writing them by hand.
+     `Prop` only, instead of writing them by hand. `lean/ImplGen.lean` already does this for
+     structures in `Prop`.
 
 2. **Type classes in statements**
    - Describe an instance applied at `Nat` by the HOL operation, so that wrappers on the Lean

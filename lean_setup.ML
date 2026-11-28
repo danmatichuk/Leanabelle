@@ -6,6 +6,9 @@
       - checks them, by evaluation; if the axiom propext occurs, the items that do not depend on
         it are checked first, the axiom is added with the proof that it holds, and the rest is
         checked on top;
+      - if funext occurs, it is added first, as an axiom with the proof that it holds in the
+        model, in place of Lean's proof from quotients;
+      - warns about items that could not be placed because something they depend on is missing;
       - provides the theorem b_inv: the model of the whole environment is valid;
       - registers the rules that describe the connectives of this environment in HOL.
     After that, Lean_Port.port with b_inv carries definitions and theorems over.
@@ -47,8 +50,13 @@ fun setup b path lthy0 =
     val reinit = Local_Theory.exit_global #> Named_Target.theory_init;
 
     val lthy1 = reinit (Lean_Exec.import b (Path.explode path) lthy0);
-    val has_ax =
-      exists (fn c => #name c = "propext") (#consts (Lean_Exec.get lthy1 name));
+    val const_names = map #name (#consts (Lean_Exec.get lthy1 name));
+    val has_ax = member (op =) const_names "propext";
+    val has_fx = member (op =) const_names "funext";
+    (*where the items start from*)
+    val (env0, model0, names0) =
+      if has_fx then (nm "env0", nm "model0", "(''funext'' # base_name_list)")
+      else ("base_senv", "base_model", "base_name_list");
 
     (*definitions, given as text over the constants defined so far*)
     fun define (s, text) lthy =
@@ -59,22 +67,28 @@ fun setup b path lthy0 =
           Specification.definition {verbose = false} NONE [] [] ((Binding.empty, []), eq) lthy;
       in reinit lthy' end;
     val items1 =
-      [("all", "items_of " ^ name ^ " " ^ nm "decls"),
-       ("sorted1", "sort_items (length " ^ nm "all" ^ ") base_name_list " ^ nm "all"),
+      (if has_fx then
+        [("fx", "adecl_of " ^ name ^ " " ^ nm "decls" ^ " ''funext''"),
+         ("env0", "ext_ax base_senv " ^ nm "fx"),
+         ("model0", "add_ax base_model " ^ nm "fx"),
+         ("all", "filter (\<lambda>i. item_names i \<noteq> [''funext'']) (items_of " ^ name ^ " " ^
+            nm "decls" ^ ")")]
+       else [("all", "items_of " ^ name ^ " " ^ nm "decls")]) @
+      [("sorted1", "sort_items (length " ^ nm "all" ^ ") " ^ names0 ^ " " ^ nm "all"),
        ("items1", "fst " ^ nm "sorted1")];
     val specs =
       if not has_ax then
         items1 @
-        [("env", "foldl ext_item base_senv " ^ nm "items1"),
-         ("model", "foldl add_item base_model " ^ nm "items1")]
+        [("env", "foldl ext_item " ^ env0 ^ " " ^ nm "items1"),
+         ("model", "foldl add_item " ^ model0 ^ " " ^ nm "items1")]
       else
         items1 @
         [("ax", "adecl_of " ^ name ^ " " ^ nm "decls" ^ " ''propext''"),
          ("sorted2", "sort_items (length " ^ nm "all" ^ ") (''propext'' # concat (map item_names " ^
-            nm "items1" ^ ") @ base_name_list) (snd " ^ nm "sorted1" ^ ")"),
+            nm "items1" ^ ") @ " ^ names0 ^ ") (snd " ^ nm "sorted1" ^ ")"),
          ("items2", "fst " ^ nm "sorted2"),
-         ("env1", "foldl ext_item base_senv " ^ nm "items1"),
-         ("model1", "foldl add_item base_model " ^ nm "items1"),
+         ("env1", "foldl ext_item " ^ env0 ^ " " ^ nm "items1"),
+         ("model1", "foldl add_item " ^ model0 ^ " " ^ nm "items1"),
          ("env2", "ext_ax " ^ nm "env1" ^ " " ^ nm "ax"),
          ("model2", "add_ax " ^ nm "model1" ^ " " ^ nm "ax"),
          ("env", "foldl ext_item " ^ nm "env2" ^ " " ^ nm "items2"),
@@ -93,47 +107,64 @@ fun setup b path lthy0 =
          read ("Some (Rep_tm (snd (snd " ^ nm "ax" ^ ")))")]
       else [];
     val lookup_tms = conn_tms @ ax_tms;
-    val lookup_vals =
+    val left_tm =
+      read ("map (hd \<circ> item_names) (snd " ^ nm (if has_ax then "sorted2" else "sorted1") ^ ")");
+    val (lookup_vals, (ex_val, left_val)) =
       Code_Evaluation.dynamic_value_strict lthy
-        (HOLogic.mk_prod (HOLogic.mk_list \<^typ>\<open>expr option\<close> lookup_tms, ex_tm))
-      |> HOLogic.dest_prod |>> HOLogic.dest_list;
-    val conn_vals = take (length connectives) (#1 lookup_vals);
-    val ax_vals = drop (length connectives) (#1 lookup_vals);
-    val ex_val = #2 lookup_vals;
+        (HOLogic.mk_prod (HOLogic.mk_list \<^typ>\<open>expr option\<close> lookup_tms,
+          HOLogic.mk_prod (ex_tm, left_tm)))
+      |> HOLogic.dest_prod |>> HOLogic.dest_list ||> HOLogic.dest_prod;
+    val conn_vals = take (length connectives) lookup_vals;
+    val ax_vals = drop (length connectives) lookup_vals;
+    val _ =
+      (case map HOLogic.dest_string (HOLogic.dest_list left_val) of
+        [] => ()
+      | left => warning ("Not placed, since something they depend on is missing:\n" ^
+          commas left));
     val present = filter (is_some_tm o #2) (connectives ~~ conn_vals);
     val has_ex = is_some_tm ex_val;
 
     (*what is proved by evaluation: one conjunction*)
     val checks =
-      if not has_ax then
-        [read ("snd " ^ nm "sorted1" ^ " = []"), read ("ok_items base_senv " ^ nm "items1")]
-      else
-        [read ("ok_items base_senv " ^ nm "items1"), read ("ok_ax " ^ nm "env1" ^ " " ^ nm "ax"),
-         read ("snd " ^ nm "sorted2" ^ " = []"),
-         read ("ok_items " ^ nm "env2" ^ " " ^ nm "items2")];
+      (if has_fx then
+        [("ok_fx", "ok_ax base_senv " ^ nm "fx"),
+         ("ty_fx", "Rep_tm (snd (snd " ^ nm "fx" ^ ")) = funext_ty")]
+       else []) @
+      (if not has_ax then [("ok1", "ok_items " ^ env0 ^ " " ^ nm "items1")]
+       else
+        [("ok1", "ok_items " ^ env0 ^ " " ^ nm "items1"),
+         ("ok_ax", "ok_ax " ^ nm "env1" ^ " " ^ nm "ax"),
+         ("ok2", "ok_items " ^ nm "env2" ^ " " ^ nm "items2")]);
     val lookup_eqs =
       map HOLogic.mk_eq
         (filter (is_some_tm o #2) (conn_tms ~~ conn_vals) @ (ax_tms ~~ ax_vals) @
           (if has_ex then [(ex_tm, ex_val)] else []));
     val facts =
-      Goal.prove lthy [] [] (HOLogic.mk_Trueprop (foldr1 HOLogic.mk_conj (checks @ lookup_eqs)))
+      Goal.prove lthy [] []
+        (HOLogic.mk_Trueprop (foldr1 HOLogic.mk_conj (map (read o #2) checks @ lookup_eqs)))
         (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
       |> HOLogic.conj_elims;
     val (check_thms, eq_thms) = chop (length checks) facts;
+    fun check s = the (AList.lookup (op =) (map #1 checks ~~ check_thms) s);
     val (conn_eqs, rest_eqs) = chop (length present) eq_thms;
 
     (*the model is valid*)
+    val inv0 =
+      if has_fx then
+        Local_Defs.fold lthy [def "env0", def "model0"]
+          (@{thm inv_ax'} OF
+            [@{thm inv_base}, check "ok_fx", @{thm funext_ax_holds} OF [check "ty_fx"]])
+      else @{thm inv_base};
     val (inv, rest_eqs') =
       if not has_ax then
-        let val [_, ok] = check_thms in
-          (Local_Defs.fold lthy [def "env", def "model"] (@{thm inv_port_items} OF [ok]), rest_eqs)
-        end
+        (Local_Defs.fold lthy [def "env", def "model"] (@{thm inv_items} OF [inv0, check "ok1"]),
+         rest_eqs)
       else
         let
-          val [ok1, ok_ax, _, ok2] = check_thms;
           val iff_eq :: ax_ty_some :: rest = rest_eqs;
           val inv1 =
-            Local_Defs.fold lthy [def "env1", def "model1"] (@{thm inv_port_items} OF [ok1]);
+            Local_Defs.fold lthy [def "env1", def "model1"]
+              (@{thm inv_items} OF [inv0, check "ok1"]);
           val iff = Lean_Port.value_of inv1 iff_eq lthy;
           val ax_ty = ax_ty_some RS some_inject;
           val iffV =
@@ -152,9 +183,10 @@ fun setup b path lthy0 =
                    map (fn th => inv1 RS th) @{thms inv_base_consts})) 1);
           val inv2 =
             Local_Defs.fold lthy [def "env2", def "model2"]
-              (@{thm inv_ax'} OF [inv1, ok_ax, holds]);
+              (@{thm inv_ax'} OF [inv1, check "ok_ax", holds]);
         in
-          (Local_Defs.fold lthy [def "env", def "model"] (@{thm inv_items} OF [inv2, ok2]), rest)
+          (Local_Defs.fold lthy [def "env", def "model"] (@{thm inv_items} OF [inv2, check "ok2"]),
+           rest)
         end;
 
     (*the connectives that this environment has*)

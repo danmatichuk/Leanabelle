@@ -85,4 +85,59 @@ lemmas lean_nat4 =
 
 thm lean_nat4
 
+section \<open>Type classes in \<open>Prop\<close>, and \<open>funext\<close>\<close>
+
+text \<open>
+  \<open>export/natlib5.sexp\<close>, written by \<open>lean/NatLib5.lean\<close>. The proofs go through type classes
+  that are structures in \<open>Prop\<close>; their implementations are generated on the Lean side
+  (\<open>lean/ImplGen.lean\<close>). One theorem (\<open>forall_congr\<close>) uses \<open>funext\<close>, which the setup adds as an
+  axiom that holds in the model.
+\<close>
+
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>N5\<close> "export/natlib5.sexp"\<close>
+
+local_setup \<open>
+  let open Lean_Port in
+    port @{thm N5_inv}
+     [(Constant, "nle", \<^binding>\<open>nle5\<close>), (Constant, "nlt", \<^binding>\<open>nlt\<close>),
+      (Constant, "nadd", \<^binding>\<open>nadd5\<close>),
+      (Theorem, "nlt_def", \<^binding>\<open>nlt_dest\<close>), (Theorem, "nlt_intro", \<^binding>\<open>nlt_intro\<close>),
+      (Theorem, "nle_refl", \<^binding>\<open>nle5_refl\<close>), (Theorem, "nle_step", \<^binding>\<open>nle5_step\<close>),
+      (Theorem, "nle_zero", \<^binding>\<open>nle5_zero\<close>), (Theorem, "nle_succ", \<^binding>\<open>nle5_succ\<close>),
+      (Theorem, "nadd_zero", \<^binding>\<open>nadd5_zero\<close>), (Theorem, "nadd_succ", \<^binding>\<open>nadd5_succ\<close>),
+      (Theorem, "nlt_irrefl", \<^binding>\<open>nlt_irrefl\<close>), (Theorem, "nlt_trans", \<^binding>\<open>nlt_trans\<close>),
+      (Theorem, "nle_of_lt", \<^binding>\<open>nle_of_lt\<close>), (Theorem, "nlt_or_ge", \<^binding>\<open>nlt_or_ge\<close>),
+      (Theorem, "nadd_le_add", \<^binding>\<open>nadd_le_add\<close>),
+      (Theorem, "nle_antisymm_iff", \<^binding>\<open>nle_antisymm_iff\<close>)]
+  end
+\<close>
+
+lemma nle5_eq: "nle5 n m = (n \<le> m)"
+proof
+  show "nle5 n m \<Longrightarrow> n \<le> m"
+  proof (induction m)
+    case 0
+    then show ?case using nle5_zero by simp
+  next
+    case (Suc m)
+    from nle5_succ[OF Suc.prems] Suc.IH show ?case by auto
+  qed
+  show "n \<le> m \<Longrightarrow> nle5 n m"
+    by (induction m) (auto simp: le_Suc_eq intro: nle5_refl nle5_step)
+qed
+
+lemma nlt_eq: "nlt n m = (n < m)"
+  using nlt_dest[of n m] nlt_intro[of n m] by (auto simp: nle5_eq)
+
+lemma nadd5_eq: "nadd5 n m = n + m"
+  by (induction m) (simp_all add: nadd5_zero nadd5_succ)
+
+text \<open>The theorems of Lean's library, as statements about HOL's order and addition.\<close>
+lemmas lean_nat5 =
+  nlt_irrefl[unfolded nlt_eq] nlt_trans[unfolded nlt_eq] nle_of_lt[unfolded nlt_eq nle5_eq]
+  nlt_or_ge[unfolded nlt_eq nle5_eq] nadd_le_add[unfolded nle5_eq nadd5_eq]
+  nle_antisymm_iff[unfolded nle5_eq]
+
+thm lean_nat5
+
 end

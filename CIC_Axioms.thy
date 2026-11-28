@@ -58,6 +58,73 @@ proof (rule Props_proof)
   qed
 qed
 
+section \<open>Function extensionality\<close>
+
+text \<open>
+  Lean proves \<open>funext\<close> from quotients, which the model does not have. But functions in the
+  model are extensional, so the statement holds there, and \<open>funext\<close> can be added as an axiom
+  with this proof. Its type, as Lean exports it:
+  \<open>\<forall>{\<alpha> : Sort u} {\<beta> : \<alpha> \<rightarrow> Sort v} {f g : (x : \<alpha>) \<rightarrow> \<beta> x}, (\<forall>x, f x = g x) \<rightarrow> f = g\<close>
+\<close>
+definition funext_ty :: expr where
+  "funext_ty =
+     ForallE (Sort (level.Param ''u''))
+      (ForallE (ForallE (BVar 0) (Sort (level.Param ''v'')))
+        (ForallE (ForallE (BVar 1) (App (BVar 1) (BVar 0)))
+          (ForallE (ForallE (BVar 2) (App (BVar 2) (BVar 0)))
+            (ForallE
+              (ForallE (BVar 3)
+                (App (App (App (Const ''Eq'' [level.Param ''v'']) (App (BVar 3) (BVar 0)))
+                       (App (BVar 2) (BVar 0)))
+                  (App (BVar 1) (BVar 0))))
+              (App (App (App (Const ''Eq'' [level.IMax (level.Param ''u'') (level.Param ''v'')])
+                          (ForallE (BVar 4) (App (BVar 4) (BVar 0))))
+                     (BVar 2))
+                (BVar 1))))))"
+
+lemma aPi_one: "(\<And>a. a \<in> elts A \<Longrightarrow> B a = 1) \<Longrightarrow> aPi A B = 1"
+  by (subst aPi_Props) auto
+
+lemma funext_holds:
+  assumes bv: "base_vals M"
+  shows "0 \<in> elts (interp M \<sigma> funext_ty \<rho> [])"
+proof -
+  let ?u = "\<sigma> ''u''" and ?v = "\<sigma> ''v''"
+  let ?w = "if ?v = 0 then 0 else max ?u ?v"
+  from bv have eq: "\<And>n. m_const M ''Eq'' [n] = eqV n" by (simp add: base_vals_def)
+  have "interp M \<sigma> funext_ty \<rho> [] =
+    aPi (sortV ?u) (\<lambda>A. aPi (aPi A (\<lambda>_. sortV ?v)) (\<lambda>B.
+      aPi (aPi A (\<lambda>x. aapp B x)) (\<lambda>f. aPi (aPi A (\<lambda>x. aapp B x)) (\<lambda>g.
+        aPi (aPi A (\<lambda>x. aapp (aapp (aapp (eqV ?v) (aapp B x)) (aapp f x)) (aapp g x)))
+          (\<lambda>_. aapp (aapp (aapp (eqV ?w) (aPi A (\<lambda>x. aapp B x))) f) g)))))"
+    by (simp add: funext_ty_def eq)
+  also have "\<dots> = 1"
+  proof (intro aPi_one)
+    fix A B f g h
+    assume A: "A \<in> elts (sortV ?u)" and B: "B \<in> elts (aPi A (\<lambda>_. sortV ?v))"
+      and f: "f \<in> elts (aPi A (\<lambda>x. aapp B x))" and g: "g \<in> elts (aPi A (\<lambda>x. aapp B x))"
+      and h: "h \<in> elts (aPi A (\<lambda>x. aapp (aapp (aapp (eqV ?v) (aapp B x)) (aapp f x)) (aapp g x)))"
+    have Bx: "aapp B x \<in> elts (sortV ?v)" if "x \<in> elts A" for x using aPi_D[OF B that] .
+    have "aapp f x = aapp g x" if x: "x \<in> elts A" for x
+    proof -
+      from aPi_D[OF h x] eqV_app[OF Bx[OF x] aPi_D[OF f x] aPi_D[OF g x]]
+      show ?thesis by (auto split: if_splits)
+    qed
+    with f g have "f = g" by (rule alam_eqI)
+    moreover have "aPi A (\<lambda>x. aapp B x) \<in> elts (sortV ?w)"
+      using sortV_Pi[OF A Bx] by simp
+    ultimately show "aapp (aapp (aapp (eqV ?w) (aPi A (\<lambda>x. aapp B x))) f) g = 1"
+      using eqV_app[of "aPi A (\<lambda>x. aapp B x)" ?w f g] f g by simp
+  qed
+  finally show ?thesis by simp
+qed
+
+lemma funext_ax_holds:
+  assumes "Rep_tm ty = funext_ty"
+  shows "0 \<in> elts (sem base_model \<sigma> \<rho> ty)"
+  using funext_holds[of base_model \<sigma> \<rho>] assms
+  by (simp add: sem_rep base_vals_def base_model_def)
+
 section \<open>The connectives, as implemented\<close>
 
 lemma sortV_zero: "sortV 0 = Props"
