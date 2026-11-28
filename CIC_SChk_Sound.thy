@@ -104,16 +104,20 @@ locale smodel =
      m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v"
   and nat_lit_ok: "m_lit M (literal.Nat n) \<in> elts (m_const M ''Nat'' [])"
   and lit_unfold_ok: "sem M \<sigma> \<rho> (tLitUnfold (literal.Nat n)) = m_lit M (literal.Nat n)"
-  and rule_ok:
-    "s_rule C (c, kc) = Some (ps, n, lhs, rhs, ni, nc) \<Longrightarrow>
-     s_const C c = Some (cps, cty) \<Longrightarrow> s_const C kc = Some (kps, kty) \<Longrightarrow>
-     length us = length cps \<Longrightarrow> length cus = length kps \<Longrightarrow>
-     rule_inst ps us' vars lhs = Some (tApps (tConst c us) as) \<Longrightarrow>
-     rule_inst ps us' vars rhs = Some r \<Longrightarrow>
-     s_strict C c = Some m \<Longrightarrow> m < length as \<Longrightarrow>
-     tspine (as ! m) = (hk, cargs) \<Longrightarrow> tview hk = VConst kc cus \<Longrightarrow>
-     sem_spine M \<sigma> \<rho> (tInstL cps us cty) as \<Longrightarrow> sem_spine M \<sigma> \<rho> (tInstL kps cus kty) cargs \<Longrightarrow>
-     sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> r"
+  and nat_rec_zero_ok:
+    "s_const C ''Nat.rec'' = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
+     sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []] \<Longrightarrow>
+     sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tConst ''Nat.zero'' []]) = sem M \<sigma> \<rho> z"
+  and nat_rec_succ_ok:
+    "s_const C ''Nat.rec'' = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
+     sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn] \<Longrightarrow>
+     sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst ''Nat'' [])) \<Longrightarrow>
+     sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]) =
+     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst ''Nat.rec'' us) [mo, z, s, pn]])"
+  and eq_rec_ok:
+    "s_const C ''Eq.rec'' = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow> length as = 6 \<Longrightarrow>
+     sem_spine M \<sigma> \<rho> (tInstL ps us cty) as \<Longrightarrow>
+     sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)"
   and proj_ty_ok:
     "s_struct C S = Some (ctor, np, nf) \<Longrightarrow> s_const C ctor = Some (ps, cty) \<Longrightarrow>
      length us = length ps \<Longrightarrow> length as = np \<Longrightarrow> i < nf \<Longrightarrow>
@@ -362,42 +366,73 @@ lemma lit_ctor_sem: "sem M \<sigma> \<rho> (lit_ctor t) = sem M \<sigma> \<rho> 
   unfolding lit_ctor_def
   by (auto simp: lit_unfold_ok split: view.splits literal.splits dest!: tview_eqs(8))
 
-lemma s_rule_app_sound:
-  assumes r: "s_rule_app C k \<Gamma> c us as m = Some (PTm r)" and st: "s_strict C c = Some m"
-    and m: "m < length as" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
-  shows "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> r"
+lemma s_nat_rec_sound:
+  assumes r: "s_nat_rec k \<Gamma> (tInstL ps us cty) us as = Some (PTm r)"
+    and ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
+    and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) as) = sem M \<sigma> \<rho> r"
 proof -
-  from r obtain hk cargs kc cus ps n lhs rhs ni nc cps cty kps kty vars where
-    sp: "tspine (as ! m) = (hk, cargs)" and hk: "tview hk = VConst kc cus"
-    and rule: "s_rule C (c, kc) = Some (ps, n, lhs, rhs, ni, nc)"
-    and sc: "s_const C c = Some (cps, cty)" and sk: "s_const C kc = Some (kps, kty)"
-    and len: "length us = length cps" "length cus = length kps"
-    and L: "rule_inst ps (us @ cus) vars lhs = Some (tApps (tConst c us) as)"
-    and s1: "s_spine k \<Gamma> (tInstL cps us cty) as = yes"
-    and s2: "s_spine k \<Gamma> (tInstL kps cus kty) cargs = yes"
-    and R: "rule_inst ps (us @ cus) vars rhs = Some r"
-    unfolding s_rule_app_def Let_def
-    by (auto split: prod.splits view.splits option.splits if_splits dest!: andB_tm)
-  from rule_ok[OF rule sc sk len L R st m sp hk s_spine_sound[OF s1 c] s_spine_sound[OF s2 c]]
-  show ?thesis .
+  from r obtain mo z s mj where as: "as = [mo, z, s, mj]"
+    unfolding s_nat_rec_def by (auto split: list.splits)
+  note r' = r[unfolded s_nat_rec_def as]
+  show ?thesis
+  proof (cases "tview mj")
+    case (VConst cc vs)
+    with r' have mj: "tview mj = VConst ''Nat.zero'' []"
+      and sp: "s_spine k \<Gamma> (tInstL ps us cty) [mo, z, s, mj] = yes" and rz: "r = z"
+      by (auto split: if_splits Option.bind_splits)
+    from tview_eqs(3)[OF mj] s_spine_sound[OF sp c]
+    have "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []]" by simp
+    from nat_rec_zero_ok[OF ct len this] rz as tview_eqs(3)[OF mj] show ?thesis by simp
+  next
+    case (VApp f n)
+    show ?thesis
+    proof (cases "tview f")
+      case (VConst cc vs)
+      with r' VApp have f: "tview f = VConst ''Nat.succ'' []"
+        and sp: "s_spine k \<Gamma> (tInstL ps us cty) [mo, z, s, mj] = yes"
+        and n: "s_check k \<Gamma> n (tConst ''Nat'' []) = yes"
+        and rr: "r = tApps s [n, tApps (tConst ''Nat.rec'' us) [mo, z, s, n]]"
+        by (auto split: if_splits Option.bind_splits)
+      from tview_eqs(4)[OF VApp] tview_eqs(3)[OF f]
+      have mj: "mj = tApp (tConst ''Nat.succ'' []) n" by simp
+      with s_spine_sound[OF sp c]
+      have "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) n]"
+        by simp
+      from nat_rec_succ_ok[OF ct len this s_check_sound[OF n c]] rr as mj show ?thesis by simp
+    qed (use r' VApp in auto)
+  qed (use r' in auto)
 qed
 
 lemma s_iota_sound:
   assumes r: "s_iota C k \<Gamma> t = Some (PTm r)" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> t = sem M \<sigma> \<rho> r"
 proof -
-  from r obtain h as cn us m mj where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
-    and st: "s_strict C cn = Some m" and len: "length as = Suc m"
-    and mj: "k (RWhnf True \<Gamma> (as ! m)) = Some (PTm mj)"
-    and ra: "s_rule_app C k \<Gamma> cn us (as[m := lit_ctor mj]) m = Some (PTm r)"
+  from r obtain h as cn us ps cty where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
+    and ct: "s_const C cn = Some (ps, cty)" and len: "length us = length ps"
     unfolding s_iota_def
-    by (auto split: prod.splits view.splits option.splits if_splits elim!: bindT_E)
+    by (auto split: prod.splits view.splits option.splits if_splits)
   from tspine_eq[OF sp] tview_eqs(3)[OF h] have t: "t = tApps (tConst cn us) as" by simp
-  from s_rule_app_sound[OF ra st _ c] len
-  have "sem M \<sigma> \<rho> (tApps (tConst cn us) (as[m := lit_ctor mj])) = sem M \<sigma> \<rho> r" by simp
-  moreover have "sem M \<sigma> \<rho> (as ! m) = sem M \<sigma> \<rho> (lit_ctor mj)"
-    using K_whnf[OF mj c] by (simp add: lit_ctor_sem)
-  ultimately show ?thesis using t len by (simp add: sem_tApps_update)
+  from r sp h ct len consider
+      (nat) mj where "cn = ''Nat.rec''" "length as = 4"
+        "k (RWhnf True \<Gamma> (as ! 3)) = Some (PTm mj)"
+        "s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]) = Some (PTm r)"
+    | (eq) "cn = ''Eq.rec''" "length as = 6" "s_spine k \<Gamma> (tInstL ps us cty) as = yes"
+        "r = as ! 3"
+    unfolding s_iota_def
+    by (auto split: if_splits Option.bind_splits elim!: bindT_E)
+  then show ?thesis
+  proof cases
+    case nat
+    from s_nat_rec_sound[OF nat(4) _ len c] ct nat(1)
+    have "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) (as[3 := lit_ctor mj])) = sem M \<sigma> \<rho> r" by simp
+    moreover have "sem M \<sigma> \<rho> (as ! 3) = sem M \<sigma> \<rho> (lit_ctor mj)"
+      using K_whnf[OF nat(3) c] by (simp add: lit_ctor_sem)
+    ultimately show ?thesis using t nat(1,2) by (simp add: sem_tApps_update)
+  next
+    case eq
+    from eq_rec_ok[OF _ len eq(2) s_spine_sound[OF eq(3) c]] ct eq(1,4) t show ?thesis by simp
+  qed
 qed
 
 lemma s_proj_red_sound:

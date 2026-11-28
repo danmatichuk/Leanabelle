@@ -15,9 +15,7 @@ definition senv_of :: "cenv \<Rightarrow> senv" where
   "senv_of C = \<lparr>
      s_const = (\<lambda>c. map_option (\<lambda>(ps, \<tau>). (ps, the_tm \<tau>)) (c_const C c)),
      s_defn = (\<lambda>c. map_option (\<lambda>(ps, v, h). (ps, the_tm v, h)) (c_defn C c)),
-     s_rule = c_rule C,
-     s_struct = c_struct C,
-     s_strict = c_strict C\<rparr>"
+     s_struct = c_struct C\<rparr>"
 
 text \<open>The recursive equation of the checker is its code equation.\<close>
 declare schk.simps [code]

@@ -9,7 +9,8 @@ text \<open>
   It follows the kernel, but is stricter where the model needs it: a beta step first checks that
   the argument has the type written on the lambda, and a rule of a recursor or a projection of a
   constructor first checks the arguments against the argument types of the constant. It is also
-  restricted: it knows no K-rule and no eta for structures, and strings are not supported.
+  restricted: the only recursors that compute are those of \<open>Nat\<close> and \<open>Eq\<close>, there is no eta for
+  structures, and strings are not supported.
 
   The checker is one recursive function on requests, without fuel; a call that does not
   terminate has no result.
@@ -17,13 +18,15 @@ text \<open>
 
 section \<open>Environments\<close>
 
-text \<open>As \<open>cenv\<close>, with closed terms for types and values.\<close>
+text \<open>
+  Types of the constants, definitions that unfold (with their height), and structures, as in
+  \<open>cenv\<close> but with closed terms. There is no table of computation rules: the rules of the
+  recursors of \<open>Nat\<close> and \<open>Eq\<close> are built in.
+\<close>
 record senv =
   s_const :: "name \<rightharpoonup> name list \<times> tm"
   s_defn :: "name \<rightharpoonup> name list \<times> tm \<times> nat"
-  s_rule :: "name \<times> name \<rightharpoonup> name list \<times> nat \<times> expr \<times> expr \<times> nat \<times> nat"
   s_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
-  s_strict :: "name \<rightharpoonup> nat"
 
 type_synonym tctx = "(fvarId \<times> tm) list"
 
@@ -119,10 +122,6 @@ fun tforalls :: "tm list \<Rightarrow> tm \<Rightarrow> tm option" where
   "tforalls [] T = Some T"
 | "tforalls (a # as) T = (case tview T of VPi A B \<Rightarrow> tforalls as (bopen B a) | _ \<Rightarrow> None)"
 
-text \<open>The instance of a computation rule for given pattern variables, if it is a closed term.\<close>
-definition rule_inst :: "name list \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> expr \<Rightarrow> tm option" where
-  "rule_inst ps us vars e \<equiv> tm_of (inst_rule ps us (map Rep_tm vars) e)"
-
 section \<open>The parts of the checker\<close>
 
 text \<open>In all of these, \<open>k\<close> is the checker itself, for the recursive calls.\<close>
@@ -204,42 +203,48 @@ definition lit_ctor :: "tm \<Rightarrow> tm" where
     | _ \<Rightarrow> t)"
 
 text \<open>
-  The rule for the recursor \<open>c\<close> applied to \<open>as\<close>, whose major premise \<open>as ! m\<close> is a constructor
-  application. The arguments of the recursor and of the constructor are checked against the
-  argument types of the two constants. The answer is the result of the rule, or something that
-  is not a term if no rule applies.
+  \<open>Nat.rec\<close> at levels \<open>us\<close> and of type \<open>T\<close>, applied to motive, the two minor premises and a major
+  premise that is a constructor application. All arguments are checked against \<open>T\<close>.
 \<close>
-definition s_rule_app ::
-  "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> nat \<Rightarrow> resp option" where
-  "s_rule_app C k \<Gamma> c us as m = (case tspine (as ! m) of (hk, cargs) \<Rightarrow> (case tview hk of
-      VConst kc cus \<Rightarrow> (case s_rule C (c, kc) of
-          Some (ps, n, lhs, rhs, ni, nc) \<Rightarrow> (case s_const C c of
-              Some (cps, cty) \<Rightarrow> (case s_const C kc of
-                  Some (kps, kty) \<Rightarrow>
-                    (let vars = rev (take (m - ni) as @ drop nc cargs)
-                                 @ drop (m - ni) (take m as) @ take nc cargs;
-                         us' = us @ cus
-                     in if length us = length cps \<and> length cus = length kps \<and>
-                           rule_inst ps us' vars lhs = Some (tApps (tConst c us) as)
-                        then andB (s_spine k \<Gamma> (tInstL cps us cty) as) (\<lambda>_.
-                               andB (s_spine k \<Gamma> (tInstL kps cus kty) cargs) (\<lambda>_.
-                                 (case rule_inst ps us' vars rhs of
-                                   Some r \<Rightarrow> Some (PTm r)
-                                 | None \<Rightarrow> failed)))
+definition s_nat_rec :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> resp option" where
+  "s_nat_rec k \<Gamma> T us as = (case as of
+      [mo, z, s, mj] \<Rightarrow> (case tview mj of
+          VConst c vs \<Rightarrow>
+            if c = ''Nat.zero'' \<and> vs = [] then
+              Option.bind (s_spine k \<Gamma> T as) (\<lambda>r. if r = PBool True then Some (PTm z) else failed)
+            else failed
+        | VApp f n \<Rightarrow> (case tview f of
+              VConst c vs \<Rightarrow>
+                if c = ''Nat.succ'' \<and> vs = [] then
+                  Option.bind (s_spine k \<Gamma> T as) (\<lambda>r.
+                    if r = PBool True then
+                      Option.bind (s_check k \<Gamma> n (tConst ''Nat'' [])) (\<lambda>r'.
+                        if r' = PBool True then
+                          Some (PTm (tApps s [n, tApps (tConst ''Nat.rec'' us) [mo, z, s, n]]))
                         else failed)
-                | None \<Rightarrow> failed)
-            | None \<Rightarrow> failed)
-        | None \<Rightarrow> failed)
-    | _ \<Rightarrow> failed))"
+                    else failed)
+                else failed
+            | _ \<Rightarrow> failed)
+        | _ \<Rightarrow> failed)
+    | _ \<Rightarrow> failed)"
 
-text \<open>A recursor applied up to its major premise, which is normalised first.\<close>
+text \<open>
+  A recursor applied to all its arguments. For \<open>Nat.rec\<close> the major premise is normalised first.
+  A well-typed application of \<open>Eq.rec\<close> is its minor premise, whatever the proof of the
+  equation is. The answer is the result, or something that is not a term if nothing applies.
+\<close>
 definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_iota C k \<Gamma> t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
-      VConst c us \<Rightarrow> (case s_strict C c of
-          Some m \<Rightarrow>
-            if length as = Suc m then
-              bindT (k (RWhnf True \<Gamma> (as ! m))) (\<lambda>mj.
-                s_rule_app C k \<Gamma> c us (as[m := lit_ctor mj]) m)
+      VConst c us \<Rightarrow> (case s_const C c of
+          Some (ps, cty) \<Rightarrow>
+            if length us = length ps then
+              (if c = ''Nat.rec'' \<and> length as = 4 then
+                 bindT (k (RWhnf True \<Gamma> (as ! 3))) (\<lambda>mj.
+                   s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]))
+               else if c = ''Eq.rec'' \<and> length as = 6 then
+                 Option.bind (s_spine k \<Gamma> (tInstL ps us cty) as) (\<lambda>r.
+                   if r = PBool True then Some (PTm (as ! 3)) else failed)
+               else failed)
             else failed
         | None \<Rightarrow> failed)
     | _ \<Rightarrow> failed))"
@@ -419,9 +424,8 @@ lemma s_infer_mono [partial_function_mono]: "mono_option (\<lambda>k. s_infer C 
 lemma s_sort_mono [partial_function_mono]: "mono_option (\<lambda>k. s_sort k \<Gamma> T)"
   unfolding s_sort_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
-lemma s_rule_app_mono [partial_function_mono]:
-  "mono_option (\<lambda>k. s_rule_app C k \<Gamma> c us as m)"
-  unfolding s_rule_app_def Let_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+lemma s_nat_rec_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat_rec k \<Gamma> T us as)"
+  unfolding s_nat_rec_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_iota_mono [partial_function_mono]: "mono_option (\<lambda>k. s_iota C k \<Gamma> t)"
   unfolding s_iota_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
