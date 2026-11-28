@@ -34,8 +34,14 @@ result.
   Covered in statements: `Nat`, functions between covered types, `Nat.zero`, `Nat.succ`,
   `Nat.rec` with a constant motive, `Eq`, universal quantification and implication, constants
   with values in `Prop` (they become HOL predicates); and, with
-  rules that are stated once per environment (`CIC_Axioms.thy`, see `Test_NatLib4.thy`):
+  rules that the setup registers for each environment (`CIC_Axioms.thy`):
   `False`, `True`, `And`, `Or`, `Iff`, `Exists`.
+- **Setup in one step** (`lean_setup.ML`): `Lean_Setup.setup` takes an export and does the
+  import, the dependency sort, the check, the `propext` step where the axiom occurs, and the
+  registration of the connective rules. It provides the theorem `<name>_inv`, after which
+  `Lean_Port.port` carries declarations over. Porting a new result is then a Lean file with the
+  statements, one `setup` line and one `port` list (see `Test_Setup.thy`). The setup takes
+  about a minute per export.
 - **Ported results**
   - `Port_Thm.thy` (from `lean/Port.lean`): `myadd`, `mydouble`, and `myadd_comm`,
     `myadd_assoc`, `mydouble_congr`.
@@ -50,11 +56,11 @@ result.
     whose proofs use `True`, `Iff` and the axiom `propext`.
   - `Test_NatLib3.thy` (from `lean/NatLib3.lean`): `Nat.succ_ne_zero`, as
     `Suc n = 0 ==> False`. Its proof uses `False.rec` and `Bool.rec`.
-  - `Test_NatLib4.thy` (from `lean/NatLib4.lean`): `Nat.succ.inj`, `Nat.add_left_cancel`,
+  - `Test_Setup.thy` (from `lean/NatLib4.lean`): `Nat.succ.inj`, `Nat.add_left_cancel`,
     `Nat.mul_eq_zero` (one direction), `Nat.exists_eq_succ_of_ne_zero`, `Nat.add_eq_zero_iff`
     (one direction), with `∨`, `∧` and `∃` in the statements. The cone has 147 items; they
     check in about 1 s once compiled.
-  - `Test_NatLe.thy` (from `lean/NatLe.lean`): `Nat.le_trans`, `Nat.le_antisymm` and
+  - `Test_Setup.thy` (from `lean/NatLe.lean`): `Nat.le_trans`, `Nat.le_antisymm` and
     `Nat.le_total` as statements about HOL's `≤`. The cone has 169 items.
 - **Inductive types by implementation** (`lean/Impl.lean`): a non-recursive inductive type is
   not modelled as such. Its constants are implemented by ordinary definitions on the Lean side,
@@ -98,14 +104,13 @@ result.
 - Inductive types other than `Nat`, `Eq`, structures, and those implemented in `lean/Impl.lean`:
   `List`, `Option`, `Sum` and so on; inductive predicates other than `Nat.le` (each needs its
   encoding written by hand in `lean/Impl.lean`).
-- The rules that relate the connectives to HOL's are registered by hand in each test theory.
 - Recursors of structures (`PProd.rec` and so on) are dropped from the environment; a
   declaration that uses one is rejected.
 - Statements have to be put in terms of constants whose types have HOL counterparts. A statement
   that mentions type classes directly (`n + m` rather than `nadd n m`) cannot be bridged; the
   wrapper is written on the Lean side, as in `lean/Cone.lean`.
 - The bridge handles only constants without universe parameters.
-- `Test_Port.thy` and `Test_AddComm.thy` read their export without Isabelle tracking the file:
+- The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
 - Strings and quotients are not modelled. The semantic checker has no cache.
 
@@ -122,7 +127,6 @@ structures in `Prop`, bridge rules for the connectives, and `Nat.le` with the or
      `Prop` only, instead of writing them by hand.
 
 2. **Type classes in statements**
-   - Register the connective rules automatically instead of by hand per environment.
    - Describe an instance applied at `Nat` by the HOL operation, so that wrappers on the Lean
      side (`nadd n m := n + m` with its equations) are no longer needed. Mostly ML work in
      `lean_port.ML`.

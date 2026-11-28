@@ -60,15 +60,25 @@ qed
 
 section \<open>The connectives, as implemented\<close>
 
-lemma falseV_PRP: "PRP (aPi Props (\<lambda>p. p)) False"
-  by (auto simp: PRP_def aPi_nonempty intro: aPi_Props_mem)
+lemma sortV_zero: "sortV 0 = Props"
+  by (simp add: sortV_def)
 
-lemma trueV_PRP: "PRP (aPi Props (\<lambda>p. aPi p (\<lambda>_. p))) True"
+text \<open>\<open>False\<close> as \<open>\<forall>p : Prop, p\<close>, and \<open>True\<close> as \<open>\<forall>p : Prop, p \<rightarrow> p\<close>\<close>
+definition falseV :: V where
+  "falseV = aPi Props (\<lambda>p. p)"
+
+definition trueV :: V where
+  "trueV = aPi Props (\<lambda>p. aPi p (\<lambda>_. p))"
+
+lemma falseV_PRP: "PRP falseV False"
+  unfolding falseV_def by (auto simp: PRP_def aPi_nonempty intro: aPi_Props_mem)
+
+lemma trueV_PRP: "PRP trueV True"
 proof -
   have "aPi Props (\<lambda>p. aPi p (\<lambda>_. p)) \<in> elts Props" by (intro aPi_Props_mem) simp
   moreover have "aPi Props (\<lambda>p. aPi p (\<lambda>_. p)) \<noteq> 0"
     unfolding aPi_nonempty[of Props] by (auto simp: aPi_const_nonempty)
-  ultimately show ?thesis by (simp add: PRP_def)
+  ultimately show ?thesis by (simp add: PRP_def trueV_def)
 qed
 
 text \<open>\<open>Or a b\<close> as \<open>\<forall>p : Prop, (a \<rightarrow> p) \<rightarrow> (b \<rightarrow> p) \<rightarrow> p\<close>\<close>
@@ -147,5 +157,27 @@ proof -
   moreover have "(\<exists>x \<in> elts T. F x \<noteq> 0) = (\<exists>a. Q a)" using 1 el by auto
   ultimately show ?thesis using Ts P by (simp add: PRP_def exV_def K)
 qed
+
+section \<open>The value of a definition with one universe parameter\<close>
+
+definition defn_expr1 :: "senv \<Rightarrow> name \<Rightarrow> (name \<times> expr) option" where
+  "defn_expr1 C c = (case s_defn C c of Some ([p], v, h) \<Rightarrow> Some (p, Rep_tm v) | _ \<Rightarrow> None)"
+
+lemma defn_value1:
+  assumes inv: "inv M C" and e: "defn_expr1 C c = Some (p, E)"
+  shows "m_const M c [n] = interp M (\<lambda>_. n) E (\<lambda>_. 0) []"
+proof -
+  from e obtain v h where d: "s_defn C c = Some ([p], v, h)" and E: "E = Rep_tm v"
+    by (auto simp: defn_expr1_def split: option.splits list.splits)
+  from inv have "defs_ok M C" by (simp add: inv_def)
+  from defs_okD2[OF this d, of "[level.Param p]" "\<lambda>_. n" "\<lambda>_. 0"]
+  have "m_const M c [n] = sem M (\<lambda>q. evalL (\<lambda>_. n) (inst_params [p] [level.Param p] q)) (\<lambda>_. 0) v"
+    by simp
+  moreover have "(\<lambda>q. evalL (\<lambda>_. n) (inst_params [p] [level.Param p] q)) = (\<lambda>_. n)"
+    by (rule HOL.ext) (simp add: inst_params_def)
+  ultimately show ?thesis by (simp add: sem_rep E)
+qed
+
+ML_file \<open>lean_setup.ML\<close>
 
 end

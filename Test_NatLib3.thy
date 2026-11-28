@@ -97,7 +97,7 @@ section \<open>In HOL\<close>
 local_setup \<open>Lean_Port.value @{thm n3_inv} "False" \<^binding>\<open>n3_false\<close>\<close>
 
 lemma n3_False [lean_emb]: "PRP (m_const n3_model ''False'' []) False"
-  by (simp add: n3_false sortV_def falseV_PRP)
+  using falseV_PRP by (simp add: n3_false sortV_zero falseV_def)
 
 local_setup \<open>Lean_Port.theorem @{thm n3_inv} "nsucc_ne_zero" \<^binding>\<open>lean_succ_ne_zero\<close>\<close>
 

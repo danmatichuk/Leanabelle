@@ -22,6 +22,8 @@ sig
   val port: thm -> (kind * string * binding) list -> local_theory -> local_theory
   val value: thm -> string -> binding -> local_theory -> local_theory
   val eval_eq: binding -> term -> local_theory -> local_theory
+  val eval_tac: Proof.context -> int -> tactic
+  val values: thm -> string list -> Proof.context -> thm list
 end;
 
 structure Lean_Port: LEAN_PORT =
@@ -150,6 +152,9 @@ fun port inv specs lthy =
 fun define inv c b = port inv [(Define, c, b)];
 fun constant inv c b = port inv [(Constant, c, b)];
 fun theorem inv c b = port inv [(Theorem, c, b)];
+
+fun values inv cs ctxt =
+  map (fn eq => value_thm eq inv ctxt) (lookups ctxt inv (map (pair Define) cs));
 
 fun value inv c b lthy =
   let val [eq] = lookups lthy inv [(Define, c)]
