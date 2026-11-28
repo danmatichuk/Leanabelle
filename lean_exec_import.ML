@@ -1,0 +1,416 @@
+(*  Importer and driver for the executable checker of CIC_Exec.thy.
+
+    "import" reads Lean kernel declarations dumped by lean/Dump.lean (S-expressions, read with
+    the SMT-LIB reader of HOL) and defines a constant of type cenv, plus the list of
+    declarations to check. Every type, value and rule side gets its own constant.
+
+    "compile" generates code for the checker on that environment once; "check" then runs it,
+    declaration by declaration, under a time limit.
+*)
+
+signature LEAN_EXEC =
+sig
+  datatype hint = Opaque | Abbrev | Regular of int
+  datatype kind =
+      Axiom | Quot
+    | Def of term * hint | Thm of term | Opaq of term
+    | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
+    | Ctor of {induct: string, nparams: int, nfields: int}
+    | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
+        rules: (string * int) list}
+  type const = {name: string, lparams: string list, ty: term, kind: kind}
+  type env = {name: string, term: term, decls: term, consts: const list}
+  val import: binding -> Path.T -> local_theory -> local_theory
+  val get: Proof.context -> string -> env
+  val register: string -> (int -> int -> bool) * (int -> int -> bool) -> unit
+  val compile: Proof.context -> string -> unit
+  datatype result = Ok | Failed of string | Timeout
+  val check_decl: {seconds: int} -> string -> int -> int -> result * Time.time
+  val check: Proof.context -> {seconds: int, fuels: int list} -> string -> string list
+end;
+
+structure Lean_Exec : LEAN_EXEC =
+struct
+
+datatype hint = Opaque | Abbrev | Regular of int
+
+datatype kind =
+    Axiom | Quot
+  | Def of term * hint | Thm of term | Opaq of term
+  | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
+  | Ctor of {induct: string, nparams: int, nfields: int}
+  | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
+      rules: (string * int) list}
+
+type const = {name: string, lparams: string list, ty: term, kind: kind}
+
+type env = {name: string, term: term, decls: term, consts: const list}
+
+
+(* HOL terms *)
+
+val natT = HOLogic.natT
+val nameT = \<^typ>\<open>name\<close>
+val levelT = \<^typ>\<open>level\<close>
+val exprT = \<^typ>\<open>expr\<close>
+
+val mk_name = HOLogic.mk_string
+val mk_nat = HOLogic.mk_number natT
+fun mk_names ns = HOLogic.mk_list nameT (map mk_name ns)
+fun mk_levels ls = HOLogic.mk_list levelT ls
+fun mk_param p = \<^Const>\<open>level.Param for \<open>mk_name p\<close>\<close>
+fun mk_bvar i = \<^Const>\<open>BVar for \<open>mk_nat i\<close>\<close>
+fun mk_const c ls = \<^Const>\<open>expr.Const for \<open>mk_name c\<close> \<open>mk_levels ls\<close>\<close>
+fun mk_app f a = \<^Const>\<open>App for f a\<close>
+fun mk_apps f xs = fold (fn a => fn f => mk_app f a) xs f
+
+fun mk_map_of kT vT kvs =
+  let val pT = HOLogic.mk_prodT (kT, vT) in
+    Const (\<^const_name>\<open>map_of\<close>, HOLogic.listT pT --> kT --> Type (\<^type_name>\<open>option\<close>, [vT])) $
+      HOLogic.mk_list pT (map HOLogic.mk_prod kvs)
+  end
+
+fun mk_option T NONE = Const (\<^const_name>\<open>None\<close>, Type (\<^type_name>\<open>option\<close>, [T]))
+  | mk_option T (SOME t) = Const (\<^const_name>\<open>Some\<close>, T --> Type (\<^type_name>\<open>option\<close>, [T])) $ t
+
+
+(* reading the dump *)
+
+fun bad what t = error ("Lean_Exec: bad " ^ what ^ ": " ^ SMTLIB.str_of t)
+
+fun str (SMTLIB.Str s) = s
+  | str (t as SMTLIB.S (SMTLIB.Sym "u" :: bs)) =
+      String.implode (map (fn SMTLIB.Num b => Char.chr b | _ => bad "string" t) bs)
+  | str t = bad "string" t
+
+fun num (SMTLIB.Num n) = n
+  | num t = bad "number" t
+
+fun list (SMTLIB.S ts) = ts
+  | list t = bad "list" t
+
+type raw =
+ {levels: term Inttab.table,
+  exprs: term Inttab.table,
+  consts: const list,  (*reversed*)
+  rhss: term Symtab.table}  (*right-hand sides of recursor rules, by rule key*)
+
+fun rule_key (r, c) = r ^ "|" ^ c
+
+fun read_item item ({levels, exprs, consts, rhss}: raw) : raw =
+  let
+    fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => bad "level reference" item)
+    fun exp i = (case Inttab.lookup exprs i of SOME e => e | NONE => bad "expression reference" item)
+    fun add_level i l = {levels = Inttab.update (i, l) levels, exprs = exprs, consts = consts, rhss = rhss}
+    fun add_expr i e = {levels = levels, exprs = Inttab.update (i, e) exprs, consts = consts, rhss = rhss}
+    fun add_const n ps ty kind =
+      {levels = levels, exprs = exprs, rhss = rhss,
+       consts = {name = str n, lparams = map str (list ps), ty = exp (num ty), kind = kind} :: consts}
+    open SMTLIB
+  in
+    (case item of
+      S [Sym "L", Num i, Sym "zero"] => add_level i \<^Const>\<open>level.Zero\<close>
+    | S [Sym "L", Num i, Sym "succ", Num a] => add_level i \<^Const>\<open>level.Succ for \<open>lev a\<close>\<close>
+    | S [Sym "L", Num i, Sym "max", Num a, Num b] =>
+        add_level i \<^Const>\<open>level.Max for \<open>lev a\<close> \<open>lev b\<close>\<close>
+    | S [Sym "L", Num i, Sym "imax", Num a, Num b] =>
+        add_level i \<^Const>\<open>level.IMax for \<open>lev a\<close> \<open>lev b\<close>\<close>
+    | S [Sym "L", Num i, Sym "param", p] => add_level i (mk_param (str p))
+    | S [Sym "E", Num i, Sym "bvar", Num k] => add_expr i (mk_bvar k)
+    | S [Sym "E", Num i, Sym "sort", Num l] => add_expr i \<^Const>\<open>Sort for \<open>lev l\<close>\<close>
+    | S [Sym "E", Num i, Sym "const", n, ls] =>
+        add_expr i (mk_const (str n) (map (lev o num) (list ls)))
+    | S [Sym "E", Num i, Sym "app", Num f, Num a] => add_expr i (mk_app (exp f) (exp a))
+    | S [Sym "E", Num i, Sym "lam", Num t, Num b] =>
+        add_expr i \<^Const>\<open>Lam for \<open>exp t\<close> \<open>exp b\<close>\<close>
+    | S [Sym "E", Num i, Sym "pi", Num t, Num b] =>
+        add_expr i \<^Const>\<open>ForallE for \<open>exp t\<close> \<open>exp b\<close>\<close>
+    | S [Sym "E", Num i, Sym "let", Num t, Num v, Num b, Num nd] =>
+        add_expr i
+          \<^Const>\<open>LetE for \<open>exp t\<close> \<open>exp v\<close> \<open>exp b\<close> \<open>if nd = 1 then \<^Const>\<open>True\<close> else \<^Const>\<open>False\<close>\<close>\<close>
+    | S [Sym "E", Num i, Sym "natlit", Num n] =>
+        add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.Nat for \<open>mk_nat n\<close>\<close>\<close>
+    | S [Sym "E", Num i, Sym "strlit", s] =>
+        add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>mk_name (str s)\<close>\<close>\<close>
+    | S [Sym "E", Num i, Sym "proj", n, Num k, Num e] =>
+        add_expr i \<^Const>\<open>Proj for \<open>mk_name (str n)\<close> \<open>mk_nat k\<close> \<open>exp e\<close>\<close>
+    | S [Sym "axiom", n, ps, ty] => add_const n ps ty Axiom
+    | S [Sym "quot", n, ps, ty] => add_const n ps ty Quot
+    | S [Sym "def", n, ps, ty, Num v, h] =>
+        add_const n ps ty
+          (Def (exp v,
+            (case h of
+              Sym "opaque" => Opaque
+            | Sym "abbrev" => Abbrev
+            | Num k => Regular k
+            | _ => bad "hint" item)))
+    | S [Sym "thm", n, ps, ty, Num v] => add_const n ps ty (Thm (exp v))
+    | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (Opaq (exp v))
+    | S [Sym "ind", n, ps, ty, Num np, Num ni, cs, Num r] =>
+        add_const n ps ty
+          (Ind {nparams = np, nindices = ni, ctors = map str (list cs), is_rec = (r = 1)})
+    | S [Sym "ctor", n, ps, ty, ind, Num np, Num nf] =>
+        add_const n ps ty (Ctor {induct = str ind, nparams = np, nfields = nf})
+    | S [Sym "rec", n, ps, ty, Num np, Num ni, Num nmot, Num nmin, Num k, rs] =>
+        let
+          val rules =
+            list rs |> map (fn S [c, Num nf, Num rhs] => (str c, nf, exp rhs) | _ => bad "rule" item)
+          val {levels, exprs, consts, rhss} =
+            add_const n ps ty
+              (Rec {nparams = np, nindices = ni, nmotives = nmot, nminors = nmin, k = (k = 1),
+                rules = map (fn (c, nf, _) => (c, nf)) rules})
+          val rhss' =
+            fold (fn (c, _, rhs) => Symtab.update (rule_key (str n, c), rhs)) rules rhss
+        in {levels = levels, exprs = exprs, consts = consts, rhss = rhss'} end
+    | _ => bad "item" item)
+  end
+
+fun read_dump path =
+  (case SMTLIB.parse (File.read_lines path) of
+    SMTLIB.S items =>
+      let val {consts, rhss, ...} =
+        fold read_item items
+          {levels = Inttab.empty, exprs = Inttab.empty, consts = [], rhss = Symtab.empty}
+      in (rev consts, rhss) end
+  | t => bad "dump" t)
+
+
+(* computation rules: ((recursor, constructor), level parameters, number of variables, lhs, rhs,
+   number of indices, number of constructor parameters).
+
+   With nl = parameters + motives + minor premises + fields, the pattern variables (loose bound
+   variables of lhs and rhs) are: 0 .. nl - 1 for the fields, minor premises, motives and
+   parameters, last field first, exactly as bound in the dumped right-hand side; then the
+   indices; then the constructor's own parameters. This is the order that iota_step builds. *)
+
+fun strip_lams 0 t = t
+  | strip_lams n \<^Const_>\<open>Lam for _ b\<close> = strip_lams (n - 1) b
+  | strip_lams _ t = raise TERM ("Lean_Exec: recursor rule is not a lambda abstraction", [t])
+
+fun ctor_params ps = map (prefix "c.") ps
+
+fun rec_rules tab rhss ({name, lparams, kind = Rec {nparams = np, nindices = nidx, nmotives = nmot,
+      nminors = nmin, rules, ...}, ...}: const) =
+      rules |> map (fn (c, nf) =>
+        let
+          val cps =
+            (case Symtab.lookup tab c of
+              SOME ({lparams, ...}: const) => ctor_params lparams
+            | NONE => error ("Lean_Exec: unknown constructor " ^ quote c))
+          val nl = np + nmot + nmin + nf
+          val params = map (fn j => mk_bvar (nl - 1 - j)) (0 upto np - 1)
+          val motives = map (fn j => mk_bvar (nl - 1 - np - j)) (0 upto nmot - 1)
+          val minors = map (fn j => mk_bvar (nl - 1 - np - nmot - j)) (0 upto nmin - 1)
+          val fields = map (fn j => mk_bvar (nf - 1 - j)) (0 upto nf - 1)
+          val indices = map (fn j => mk_bvar (nl + j)) (0 upto nidx - 1)
+          val cparams = map (fn j => mk_bvar (nl + nidx + j)) (0 upto np - 1)
+          val major = mk_apps (mk_const c (map mk_param cps)) (cparams @ fields)
+          val lhs =
+            mk_apps (mk_const name (map mk_param lparams))
+              (params @ motives @ minors @ indices @ [major])
+          val rhs = strip_lams nl (the (Symtab.lookup rhss (rule_key (name, c))))
+        in ((name, c), lparams @ cps, nl + nidx + np, lhs, rhs, nidx, np) end)
+  | rec_rules _ _ _ = []
+
+fun quot_rules tab =
+  let
+    fun lps c = Option.map (#lparams: const -> string list) (Symtab.lookup tab c)
+    fun mk q qps mps args_of rhs n =
+      let
+        val cps = ctor_params mps
+        val major = mk_apps (mk_const "Quot.mk" (map mk_param cps)) (map mk_bvar (#2 args_of))
+        val lhs = mk_apps (mk_const q (map mk_param qps)) (map mk_bvar (#1 args_of) @ [major])
+      in ((q, "Quot.mk"), qps @ cps, n, lhs, rhs, 0, 2) end
+  in
+    (case (lps "Quot.mk", lps "Quot.lift", lps "Quot.ind") of
+      (SOME mps, SOME lift, SOME ind) =>
+       [mk "Quot.lift" lift mps ([5, 4, 3, 2, 1], [6, 7, 0]) (mk_app (mk_bvar 2) (mk_bvar 0)) 8,
+        mk "Quot.ind" ind mps ([4, 3, 2, 1], [5, 6, 0]) (mk_app (mk_bvar 1) (mk_bvar 0)) 7]
+    | _ => [])
+  end
+
+
+(* data *)
+
+structure Data = Generic_Data
+(
+  type T = env Symtab.table
+  val empty = Symtab.empty
+  fun merge data = Symtab.merge (K true) data
+);
+
+fun get ctxt name =
+  (case Symtab.lookup (Data.get (Context.Proof ctxt)) name of
+    SOME env => env
+  | NONE => error ("Lean_Exec: unknown environment " ^ quote name));
+
+
+(* import *)
+
+val abbrev_height = 1000000000
+
+fun import b path lthy =
+  let
+    val name = Binding.name_of b
+    val master = Resources.master_directory (Proof_Context.theory_of lthy)
+    val (cs, rhss) = read_dump (Path.append master path)
+    val tab =
+      fold (fn c => fn tab =>
+        Symtab.update_new (#name c, c) tab
+          handle Symtab.DUP _ => error ("Lean_Exec: duplicate constant " ^ quote (#name c)))
+        cs Symtab.empty
+
+    (*a constant with a code equation*)
+    fun define suffix rhs lthy =
+      let
+        val b' = Binding.suffix_name suffix b
+        val ((t, (_, def)), lthy') =
+          Local_Theory.define ((b', NoSyn), ((Thm.def_binding b', []), rhs)) lthy
+      in (t, Code.declare_default_eqns [(def, true)] lthy') end
+
+    (*types and values*)
+    val (tys, lthy1) = lthy |> fold_map (fn (k, c: const) =>
+      define ("_ty" ^ string_of_int k) (#ty c)) (map_index I cs)
+    fun value_of (c: const) =
+      (case #kind c of Def (v, _) => SOME v | Thm v => SOME v | Opaq v => SOME v | _ => NONE)
+    val (vals, lthy2) = lthy1 |> fold_map (fn (k, c) =>
+      (case value_of c of
+        SOME v => define ("_val" ^ string_of_int k) v #>> SOME
+      | NONE => pair NONE)) (map_index I cs)
+
+    (*rules*)
+    val rules = maps (rec_rules tab rhss) cs @ quot_rules tab
+    val (rule_tms, lthy3) = lthy2 |> fold_map (fn (k, (_, _, _, lhs, rhs, _, _)) =>
+      define ("_lhs" ^ string_of_int k) lhs ##>> define ("_rhs" ^ string_of_int k) rhs)
+      (map_index I rules)
+
+    val constT = HOLogic.mk_prodT (HOLogic.listT nameT, exprT)
+    val defnT = HOLogic.mk_tupleT [HOLogic.listT nameT, exprT, natT]
+    val ruleT = HOLogic.mk_tupleT [HOLogic.listT nameT, natT, exprT, exprT, natT, natT]
+    val structT = HOLogic.mk_tupleT [nameT, natT, natT]
+
+    val const_entries = map2 (fn c: const => fn ty =>
+      (mk_name (#name c), HOLogic.mk_prod (mk_names (#lparams c), ty))) cs tys
+    val defn_entries = (cs ~~ vals) |> map_filter (fn (c: const, v) =>
+      (case (#kind c, v) of
+        (Def (_, hint), SOME v) =>
+          SOME (mk_name (#name c),
+            HOLogic.mk_tuple [mk_names (#lparams c), v,
+              mk_nat (case hint of Opaque => 0 | Abbrev => abbrev_height | Regular h => h + 1)])
+      | _ => NONE))
+    val rule_entries = map2 (fn ((r, c), ps, n, _, _, ni, nc) => fn (lhs, rhs) =>
+      (HOLogic.mk_prod (mk_name r, mk_name c),
+        HOLogic.mk_tuple [mk_names ps, mk_nat n, lhs, rhs, mk_nat ni, mk_nat nc])) rules rule_tms
+    val struct_entries = cs |> map_filter (fn c: const =>
+      (case #kind c of
+        Ind {nparams, nindices = 0, ctors = [ctor], ...} =>
+          (case Option.map #kind (Symtab.lookup tab ctor) of
+            SOME (Ctor {nfields, ...}) =>
+              SOME (mk_name (#name c),
+                HOLogic.mk_tuple [mk_name ctor, mk_nat nparams, mk_nat nfields])
+          | _ => error ("Lean_Exec: missing constructor " ^ quote ctor))
+      | _ => NONE))
+    val strict_entries = cs |> map_filter (fn c: const =>
+      (case (#name c, #kind c) of
+        (_, Rec {nparams, nindices, nmotives, nminors, ...}) =>
+          SOME (mk_name (#name c), mk_nat (nparams + nmotives + nminors + nindices))
+      | ("Quot.lift", Quot) => SOME (mk_name "Quot.lift", mk_nat 5)
+      | ("Quot.ind", Quot) => SOME (mk_name "Quot.ind", mk_nat 4)
+      | _ => NONE))
+
+    val mk_cenv =
+      \<^term>\<open>\<lambda>a b c d e. \<lparr>c_const = a, c_defn = b, c_rule = c, c_struct = d, c_strict = e\<rparr>\<close>
+    val env_rhs =
+      Term.betapplys (mk_cenv,
+        [mk_map_of nameT constT const_entries,
+         mk_map_of nameT defnT defn_entries,
+         mk_map_of (HOLogic.mk_prodT (nameT, nameT)) ruleT rule_entries,
+         mk_map_of nameT structT struct_entries,
+         mk_map_of nameT natT strict_entries])
+    val (env_tm, lthy4) = define "" env_rhs lthy3
+
+    (*the declarations to check: name, type, value*)
+    val declT = HOLogic.mk_tupleT [nameT, exprT, Type (\<^type_name>\<open>option\<close>, [exprT])]
+    val decls_rhs =
+      HOLogic.mk_list declT (map2 (fn (c: const, ty) => fn v =>
+        HOLogic.mk_tuple [mk_name (#name c), ty, mk_option exprT v]) (cs ~~ tys) vals)
+    val (decls_tm, lthy5) = define "_decls" decls_rhs lthy4
+
+    (*entry points for the generated code*)
+    val (_, lthy6) = lthy5
+      |> define "_type_ok" \<^Const>\<open>decl_type_ok for env_tm decls_tm\<close>
+      ||>> define "_value_ok" \<^Const>\<open>decl_value_ok for env_tm decls_tm\<close>
+
+    val env: env = {name = name, term = env_tm, decls = decls_tm, consts = cs}
+  in
+    lthy6 |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
+      (fn phi => Data.map (Symtab.update (name,
+        {name = name, term = Morphism.term phi env_tm, decls = Morphism.term phi decls_tm,
+         consts = cs})))
+  end
+
+
+(* generated code *)
+
+val compiled =
+  Synchronized.var "Lean_Exec.compiled"
+    (Symtab.empty: ((int -> int -> bool) * (int -> int -> bool)) Symtab.table)
+
+fun register name fs = Synchronized.change compiled (Symtab.update (name, fs))
+
+(*the constants are only known now, so the code antiquotations are compiled from text*)
+fun compile ctxt name =
+  let val _ = get ctxt name in
+    ML_Context.eval_source_in (SOME ctxt) ML_Compiler.flags
+      (Input.string ("Lean_Exec.register " ^ ML_Syntax.print_string name ^
+        " (@{code " ^ name ^ "_type_ok}, @{code " ^ name ^ "_value_ok})"))
+  end
+
+
+(* running the checker *)
+
+datatype result = Ok | Failed of string | Timeout
+
+fun compiled_env name =
+  (case Symtab.lookup (Synchronized.value compiled) name of
+    SOME fs => fs
+  | NONE => error ("Lean_Exec: environment " ^ quote name ^ " has not been compiled"))
+
+(*declaration number k with the given fuel; never runs longer than the time limit*)
+fun check_decl {seconds} name fuel k =
+  let
+    val (type_ok, value_ok) = compiled_env name
+    val start = Timing.start ()
+    val res =
+      (Timeout.apply (Time.fromSeconds seconds) (fn () =>
+        if not (type_ok fuel k) then Failed "type"
+        else if not (value_ok fuel k) then Failed "value"
+        else Ok) ())
+      handle Timeout.TIMEOUT _ => Timeout
+  in (res, #elapsed (Timing.result start)) end
+
+(*all declarations in order, raising the fuel for those that fail; returns the failures*)
+fun check ctxt {seconds, fuels} name =
+  let
+    val {consts, ...} = get ctxt name
+    fun try_fuels _ [] last = last
+      | try_fuels k (fuel :: rest) _ =
+          (case check_decl {seconds = seconds} name fuel k of
+            (Ok, t) => (Ok, t, fuel)
+          | (Timeout, t) => (Timeout, t, fuel)
+          | (res, t) => try_fuels k rest (res, t, fuel))
+    fun one (k, c: const) =
+      let
+        val (res, t, fuel) = try_fuels k fuels (Failed "no fuel given", Time.zeroTime, 0)
+        val what =
+          (case res of
+            Ok => "ok"
+          | Failed part => "FAILED (" ^ part ^ ")"
+          | Timeout => "TIMEOUT")
+        val _ =
+          writeln (#name c ^ ": " ^ what ^ ", fuel " ^ string_of_int fuel ^ ", " ^
+            Time.toString t ^ "s")
+      in (case res of Ok => NONE | _ => SOME (#name c)) end
+  in map_filter one (map_index I consts) end
+
+end;

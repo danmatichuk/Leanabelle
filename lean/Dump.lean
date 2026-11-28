@@ -1,0 +1,147 @@
+/-
+Dumps kernel declarations as S-expressions, for the Isabelle importer (`lean_import.ML`).
+
+  lean --run Dump.lean <output file> <constant name>+
+
+The output holds the named constants and everything they depend on, in dependency order.
+Levels and expressions are shared: `(L i ...)` and `(E i ...)` define the level or expression
+number `i`, and later lines refer to it by that number. Names are written inline as strings.
+-/
+import Lean
+open Lean
+
+structure St where
+  levels : Std.HashMap Level Nat := {}
+  exprs : Std.HashMap Expr Nat := {}
+  visited : NameSet := {}
+
+abbrev M := ReaderT (Environment × IO.FS.Handle) (StateT St IO)
+
+def emit (s : String) : M Unit := do (← read).2.putStrLn s
+
+/-- A string the SMT-LIB reader of Isabelle takes as it is; anything else as its UTF-8 bytes. -/
+def encStr (s : String) : String :=
+  if s.all (fun c => c.toNat ≥ 32 && c.toNat < 127 && c != '"' && c != '\\') then
+    "\"" ++ s ++ "\""
+  else
+    "(u" ++ s.toUTF8.foldl (fun acc b => acc ++ " " ++ toString b) "" ++ ")"
+
+def nm (n : Name) : String := encStr (n.toString (escape := false))
+
+def lps (ps : List Name) : String := "(" ++ " ".intercalate (ps.map nm) ++ ")"
+
+def nats (ns : List Nat) : String := "(" ++ " ".intercalate (ns.map toString) ++ ")"
+
+partial def dumpLevel (l : Level) : M Nat := do
+  if let some i := (← get).levels[l]? then return i
+  let s ← match l with
+    | .zero => pure "zero"
+    | .succ l => pure s!"succ {← dumpLevel l}"
+    | .max a b => pure s!"max {← dumpLevel a} {← dumpLevel b}"
+    | .imax a b => pure s!"imax {← dumpLevel a} {← dumpLevel b}"
+    | .param n => pure s!"param {nm n}"
+    | .mvar _ => throw <| IO.userError "level metavariable"
+  let i := (← get).levels.size
+  modify fun st => { st with levels := st.levels.insert l i }
+  emit s!"(L {i} {s})"
+  return i
+
+partial def dumpExpr (e : Expr) : M Nat := do
+  if let .mdata _ e := e then return ← dumpExpr e
+  if let some i := (← get).exprs[e]? then return i
+  let s ← match e with
+    | .bvar i => pure s!"bvar {i}"
+    | .sort l => pure s!"sort {← dumpLevel l}"
+    | .const n ls => pure s!"const {nm n} {nats (← ls.mapM dumpLevel)}"
+    | .app f a => pure s!"app {← dumpExpr f} {← dumpExpr a}"
+    | .lam _ t b _ => pure s!"lam {← dumpExpr t} {← dumpExpr b}"
+    | .forallE _ t b _ => pure s!"pi {← dumpExpr t} {← dumpExpr b}"
+    | .letE _ t v b nd => pure s!"let {← dumpExpr t} {← dumpExpr v} {← dumpExpr b} {if nd then 1 else 0}"
+    | .lit (.natVal n) => pure s!"natlit {n}"
+    | .lit (.strVal s) => pure s!"strlit {encStr s}"
+    | .proj s i e => pure s!"proj {nm s} {i} {← dumpExpr e}"
+    | _ => throw <| IO.userError "free variable or metavariable in a declaration"
+  let i := (← get).exprs.size
+  modify fun st => { st with exprs := st.exprs.insert e i }
+  emit s!"(E {i} {s})"
+  return i
+
+def mark (n : Name) : M Unit := modify fun st => { st with visited := st.visited.insert n }
+
+mutual
+
+partial def deps (e : Expr) : M Unit := e.getUsedConstants.forM visit
+
+partial def visit (n : Name) : M Unit := do
+  if (← get).visited.contains n then return
+  let env := (← read).1
+  let some ci := env.find? n | throw <| IO.userError s!"unknown constant {n}"
+  match ci with
+  | .ctorInfo v => visit v.induct
+  | .recInfo v => visit v.all.head!
+  | .inductInfo v => visitInduct v
+  | .quotInfo _ => visitQuot
+  | .axiomInfo v =>
+    mark n; deps v.type
+    emit s!"(axiom {nm n} {lps v.levelParams} {← dumpExpr v.type})"
+  | .defnInfo v =>
+    mark n; deps v.type; deps v.value
+    let hint := match v.hints with
+      | .opaque => "opaque"
+      | .abbrev => "abbrev"
+      | .regular h => toString h.toNat
+    emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value} {hint})"
+  | .thmInfo v =>
+    mark n; deps v.type; deps v.value
+    emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value})"
+  | .opaqueInfo v =>
+    mark n; deps v.type; deps v.value
+    emit s!"(opaque {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value})"
+
+partial def visitQuot : M Unit := do
+  let env := (← read).1
+  let ns := [``Quot, ``Quot.mk, ``Quot.lift, ``Quot.ind]
+  ns.forM mark
+  let cis := ns.filterMap env.find?
+  cis.forM fun ci => deps ci.type
+  for ci in cis do
+    emit s!"(quot {nm ci.name} {lps ci.levelParams} {← dumpExpr ci.type})"
+
+partial def visitInduct (v0 : InductiveVal) : M Unit := do
+  let env := (← read).1
+  let types := v0.all.filterMap fun n =>
+    match env.find? n with | some (.inductInfo v) => some v | _ => none
+  let ctors := (types.map (·.ctors)).flatten.filterMap fun n =>
+    match env.find? n with | some (.ctorInfo v) => some v | _ => none
+  let recNames := types.map (·.name ++ `rec) ++
+    (List.range v0.numNested).map fun i => v0.all.head! ++ Name.mkSimple s!"rec_{i + 1}"
+  let recs := recNames.filterMap fun n =>
+    match env.find? n with | some (.recInfo v) => some v | _ => none
+  types.forM (mark ·.name); ctors.forM (mark ·.name); recs.forM (mark ·.name)
+  types.forM (deps ·.type); ctors.forM (deps ·.type)
+  recs.forM fun r => do deps r.type; r.rules.forM (deps ·.rhs)
+  for v in types do
+    emit s!"(ind {nm v.name} {lps v.levelParams} {← dumpExpr v.type} {v.numParams} {v.numIndices} {lps v.ctors} {if v.isRec then 1 else 0})"
+  for v in ctors do
+    emit s!"(ctor {nm v.name} {lps v.levelParams} {← dumpExpr v.type} {nm v.induct} {v.numParams} {v.numFields})"
+  for v in recs do
+    let rules ← v.rules.mapM fun r => do
+      pure s!"({nm r.ctor} {r.nfields} {← dumpExpr r.rhs})"
+    emit s!"(rec {nm v.name} {lps v.levelParams} {← dumpExpr v.type} {v.numParams} {v.numIndices} {v.numMotives} {v.numMinors} {if v.k then 1 else 0} ({" ".intercalate rules}))"
+
+end
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | out :: names@(_ :: _) =>
+    initSearchPath (← findSysroot)
+    let env ← importModules #[{ module := `Init }] {} 0
+    let h ← IO.FS.Handle.mk out .write
+    h.putStrLn "("
+    let act : M Unit := names.forM fun s => visit s.toName
+    let _ ← (act.run (env, h)).run {}
+    h.putStrLn ")"
+    return 0
+  | _ =>
+    IO.eprintln "usage: lean --run Dump.lean <output file> <constant name>+"
+    return 1
