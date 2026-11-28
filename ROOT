@@ -8,7 +8,7 @@ session CIC = HOL +
     ZFC_in_HOL
   theories
     CIC_Incr
-    CIC_Sem
+    CIC_SChk_Sound
     Test_Exec
     Test_Init1
     Test_Cases

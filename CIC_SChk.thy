@@ -197,41 +197,49 @@ definition s_sort :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp
 
 subsection \<open>Normalisation\<close>
 
+text \<open>A natural number literal as a constructor application; other terms unchanged.\<close>
+definition lit_ctor :: "tm \<Rightarrow> tm" where
+  "lit_ctor t = (case tview t of
+      VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> tLitUnfold l | _ \<Rightarrow> t)
+    | _ \<Rightarrow> t)"
+
 text \<open>
-  A recursor applied up to its major premise \<open>as ! m\<close>. The answer is the result of the rule, or
-  a failure if none applies.
+  The rule for the recursor \<open>c\<close> applied to \<open>as\<close>, whose major premise \<open>as ! m\<close> is a constructor
+  application. The arguments of the recursor and of the constructor are checked against the
+  argument types of the two constants. The answer is the result of the rule, or something that
+  is not a term if no rule applies.
 \<close>
+definition s_rule_app ::
+  "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> nat \<Rightarrow> resp option" where
+  "s_rule_app C k \<Gamma> c us as m = (case tspine (as ! m) of (hk, cargs) \<Rightarrow> (case tview hk of
+      VConst kc cus \<Rightarrow> (case s_rule C (c, kc) of
+          Some (ps, n, lhs, rhs, ni, nc) \<Rightarrow> (case s_const C c of
+              Some (cps, cty) \<Rightarrow> (case s_const C kc of
+                  Some (kps, kty) \<Rightarrow>
+                    (let vars = rev (take (m - ni) as @ drop nc cargs)
+                                 @ drop (m - ni) (take m as) @ take nc cargs;
+                         us' = us @ cus
+                     in if length us = length cps \<and> length cus = length kps \<and>
+                           rule_inst ps us' vars lhs = Some (tApps (tConst c us) as)
+                        then andB (s_spine k \<Gamma> (tInstL cps us cty) as) (\<lambda>_.
+                               andB (s_spine k \<Gamma> (tInstL kps cus kty) cargs) (\<lambda>_.
+                                 (case rule_inst ps us' vars rhs of
+                                   Some r \<Rightarrow> Some (PTm r)
+                                 | None \<Rightarrow> failed)))
+                        else failed)
+                | None \<Rightarrow> failed)
+            | None \<Rightarrow> failed)
+        | None \<Rightarrow> failed)
+    | _ \<Rightarrow> failed))"
+
+text \<open>A recursor applied up to its major premise, which is normalised first.\<close>
 definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_iota C k \<Gamma> t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
       VConst c us \<Rightarrow> (case s_strict C c of
           Some m \<Rightarrow>
             if length as = Suc m then
               bindT (k (RWhnf True \<Gamma> (as ! m))) (\<lambda>mj.
-                (let mj' = (case tview mj of 
-                              VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> tLitUnfold l | _ \<Rightarrow> mj) 
-                            | _ \<Rightarrow> mj);
-                     as' = as[m := mj']
-                 in case tspine mj' of (hk, cargs) \<Rightarrow> (case tview hk of
-                    VConst kc cus \<Rightarrow> (case s_rule C (c, kc) of
-                        Some (ps, n, lhs, rhs, ni, nc) \<Rightarrow> (case s_const C c of
-                            Some (cps, cty) \<Rightarrow> (case s_const C kc of
-                                Some (kps, kty) \<Rightarrow>
-                                  (let vars = rev (take (m - ni) as' @ drop nc cargs)
-                                               @ drop (m - ni) (take m as') @ take nc cargs;
-                                       us' = us @ cus
-                                   in if length us = length cps \<and> length cus = length kps \<and>
-                                         length us' = length ps \<and> length vars = n \<and>
-                                         rule_inst ps us' vars lhs = Some (tApps (tConst c us) as')
-                                      then andB (s_spine k \<Gamma> (tInstL cps us cty) as') (\<lambda>_.
-                                             andB (s_spine k \<Gamma> (tInstL kps cus kty) cargs) (\<lambda>_.
-                                               (case rule_inst ps us' vars rhs of
-                                                 Some r \<Rightarrow> Some (PTm r)
-                                               | None \<Rightarrow> failed)))
-                                      else failed)
-                              | None \<Rightarrow> failed)
-                          | None \<Rightarrow> failed)
-                      | None \<Rightarrow> failed)
-                  | _ \<Rightarrow> failed)))
+                s_rule_app C k \<Gamma> c us (as[m := lit_ctor mj]) m)
             else failed
         | None \<Rightarrow> failed)
     | _ \<Rightarrow> failed))"
@@ -411,8 +419,12 @@ lemma s_infer_mono [partial_function_mono]: "mono_option (\<lambda>k. s_infer C 
 lemma s_sort_mono [partial_function_mono]: "mono_option (\<lambda>k. s_sort k \<Gamma> T)"
   unfolding s_sort_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
+lemma s_rule_app_mono [partial_function_mono]:
+  "mono_option (\<lambda>k. s_rule_app C k \<Gamma> c us as m)"
+  unfolding s_rule_app_def Let_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
 lemma s_iota_mono [partial_function_mono]: "mono_option (\<lambda>k. s_iota C k \<Gamma> t)"
-  unfolding s_iota_def Let_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+  unfolding s_iota_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_proj_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_proj_red C k \<Gamma> S i s)"
   unfolding s_proj_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)

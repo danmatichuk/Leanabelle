@@ -348,7 +348,466 @@ proof -
   with K_infer[OF S assms(2)] tview_eqs(2)[OF u] show ?thesis by simp
 qed
 
+subsection \<open>Normalisation\<close>
+
+lemma andB_tm: "andB m g = Some (PTm r) \<Longrightarrow> m = yes \<and> g () = Some (PTm r)"
+  unfolding andB_def by (auto split: Option.bind_splits if_splits)
+
+lemma sem_tApps_update:
+  "m < length as \<Longrightarrow> sem M \<sigma> \<rho> (as ! m) = sem M \<sigma> \<rho> a' \<Longrightarrow>
+   sem M \<sigma> \<rho> (tApps h (as[m := a'])) = sem M \<sigma> \<rho> (tApps h as)"
+  by (simp add: sem_tApps map_update) (metis length_map list_update_id nth_map)
+
+lemma lit_ctor_sem: "sem M \<sigma> \<rho> (lit_ctor t) = sem M \<sigma> \<rho> t"
+  unfolding lit_ctor_def
+  by (auto simp: lit_unfold_ok split: view.splits literal.splits dest!: tview_eqs(8))
+
+lemma s_rule_app_sound:
+  assumes r: "s_rule_app C k \<Gamma> c us as m = Some (PTm r)" and st: "s_strict C c = Some m"
+    and m: "m < length as" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> r"
+proof -
+  from r obtain hk cargs kc cus ps n lhs rhs ni nc cps cty kps kty vars where
+    sp: "tspine (as ! m) = (hk, cargs)" and hk: "tview hk = VConst kc cus"
+    and rule: "s_rule C (c, kc) = Some (ps, n, lhs, rhs, ni, nc)"
+    and sc: "s_const C c = Some (cps, cty)" and sk: "s_const C kc = Some (kps, kty)"
+    and len: "length us = length cps" "length cus = length kps"
+    and L: "rule_inst ps (us @ cus) vars lhs = Some (tApps (tConst c us) as)"
+    and s1: "s_spine k \<Gamma> (tInstL cps us cty) as = yes"
+    and s2: "s_spine k \<Gamma> (tInstL kps cus kty) cargs = yes"
+    and R: "rule_inst ps (us @ cus) vars rhs = Some r"
+    unfolding s_rule_app_def Let_def
+    by (auto split: prod.splits view.splits option.splits if_splits dest!: andB_tm)
+  from rule_ok[OF rule sc sk len L R st m sp hk s_spine_sound[OF s1 c] s_spine_sound[OF s2 c]]
+  show ?thesis .
+qed
+
+lemma s_iota_sound:
+  assumes r: "s_iota C k \<Gamma> t = Some (PTm r)" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> t = sem M \<sigma> \<rho> r"
+proof -
+  from r obtain h as cn us m mj where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
+    and st: "s_strict C cn = Some m" and len: "length as = Suc m"
+    and mj: "k (RWhnf True \<Gamma> (as ! m)) = Some (PTm mj)"
+    and ra: "s_rule_app C k \<Gamma> cn us (as[m := lit_ctor mj]) m = Some (PTm r)"
+    unfolding s_iota_def
+    by (auto split: prod.splits view.splits option.splits if_splits elim!: bindT_E)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] have t: "t = tApps (tConst cn us) as" by simp
+  from s_rule_app_sound[OF ra st _ c] len
+  have "sem M \<sigma> \<rho> (tApps (tConst cn us) (as[m := lit_ctor mj])) = sem M \<sigma> \<rho> r" by simp
+  moreover have "sem M \<sigma> \<rho> (as ! m) = sem M \<sigma> \<rho> (lit_ctor mj)"
+    using K_whnf[OF mj c] by (simp add: lit_ctor_sem)
+  ultimately show ?thesis using t len by (simp add: sem_tApps_update)
+qed
+
+lemma s_proj_red_sound:
+  assumes r: "s_proj_red C k \<Gamma> S i s = Some (PTm r)" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "m_proj M S i (sem M \<sigma> \<rho> s) = sem M \<sigma> \<rho> r"
+proof -
+  from r obtain h as us ctor np nf ps cty where sp: "tspine s = (h, as)"
+    and h: "tview h = VConst ctor us" and st: "s_struct C S = Some (ctor, np, nf)"
+    and ct: "s_const C ctor = Some (ps, cty)"
+    and len: "length us = length ps" "length as = np + nf" "i < nf"
+    and spn: "s_spine k \<Gamma> (tInstL ps us cty) as = yes" and r: "r = as ! (np + i)"
+    unfolding s_proj_red_def
+    by (auto split: prod.splits view.splits option.splits if_splits Option.bind_splits)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] have "s = tApps (tConst ctor us) as" by simp
+  with proj_red_ok[OF st ct len s_spine_sound[OF spn c]] r show ?thesis by simp
+qed
+
+lemma whnf_app:
+  assumes f': "k (RWhnf d \<Gamma> f) = Some (PTm f')"
+    and r: "(case tview f' of
+          VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
+            if r = PBool True then k (RWhnf d \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
+        | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
+            (case r of PTm t \<Rightarrow> k (RWhnf d \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))) = Some (PTm e')"
+    and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "aapp (sem M \<sigma> \<rho> f) (sem M \<sigma> \<rho> a) = sem M \<sigma> \<rho> e'"
+proof (cases "\<exists>A b. tview f' = VLam A b")
+  case True
+  then obtain A b where lam: "tview f' = VLam A b" by blast
+  with r have "(s_check k \<Gamma> a A = yes \<and> k (RWhnf d \<Gamma> (bopen b a)) = Some (PTm e')) \<or>
+      e' = tApp f' a"
+    by (auto split: Option.bind_splits if_splits)
+  then show ?thesis
+  proof
+    assume *: "s_check k \<Gamma> a A = yes \<and> k (RWhnf d \<Gamma> (bopen b a)) = Some (PTm e')"
+    from s_check_sound[OF conjunct1[OF *] c]
+    have "aapp (sem M \<sigma> \<rho> f') (sem M \<sigma> \<rho> a) = sem M \<sigma> \<rho> (bopen b a)"
+      using tview_eqs(5)[OF lam] by simp
+    with K_whnf[OF f' c] K_whnf[OF conjunct2[OF *] c] show ?thesis by simp
+  next
+    assume "e' = tApp f' a"
+    with K_whnf[OF f' c] show ?thesis by simp
+  qed
+next
+  case False
+  with r have "(\<exists>t. s_iota C k \<Gamma> (tApp f' a) = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')) \<or>
+      e' = tApp f' a"
+    by (cases "tview f'") (auto split: Option.bind_splits resp.splits)
+  then show ?thesis
+  proof
+    assume "\<exists>t. s_iota C k \<Gamma> (tApp f' a) = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')"
+    then obtain t where t: "s_iota C k \<Gamma> (tApp f' a) = Some (PTm t)"
+      and e': "k (RWhnf d \<Gamma> t) = Some (PTm e')" by blast
+    from s_iota_sound[OF t c] K_whnf[OF e' c] K_whnf[OF f' c] show ?thesis by simp
+  next
+    assume "e' = tApp f' a"
+    with K_whnf[OF f' c] show ?thesis by simp
+  qed
+qed
+
+lemma s_whnf_sound:
+  assumes r: "s_whnf C k d \<Gamma> e = Some (PTm e')" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> e = sem M \<sigma> \<rho> e'"
+proof (cases "tview e")
+  case (VApp f a)
+  from r obtain f' where f': "k (RWhnf d \<Gamma> f) = Some (PTm f')"
+    and 2: "(case tview f' of
+          VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
+            if r = PBool True then k (RWhnf d \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
+        | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
+            (case r of PTm t \<Rightarrow> k (RWhnf d \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))) = Some (PTm e')"
+    unfolding s_whnf_def VApp by (auto elim!: bindT_E)
+  from whnf_app[OF f' 2 c] tview_eqs(4)[OF VApp] show ?thesis by simp
+next
+  case (VLet A v b nd)
+  with r have "k (RWhnf d \<Gamma> (bopen b v)) = Some (PTm e')" by (simp add: s_whnf_def)
+  from K_whnf[OF this c] tview_eqs(7)[OF VLet] show ?thesis by simp
+next
+  case (VProj S i s)
+  from r obtain s' where s': "k (RWhnf True \<Gamma> s) = Some (PTm s')"
+    and 2: "(\<exists>t. s_proj_red C k \<Gamma> S i s' = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')) \<or>
+        e' = tProj S i s'"
+    unfolding s_whnf_def VProj
+    by (auto elim!: bindT_E split: Option.bind_splits resp.splits)
+  from 2 show ?thesis
+  proof
+    assume "\<exists>t. s_proj_red C k \<Gamma> S i s' = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')"
+    then obtain t where t: "s_proj_red C k \<Gamma> S i s' = Some (PTm t)"
+      and e': "k (RWhnf d \<Gamma> t) = Some (PTm e')" by blast
+    from s_proj_red_sound[OF t c] K_whnf[OF e' c] K_whnf[OF s' c] tview_eqs(9)[OF VProj]
+    show ?thesis by simp
+  next
+    assume "e' = tProj S i s'"
+    with K_whnf[OF s' c] tview_eqs(9)[OF VProj] show ?thesis by simp
+  qed
+next
+  case (VConst cn us)
+  from r have "e' = e \<or> (\<exists>ps v h. s_defn C cn = Some (ps, v, h) \<and> length us = length ps \<and>
+      k (RWhnf d \<Gamma> (tInstL ps us v)) = Some (PTm e'))"
+    unfolding s_whnf_def VConst by (auto split: if_splits option.splits)
+  then show ?thesis
+  proof
+    assume "\<exists>ps v h. s_defn C cn = Some (ps, v, h) \<and> length us = length ps \<and>
+      k (RWhnf d \<Gamma> (tInstL ps us v)) = Some (PTm e')"
+    then obtain ps v h where df: "s_defn C cn = Some (ps, v, h)" and len: "length us = length ps"
+      and e': "k (RWhnf d \<Gamma> (tInstL ps us v)) = Some (PTm e')" by blast
+    from defn_ok[OF df len, of \<sigma> \<rho>] K_whnf[OF e' c] tview_eqs(3)[OF VConst]
+    show ?thesis by (simp add: sem_tInstL)
+  qed simp
+qed (use r in \<open>auto simp: s_whnf_def\<close>)
+
+subsection \<open>Definitional equality\<close>
+
+lemma tunfold_sound: "tunfold C t = Some t' \<Longrightarrow> sem M \<sigma> \<rho> t = sem M \<sigma> \<rho> t'"
+proof -
+  assume "tunfold C t = Some t'"
+  then obtain h as cn us ps v hh where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
+    and df: "s_defn C cn = Some (ps, v, hh)" and len: "length us = length ps"
+    and t': "t' = tApps (tInstL ps us v) as"
+    unfolding tunfold_def by (auto split: prod.splits view.splits option.splits if_splits)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] have "t = tApps (tConst cn us) as" by simp
+  with defn_ok[OF df len, of \<sigma> \<rho>] t' show ?thesis by (simp add: sem_tApps sem_tInstL)
+qed
+
+lemma levels_eq: "list_all2 equivL_dec us vs \<Longrightarrow> map (evalL \<sigma>) us = map (evalL \<sigma>) vs"
+  by (induction rule: list_all2_induct) (auto dest: equivL_dec_sound simp: equivL_def)
+
+lemma s_irrel_sound:
+  assumes r: "s_irrel k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof -
+  from r obtain P l P' where P: "k (RInfer \<Gamma> a) = Some (PTm P)"
+    and l: "k (RSort \<Gamma> P) = Some (PLvl l)" and z: "equivL_dec l level.Zero"
+    and P': "k (RInfer \<Gamma> b) = Some (PTm P')" and eq: "P' = P \<or> k (RDefeq \<Gamma> P' P) = yes"
+    unfolding s_irrel_def by (auto elim!: bindT_E bindL_E split: if_splits)
+  from equivL_dec_sound[OF z] have "evalL \<sigma> l = 0" by (simp add: equivL_def)
+  with K_sort[OF l c] have "sem M \<sigma> \<rho> P \<in> elts Props" by (simp add: sortV_def)
+  moreover note a = K_infer[OF P c]
+  ultimately have one: "sem M \<sigma> \<rho> P = 1" by auto
+  from eq K_defeq[OF _ c] have "sem M \<sigma> \<rho> P' = sem M \<sigma> \<rho> P" by auto
+  with K_infer[OF P' c] a one show ?thesis by simp
+qed
+
+lemma s_binder_sound:
+  assumes r: "s_binder k \<Gamma> A t A' t' = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> A = sem M \<sigma> \<rho> A'"
+    and "v \<in> elts (sem M \<sigma> \<rho> A) \<Longrightarrow> semb M \<sigma> \<rho> t v = semb M \<sigma> \<rho> t' v"
+proof -
+  define x where "x = tfresh \<Gamma> (max (tMaxFV A) (max (bMaxFV t) (bMaxFV t')))"
+  from r have A: "k (RDefeq \<Gamma> A A') = yes"
+    and b: "k (RDefeq ((x, A) # \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x))) = yes"
+    unfolding s_binder_def x_def by (auto dest!: andB_yes simp: Let_def)
+  from K_defeq[OF A c] show "sem M \<sigma> \<rho> A = sem M \<sigma> \<rho> A'" .
+  have tx: "bMaxFV t < x" "bMaxFV t' < x"
+    using tfresh_gt[of "max (tMaxFV A) (max (bMaxFV t) (bMaxFV t'))" \<Gamma>] unfolding x_def by simp_all
+  assume v: "v \<in> elts (sem M \<sigma> \<rho> A)"
+  have "ctxs M \<sigma> (\<rho>(x := v)) ((x, A) # \<Gamma>)"
+    using c x_def _ v by (rule ctxs_extend) simp
+  from K_defeq[OF b this] show "semb M \<sigma> \<rho> t v = semb M \<sigma> \<rho> t' v"
+    by (simp add: semb_fresh[OF tx(1)] semb_fresh[OF tx(2)])
+qed
+
+lemma s_eta_sound:
+  assumes r: "s_eta k \<Gamma> e lam = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> e = sem M \<sigma> \<rho> lam"
+proof -
+  from r obtain F P A B where F: "k (RInfer \<Gamma> e) = Some (PTm F)"
+    and P: "s_as_pi k \<Gamma> F = Some (PTm P)" and PV: "tview P = VPi A B"
+    and d: "k (RDefeq \<Gamma> (tLam A (bclose (tfresh \<Gamma> (max (tMaxFV A) (tMaxFV e)))
+              (tApp e (tFVar (tfresh \<Gamma> (max (tMaxFV A) (tMaxFV e))))))) lam) = yes"
+    unfolding s_eta_def by (auto elim!: bindT_E split: view.splits simp: Let_def)
+  define x where "x = tfresh \<Gamma> (max (tMaxFV A) (tMaxFV e))"
+  have ex: "tMaxFV e < x"
+    using tfresh_gt[of "max (tMaxFV A) (tMaxFV e)" \<Gamma>] unfolding x_def by simp
+  from K_infer[OF F c] s_as_pi_sound[OF P c] tview_eqs(6)[OF PV]
+  have mem: "sem M \<sigma> \<rho> e \<in> elts (aPi (sem M \<sigma> \<rho> A) (semb M \<sigma> \<rho> B))" by simp
+  have "semb M \<sigma> \<rho> (bclose x (tApp e (tFVar x))) = aapp (sem M \<sigma> \<rho> e)"
+    by (rule HOL.ext) (simp add: sem_fresh[OF ex])
+  then have "sem M \<sigma> \<rho> (tLam A (bclose x (tApp e (tFVar x)))) = sem M \<sigma> \<rho> e"
+    using alam_aapp[OF mem] by simp
+  with K_defeq[OF d c] show ?thesis by (simp add: x_def)
+qed
+
+lemma s_lit_sound:
+  assumes r: "s_lit k \<Gamma> l other = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "m_lit M l = sem M \<sigma> \<rho> other"
+proof -
+  from r obtain n where l: "l = literal.Nat n"
+    and d: "k (RDefeq \<Gamma> (tLitUnfold l) other) = yes"
+    unfolding s_lit_def by (auto split: literal.splits view.splits)
+  from K_defeq[OF d c] l show ?thesis by (simp add: lit_unfold_ok)
+qed
+
+lemma s_shape_sound:
+  assumes r: "s_shape k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof (cases "tview a")
+  case (VSort u)
+  with r obtain v where b: "tview b = VSort v" and "equivL_dec u v"
+    unfolding s_shape_def by (auto split: view.splits)
+  from equivL_dec_sound[OF this(2)] tview_eqs(2)[OF VSort] tview_eqs(2)[OF b]
+  show ?thesis by (simp add: equivL_def)
+next
+  case (VConst cn us)
+  with r obtain vs where b: "tview b = VConst cn vs" and "list_all2 equivL_dec us vs"
+    unfolding s_shape_def by (auto split: view.splits)
+  from levels_eq[OF this(2)] tview_eqs(3)[OF VConst] tview_eqs(3)[OF b]
+  show ?thesis by simp
+next
+  case (VPi A t)
+  with r obtain A' t' where b: "tview b = VPi A' t'" and bi: "s_binder k \<Gamma> A t A' t' = yes"
+    unfolding s_shape_def by (auto split: view.splits)
+  from s_binder_sound[OF bi c] have "aPi (sem M \<sigma> \<rho> A) (semb M \<sigma> \<rho> t) = aPi (sem M \<sigma> \<rho> A') (semb M \<sigma> \<rho> t')"
+    by (metis aPi_cong)
+  with tview_eqs(6)[OF VPi] tview_eqs(6)[OF b] show ?thesis by simp
+next
+  case (VProj S i s)
+  with r obtain s' where b: "tview b = VProj S i s'" and d: "k (RDefeq \<Gamma> s s') = yes"
+    unfolding s_shape_def by (auto split: view.splits if_splits)
+  from K_defeq[OF d c] tview_eqs(9)[OF VProj] tview_eqs(9)[OF b] show ?thesis by simp
+next
+  case (VApp f x)
+  with r obtain g y where b: "tview b = VApp g y"
+    and d: "k (RDefeq \<Gamma> f g) = yes" "k (RDefeq \<Gamma> x y) = yes"
+    unfolding s_shape_def by (auto split: view.splits dest!: andB_yes)
+  from K_defeq[OF d(1) c] K_defeq[OF d(2) c] tview_eqs(4)[OF VApp] tview_eqs(4)[OF b]
+  show ?thesis by simp
+qed (use r in \<open>auto simp: s_shape_def\<close>)
+
+lemma s_lam_lam:
+  assumes a: "tview a = VLam A t" and b: "tview b = VLam A' t'"
+    and r: "s_binder k \<Gamma> A t A' t' = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof -
+  from s_binder_sound[OF r c]
+  have "alam (sem M \<sigma> \<rho> A) (semb M \<sigma> \<rho> t) = alam (sem M \<sigma> \<rho> A') (semb M \<sigma> \<rho> t')"
+    by (metis alam_cong)
+  with tview_eqs(5)[OF a] tview_eqs(5)[OF b] show ?thesis by simp
+qed
+
+lemma s_structural_sound:
+  assumes r: "s_structural k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof (cases "\<exists>A t. tview a = VLam A t")
+  case True
+  then obtain A t where a: "tview a = VLam A t" by blast
+  show ?thesis
+  proof (cases "\<exists>A' t'. tview b = VLam A' t'")
+    case True
+    then obtain A' t' where b: "tview b = VLam A' t'" by blast
+    with r a have "s_binder k \<Gamma> A t A' t' = yes" by (simp add: s_structural_def)
+    from s_lam_lam[OF a b this c] show ?thesis .
+  next
+    case False
+    with r a have "s_eta k \<Gamma> b a = yes"
+      by (cases "tview b") (auto simp: s_structural_def)
+    from s_eta_sound[OF this c] show ?thesis by simp
+  qed
+next
+  case False
+  note na = this
+  show ?thesis
+  proof (cases "\<exists>A' t'. tview b = VLam A' t'")
+    case True
+    then obtain A' t' where b: "tview b = VLam A' t'" by blast
+    with r na have "s_eta k \<Gamma> a b = yes"
+      by (cases "tview a") (auto simp: s_structural_def)
+    from s_eta_sound[OF this c] show ?thesis .
+  next
+    case False
+    note nb = this
+    show ?thesis
+    proof (cases "\<exists>l. tview a = VLit l")
+      case True
+      then obtain l where a: "tview a = VLit l" by blast
+      with r nb have "s_lit k \<Gamma> l b = yes"
+        by (cases "tview b") (auto simp: s_structural_def)
+      from s_lit_sound[OF this c] tview_eqs(8)[OF a] show ?thesis by simp
+    next
+      case False
+      note nla = this
+      show ?thesis
+      proof (cases "\<exists>l. tview b = VLit l")
+        case True
+        then obtain l where b: "tview b = VLit l" by blast
+        with r na nla have "s_lit k \<Gamma> l a = yes"
+          by (cases "tview a") (auto simp: s_structural_def)
+        from s_lit_sound[OF this c] tview_eqs(8)[OF b] show ?thesis by simp
+      next
+        case False
+        with r na nb nla have "s_shape k \<Gamma> a b = yes"
+          by (cases "tview a"; cases "tview b") (auto simp: s_structural_def)
+        from s_shape_sound[OF this c] show ?thesis .
+      qed
+    qed
+  qed
+qed
+
+lemma s_lazy_sound:
+  assumes r: "s_lazy C k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof (cases "a = b")
+  case False
+  with r consider
+      (str) "s_structural k \<Gamma> a b = yes"
+    | (shape) "s_shape k \<Gamma> a b = yes"
+    | (right) b' where "tunfold C b = Some b'" "k (RDefeq \<Gamma> a b') = yes"
+    | (left) a' where "tunfold C a = Some a'" "k (RDefeq \<Gamma> a' b) = yes"
+    | (both) a' b' where "tunfold C a = Some a'" "tunfold C b = Some b'"
+        "k (RDefeq \<Gamma> a' b') = yes"
+    unfolding s_lazy_def
+    by (auto split: option.splits if_splits dest!: orB_yes)
+  then show ?thesis
+  proof cases
+    case str
+    from s_structural_sound[OF this c] show ?thesis .
+  next
+    case shape
+    from s_shape_sound[OF this c] show ?thesis .
+  next
+    case right
+    from tunfold_sound[OF right(1)] K_defeq[OF right(2) c] show ?thesis by simp
+  next
+    case left
+    from tunfold_sound[OF left(1)] K_defeq[OF left(2) c] show ?thesis by simp
+  next
+    case both
+    from tunfold_sound[OF both(1)] tunfold_sound[OF both(2)] K_defeq[OF both(3) c]
+    show ?thesis by simp
+  qed
+qed simp
+
+lemma s_defeq_sound:
+  assumes r: "s_defeq C k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof (cases "a = b")
+  case False
+  with r consider
+      (irrel) "s_irrel k \<Gamma> a b = yes"
+    | (lazy) a1 b1 where "k (RWhnf False \<Gamma> a) = Some (PTm a1)"
+        "k (RWhnf False \<Gamma> b) = Some (PTm b1)" "s_lazy C k \<Gamma> a1 b1 = yes"
+    unfolding s_defeq_def by (auto dest!: orB_yes elim!: bindT_E)
+  then show ?thesis
+  proof cases
+    case irrel
+    from s_irrel_sound[OF this c] show ?thesis .
+  next
+    case lazy
+    from K_whnf[OF lazy(1) c] K_whnf[OF lazy(2) c] s_lazy_sound[OF lazy(3) c]
+    show ?thesis by simp
+  qed
+qed simp
+
+subsection \<open>The step\<close>
+
+lemma s_step_sound: "s_step C k r = Some y \<Longrightarrow> sound_ans M r y"
+proof (cases r)
+  case (RInfer \<Gamma> e)
+  assume "s_step C k r = Some y"
+  with RInfer show ?thesis
+    by (cases y) (auto simp: s_step_def intro: s_infer_sound)
+next
+  case (RSort \<Gamma> T)
+  assume "s_step C k r = Some y"
+  with RSort show ?thesis
+    by (cases y) (auto simp: s_step_def intro: s_sort_sound)
+next
+  case (RDefeq \<Gamma> a b)
+  assume "s_step C k r = Some y"
+  with RDefeq show ?thesis
+    by (cases y) (auto simp: s_step_def intro: s_defeq_sound)
+next
+  case (RWhnf d \<Gamma> e)
+  assume "s_step C k r = Some y"
+  with RWhnf show ?thesis
+    by (cases y) (auto simp: s_step_def intro: s_whnf_sound)
+qed
+
 end
+
+section \<open>Soundness of the checker\<close>
+
+theorem schk_sound:
+  assumes "schk C r = Some y"
+  shows "sound_ans M r y"
+  by (rule schk.raw_induct[where P = "sound_ans M", OF _ assms]) (rule s_step_sound)
+
+text \<open>A type that checks is an element of a sort; a value that checks is an element of its type.\<close>
+
+theorem s_type_ok_sound:
+  assumes "s_type_ok C ty"
+  shows "\<exists>u. sem M \<sigma> \<rho> ty \<in> elts (sortV (evalL \<sigma> u))"
+proof -
+  from assms obtain u where "schk C (RSort [] ty) = Some (PLvl u)"
+    by (auto simp: s_type_ok_def split: option.splits resp.splits)
+  from schk_sound[OF this] show ?thesis by auto
+qed
+
+theorem s_value_ok_sound:
+  assumes "s_value_ok C v ty"
+  shows "sem M \<sigma> \<rho> v \<in> elts (sem M \<sigma> \<rho> ty)"
+proof -
+  from assms obtain T where T: "schk C (RInfer [] v) = Some (PTm T)"
+    and eq: "T = ty \<or> schk C (RDefeq [] T ty) = yes"
+    by (auto simp: s_value_ok_def split: option.splits resp.splits)
+  from schk_sound[OF T] have "sem M \<sigma> \<rho> v \<in> elts (sem M \<sigma> \<rho> T)" by simp
+  moreover from eq schk_sound[of "RDefeq [] T ty" "PBool True"]
+  have "sem M \<sigma> \<rho> T = sem M \<sigma> \<rho> ty" by auto
+  ultimately show ?thesis by simp
+qed
 
 end
 
