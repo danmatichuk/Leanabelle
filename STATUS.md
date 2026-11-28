@@ -40,6 +40,12 @@ result.
     dependencies, including the structures `HAdd`, `Add`, `OfNat`, `PProd` and `PUnit`. The
     result is the HOL theorem `lean_add_comm: n + m = m + n`. The check of the 35 items takes
     about 2.4 s.
+  - `Test_NatLib.thy` (from `lean/NatLib.lean`): `Nat.add_assoc`, `Nat.mul_comm`,
+    `Nat.left_distrib` and `Nat.sub_self` as statements about HOL's `+`, `*` and `-`, from a
+    cone of 97 items (checked in 0.8 s once compiled; about 9 s with compilation).
+- **Survey** (`lean/Survey.lean`): what a few more `Nat` theorems depend on. `Nat.mul_assoc`,
+  `Nat.add_sub_cancel` and `Nat.succ_ne_zero` need `True`, `Iff`, `False`, `Bool` and the axiom
+  `propext`; `Nat.le_refl` and `Nat.le_trans` need the inductive family `Nat.le` (and `HEq`).
 - **Batch build**: `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC` passes (about 45 s).
 
 ### What the ported theorems rest on
@@ -66,29 +72,24 @@ result.
 
 ## Plan
 
-1. **A larger target from Lean's `Nat` library**
-   - Pick a few theorems about `Nat` multiplication, order (`Nat.le` is an inductive family in
-     `Prop`) and subtraction, export their cones, and see what fails.
-   - This decides the order of the next two steps.
-
-2. **Propositions**
+1. **Propositions** (done first: the survey shows they are what the next theorems need)
    - `And`, `Iff` (structures in `Prop`), `Or`, `Exists`, `False`, `True`, `Not`: values in
      `Props`, recursor steps, and bridge rules to the HOL connectives.
    - `Nat.le`: either modelled directly or avoided by wrapping statements with a
      characterisation.
 
-3. **Further data types, on demand**
+2. **Further data types, on demand**
    - `List`, `Option`, `Bool`, `Decidable`: each needs a value, recursor equations and a built-in
      recursor step. After two or three by hand, decide whether a generic schema for inductive
      types is worth formalising.
 
-4. **Bridge**
+3. **Bridge**
    - Type classes in statements: describe an instance applied to `Nat` by the HOL operation, so
      that wrappers on the Lean side are no longer needed.
    - Universe-polymorphic and type-polymorphic constants.
 
-5. **Performance, when needed**
+4. **Performance, when needed**
    - Add the cache to the semantic checker through the code generator, leaving the HOL definitions
      as they are.
-   - The bridge spends 3 to 7 s per declaration on the `Nat.add_comm` environment, almost all of
-     it in evaluating the lookup; share that work between declarations.
+   - `Lean_Port.port` consults the environment once for a list of declarations; what remains
+     is about 1 s per declaration on the 97-item environment.
