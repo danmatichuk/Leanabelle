@@ -102,22 +102,22 @@ locale smodel =
   and defn_ok:
     "s_defn C c = Some (ps, v, h) \<Longrightarrow> length us = length ps \<Longrightarrow>
      m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v"
-  and nat_lit_ok: "m_lit M (literal.Nat n) \<in> elts (m_const M ''Nat'' [])"
+  and nat_lit_ok: "m_lit M (literal.Nat n) \<in> elts (m_const M (Name STR ''Nat'') [])"
   and lit_unfold_ok: "sem M \<sigma> \<rho> (tLitUnfold (literal.Nat n)) = m_lit M (literal.Nat n)"
   and nat_rec_zero_ok:
-    "s_const C ''Nat.rec'' = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
-     sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []] \<Longrightarrow>
-     sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tConst ''Nat.zero'' []]) = sem M \<sigma> \<rho> z"
+    "s_const C (Name STR ''Nat.rec'') = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
+     sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst (Name STR ''Nat.zero'') []] \<Longrightarrow>
+     sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, tConst (Name STR ''Nat.zero'') []]) = sem M \<sigma> \<rho> z"
   and nat_rec_succ_ok:
-    "s_const C ''Nat.rec'' = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
-     sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn] \<Longrightarrow>
-     sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst ''Nat'' [])) \<Longrightarrow>
-     sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]) =
-     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst ''Nat.rec'' us) [mo, z, s, pn]])"
+    "s_const C (Name STR ''Nat.rec'') = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
+     sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) pn] \<Longrightarrow>
+     sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst (Name STR ''Nat'') [])) \<Longrightarrow>
+     sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) pn]) =
+     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, pn]])"
   and eq_rec_ok:
-    "s_const C ''Eq.rec'' = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow> length as = 6 \<Longrightarrow>
+    "s_const C (Name STR ''Eq.rec'') = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow> length as = 6 \<Longrightarrow>
      sem_spine M \<sigma> \<rho> (tInstL ps us cty) as \<Longrightarrow>
-     sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)"
+     sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Eq.rec'') us) as) = sem M \<sigma> \<rho> (as ! 3)"
   and proj_ty_ok:
     "s_struct C S = Some (ctor, np, nf) \<Longrightarrow> s_const C ctor = Some (ps, cty) \<Longrightarrow>
      length us = length ps \<Longrightarrow> length as = np \<Longrightarrow> i < nf \<Longrightarrow>
@@ -307,7 +307,7 @@ lemma infer_lit:
   assumes e: "tview e = VLit l" and r: "s_infer C k \<Gamma> e = Some (PTm \<tau>)"
   shows "sem M \<sigma> \<rho> e \<in> elts (sem M \<sigma> \<rho> \<tau>)"
 proof -
-  from r obtain n where "l = literal.Nat n" "\<tau> = tConst ''Nat'' []"
+  from r obtain n where "l = literal.Nat n" "\<tau> = tConst (Name STR ''Nat'') []"
     by (auto simp: s_infer_def e split: literal.splits)
   with tview_eqs(8)[OF e] nat_lit_ok[of n] show ?thesis by simp
 qed
@@ -374,9 +374,9 @@ lemma lit_ctor_sem: "sem M \<sigma> \<rho> (lit_ctor t) = sem M \<sigma> \<rho> 
 
 lemma s_nat_rec_sound:
   assumes r: "s_nat_rec k \<Gamma> (tInstL ps us cty) us as = Some (PTm r)"
-    and ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
+    and ct: "s_const C (Name STR ''Nat.rec'') = Some (ps, cty)" and len: "length us = length ps"
     and c: "ctxs M \<sigma> \<rho> \<Gamma>"
-  shows "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) as) = sem M \<sigma> \<rho> r"
+  shows "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) as) = sem M \<sigma> \<rho> r"
 proof -
   from r obtain mo z s mj where as: "as = [mo, z, s, mj]"
     unfolding s_nat_rec_def by (auto split: list.splits)
@@ -384,26 +384,26 @@ proof -
   show ?thesis
   proof (cases "tview mj")
     case (VConst cc vs)
-    with r' have mj: "tview mj = VConst ''Nat.zero'' []"
+    with r' have mj: "tview mj = VConst (Name STR ''Nat.zero'') []"
       and sp: "s_spine k \<Gamma> (tInstL ps us cty) [mo, z, s, mj] = yes" and rz: "r = z"
       by (auto split: if_splits Option.bind_splits)
     from tview_eqs(3)[OF mj] s_spine_sound[OF sp c]
-    have "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []]" by simp
+    have "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst (Name STR ''Nat.zero'') []]" by simp
     from nat_rec_zero_ok[OF ct len this] rz as tview_eqs(3)[OF mj] show ?thesis by simp
   next
     case (VApp f n)
     show ?thesis
     proof (cases "tview f")
       case (VConst cc vs)
-      with r' VApp have f: "tview f = VConst ''Nat.succ'' []"
+      with r' VApp have f: "tview f = VConst (Name STR ''Nat.succ'') []"
         and sp: "s_spine k \<Gamma> (tInstL ps us cty) [mo, z, s, mj] = yes"
-        and n: "s_check k \<Gamma> n (tConst ''Nat'' []) = yes"
-        and rr: "r = tApps s [n, tApps (tConst ''Nat.rec'' us) [mo, z, s, n]]"
+        and n: "s_check k \<Gamma> n (tConst (Name STR ''Nat'') []) = yes"
+        and rr: "r = tApps s [n, tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, n]]"
         by (auto split: if_splits Option.bind_splits)
       from tview_eqs(4)[OF VApp] tview_eqs(3)[OF f]
-      have mj: "mj = tApp (tConst ''Nat.succ'' []) n" by simp
+      have mj: "mj = tApp (tConst (Name STR ''Nat.succ'') []) n" by simp
       with s_spine_sound[OF sp c]
-      have "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) n]"
+      have "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) n]"
         by simp
       from nat_rec_succ_ok[OF ct len this s_check_sound[OF n c]] rr as mj show ?thesis by simp
     qed (use r' VApp in auto)
@@ -420,10 +420,10 @@ proof -
     by (auto split: prod.splits view.splits option.splits if_splits)
   from tspine_eq[OF sp] tview_eqs(3)[OF h] have t: "t = tApps (tConst cn us) as" by simp
   from r sp h ct len consider
-      (nat) mj where "cn = ''Nat.rec''" "length as = 4"
+      (nat) mj where "cn = (Name STR ''Nat.rec'')" "length as = 4"
         "k (RWhnf True \<Gamma> (as ! 3)) = Some (PTm mj)"
         "s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]) = Some (PTm r)"
-    | (eq) "cn = ''Eq.rec''" "length as = 6" "s_spine k \<Gamma> (tInstL ps us cty) as = yes"
+    | (eq) "cn = (Name STR ''Eq.rec'')" "length as = 6" "s_spine k \<Gamma> (tInstL ps us cty) as = yes"
         "r = as ! 3"
     unfolding s_iota_def
     by (auto split: if_splits Option.bind_splits elim!: bindT_E)
@@ -431,7 +431,7 @@ proof -
   proof cases
     case nat
     from s_nat_rec_sound[OF nat(4) _ len c] ct nat(1)
-    have "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) (as[3 := lit_ctor mj])) = sem M \<sigma> \<rho> r" by simp
+    have "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) (as[3 := lit_ctor mj])) = sem M \<sigma> \<rho> r" by simp
     moreover have "sem M \<sigma> \<rho> (as ! 3) = sem M \<sigma> \<rho> (lit_ctor mj)"
       using K_whnf[OF nat(3) c] by (simp add: lit_ctor_sem)
     ultimately show ?thesis using t nat(1,2) by (simp add: sem_tApps_update)

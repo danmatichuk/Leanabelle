@@ -112,7 +112,7 @@ fun setup b path lthy0 =
     val has_fx = member (op =) const_names "funext";
     (*where the items start from*)
     val (env0, model0, names0) =
-      if has_fx then (nm "env0", nm "model0", "(''funext'' # base_name_list)")
+      if has_fx then (nm "env0", nm "model0", "((Name STR ''funext'') # base_name_list)")
       else ("base_senv", "base_model", "base_name_list");
 
     (*definitions, given as text over the constants defined so far*)
@@ -125,10 +125,10 @@ fun setup b path lthy0 =
       in reinit lthy' end;
     val items1 =
       (if has_fx then
-        [("fx", "adecl_of " ^ name ^ " " ^ nm "decls" ^ " ''funext''"),
+        [("fx", "adecl_of " ^ name ^ " " ^ nm "decls" ^ " (Name STR ''funext'')"),
          ("env0", "ext_ax base_senv " ^ nm "fx"),
          ("model0", "add_ax base_model " ^ nm "fx"),
-         ("all", "filter (\<lambda>i. item_names i \<noteq> [''funext'']) (items_of " ^ name ^ " " ^
+         ("all", "filter (\<lambda>i. item_names i \<noteq> [(Name STR ''funext'')]) (items_of " ^ name ^ " " ^
             nm "decls" ^ ")")]
        else [("all", "items_of " ^ name ^ " " ^ nm "decls")]) @
       [("sorted1", "sort_items (length " ^ nm "all" ^ ") " ^ names0 ^ " " ^ nm "all"),
@@ -140,8 +140,8 @@ fun setup b path lthy0 =
          ("model", "foldl add_item " ^ model0 ^ " " ^ nm "items1")]
       else
         items1 @
-        [("ax", "adecl_of " ^ name ^ " " ^ nm "decls" ^ " ''propext''"),
-         ("sorted2", "sort_items (length " ^ nm "all" ^ ") (''propext'' # concat (map item_names " ^
+        [("ax", "adecl_of " ^ name ^ " " ^ nm "decls" ^ " (Name STR ''propext'')"),
+         ("sorted2", "sort_items (length " ^ nm "all" ^ ") ((Name STR ''propext'') # concat (map item_names " ^
             nm "items1" ^ ") @ " ^ names0 ^ ") (snd " ^ nm "sorted1" ^ ")"),
          ("items2", "fst " ^ nm "sorted2"),
          ("env1", "foldl ext_item " ^ env0 ^ " " ^ nm "items1"),
@@ -156,11 +156,11 @@ fun setup b path lthy0 =
 
     (*what is read off the environment: one evaluation*)
     val conn_tms =
-      map (fn (c, _, _) => read ("defn_expr " ^ nm "env" ^ " ''" ^ c ^ "''")) connectives;
-    val ex_tm = read ("defn_expr1 " ^ nm "env" ^ " ''Exists''");
+      map (fn (c, _, _) => read ("defn_expr " ^ nm "env" ^ " (Name STR ''" ^ c ^ "'')")) connectives;
+    val ex_tm = read ("defn_expr1 " ^ nm "env" ^ " (Name STR ''Exists'')");
     val ax_tms =
       if has_ax then
-        [read ("defn_expr " ^ nm "env1" ^ " ''Iff''"),
+        [read ("defn_expr " ^ nm "env1" ^ " (Name STR ''Iff'')"),
          read ("Some (Rep_tm (snd (snd " ^ nm "ax" ^ ")))")]
       else [];
     val env_tm = read (nm "env");
@@ -180,7 +180,7 @@ fun setup b path lthy0 =
       Lean_Port.lookup_goals env_tm op_specs
         (drop (length connectives + length ax_tms) lookup_vals);
     val _ =
-      (case map HOLogic.dest_string (HOLogic.dest_list left_val) of
+      (case map Lean_Exec.dest_name (HOLogic.dest_list left_val) of
         [] => ()
       | left => warning ("Not placed, since something they depend on is missing:\n" ^
           commas left));
@@ -234,7 +234,7 @@ fun setup b path lthy0 =
           val ax_ty = ax_ty_some RS some_inject;
           val iffV =
             Goal.prove lthy [] []
-              (HOLogic.mk_Trueprop (read ("m_const " ^ nm "model1" ^ " ''Iff'' [] = iffV")))
+              (HOLogic.mk_Trueprop (read ("m_const " ^ nm "model1" ^ " (Name STR ''Iff'') [] = iffV")))
               (fn {context = ctxt, ...} =>
                 simp_tac (ctxt |> Simplifier.add_simps [iff, @{thm iffV_def}, @{thm sortV_def}]) 1);
           val holds =
@@ -275,7 +275,7 @@ fun setup b path lthy0 =
           val value = @{thm defn_value1} OF [inv, hd rest_eqs'];
           val eq =
             Goal.prove lthy ["n"] []
-              (HOLogic.mk_Trueprop (read ("m_const " ^ nm "model" ^ " ''Exists'' [n] = exV n")))
+              (HOLogic.mk_Trueprop (read ("m_const " ^ nm "model" ^ " (Name STR ''Exists'') [n] = exV n")))
               (fn {context = ctxt, ...} =>
                 simp_tac (ctxt |> Simplifier.add_simps [value, @{thm exV_def}, @{thm sortV_zero}]) 1);
         in

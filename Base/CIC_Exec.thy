@@ -276,8 +276,8 @@ definition infer_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
           None \<Rightarrow> None
         | Some u \<Rightarrow> if check_expr K \<Gamma> v A then k_infer K \<Gamma> (inst0 b v) else None)
     | Lit l \<Rightarrow> (case l of
-          literal.Nat n \<Rightarrow> Some (Const ''Nat'' [])
-        | literal.String s \<Rightarrow> Some (Const ''String'' []))
+          literal.Nat n \<Rightarrow> Some (Const (Name STR ''Nat'') [])
+        | literal.String s \<Rightarrow> Some (Const (Name STR ''String'') []))
     | Proj S i s \<Rightarrow> infer_proj C K \<Gamma> S i s)"
 
 definition isort_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> level option" where

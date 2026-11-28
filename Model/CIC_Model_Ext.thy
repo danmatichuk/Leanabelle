@@ -212,8 +212,8 @@ proof -
     then show ?thesis by (simp add: mcc)
   qed
 
-  from nb have ne: "c \<noteq> ''Nat''" "c \<noteq> ''Nat.zero''" "c \<noteq> ''Nat.succ''" "c \<noteq> ''Nat.rec''"
-      "c \<noteq> ''Eq''" "c \<noteq> ''Eq.refl''" "c \<noteq> ''Eq.rec''"
+  from nb have ne: "c \<noteq> (Name STR ''Nat'')" "c \<noteq> (Name STR ''Nat.zero'')" "c \<noteq> (Name STR ''Nat.succ'')" "c \<noteq> (Name STR ''Nat.rec'')"
+      "c \<noteq> (Name STR ''Eq'')" "c \<noteq> (Name STR ''Eq.refl'')" "c \<noteq> (Name STR ''Eq.rec'')"
     by (simp_all add: base_names_def)
   have bv': "base_vals ?M"
     using bv ne by (simp add: base_vals_def add1_def)

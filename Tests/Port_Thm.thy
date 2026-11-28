@@ -21,7 +21,7 @@ text \<open>
   A control: with the proof of \<open>zero_myadd\<close> in place of the proof of \<open>myadd_comm\<close>, the check
   fails.
 \<close>
-lemma "fst (port_ds ! 7) = ''myadd_comm''"
+lemma "fst (port_ds ! 7) = (Name STR ''myadd_comm'')"
   by eval
 
 lemma "\<not> ok_all base_senv (port_ds[7 :=

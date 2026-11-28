@@ -10,12 +10,12 @@ text \<open>
 
 local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib2\<close> (Path.explode "../export/natlib2.sexp")\<close>
 
-definition "n2_pre = takeWhile (\<lambda>d. fst d \<noteq> ''propext'') NatLib2_decls"
-definition "n2_post = tl (dropWhile (\<lambda>d. fst d \<noteq> ''propext'') NatLib2_decls)"
+definition "n2_pre = takeWhile (\<lambda>d. fst d \<noteq> (Name STR ''propext'')) NatLib2_decls"
+definition "n2_post = tl (dropWhile (\<lambda>d. fst d \<noteq> (Name STR ''propext'')) NatLib2_decls)"
 
 definition "n2_items1 = items_from NatLib2 NatLib2_decls n2_pre"
 definition "n2_items2 = items_from NatLib2 NatLib2_decls n2_post"
-definition "n2_ax = adecl_of NatLib2 NatLib2_decls ''propext''"
+definition "n2_ax = adecl_of NatLib2 NatLib2_decls (Name STR ''propext'')"
 
 definition "n2_env1 = foldl ext_item base_senv n2_items1"
 definition "n2_model1 = foldl add_item base_model n2_items1"
@@ -40,7 +40,7 @@ lemma n2_ok_ax: "ok_ax n2_env1 n2_ax"
 local_setup \<open>Lean_Port.value @{thm n2_inv1} "Iff" \<^binding>\<open>n2_iff\<close>\<close>
 local_setup \<open>Lean_Port.eval_eq \<^binding>\<open>n2_ax_ty\<close> \<^term>\<open>Rep_tm (snd (snd n2_ax))\<close>\<close>
 
-lemma n2_iffV: "m_const n2_model1 ''Iff'' [] = iffV"
+lemma n2_iffV: "m_const n2_model1 (Name STR ''Iff'') [] = iffV"
   by (simp add: n2_iff iffV_def sortV_def)
 
 lemma n2_ax_holds: "0 \<in> elts (sem n2_model1 \<sigma> \<rho> (snd (snd n2_ax)))"

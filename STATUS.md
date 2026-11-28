@@ -116,6 +116,13 @@ result.
 - **Survey** (`lean/Survey.lean`): what a few more `Nat` theorems depend on. `Nat.mul_assoc`,
   `Nat.add_sub_cancel` and `Nat.succ_ne_zero` need `True`, `Iff`, `False`, `Bool` and the axiom
   `propext`; `Nat.le_refl` and `Nat.le_trans` need the inductive family `Nat.le` (and `HEq`).
+- **Names** (`Base/CIC.thy`, `Base/Code_Name_Literal.thy`): `name` is a type of its own, a
+  typedef over strings of 7-bit characters, written `Name STR ''Nat''`. `CIC.thy` holds only the
+  logic. `Code_Name_Literal.thy` holds all code generation for it: a name is represented by a
+  string of the target language (`[code abstype]` over `String.literal`), instead of a list of
+  characters spelled out one by one. It is imported where evaluation happens (`CIC_Level`,
+  `CIC_Run`). The importer escapes other bytes of a Lean name. This cut the test session from
+  3:25 to 2:06.
 - **Sessions** (`ROOT`): the theories are in four directories, one session each, so that a
   change rebuilds only what lies above it.
   - `Base/` (`CIC_Base`, image, about 50 s): type theory, both checkers with their soundness
@@ -123,7 +130,7 @@ result.
   - `Model/` (`CIC_Model`, image, about 10 s): the model of an environment, built step by step.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
-  - `Tests/` (`CIC_Tests`, about 3.5 min): the exported environments, checked and ported.
+  - `Tests/` (`CIC_Tests`, about 2 min): the exported environments, checked and ported.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of
     another session is imported by its qualified name (`CIC_Port.CIC_Axioms`), and tests refer

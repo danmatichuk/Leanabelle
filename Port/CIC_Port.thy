@@ -13,18 +13,18 @@ lemma Rep_the_tm: "lcAt 0 e \<Longrightarrow> Rep_tm (the_tm e) = e"
 definition base_senv :: senv where
   "base_senv = \<lparr>
      s_const = map_of [
-       (''Nat'', ([], the_tm nat_ty)), (''Nat.zero'', ([], the_tm zero_ty)),
-       (''Nat.succ'', ([], the_tm succ_ty)), (''Nat.rec'', ([''u''], the_tm natrec_ty)),
-       (''Eq'', ([''u_1''], the_tm eq_ty)), (''Eq.refl'', ([''u_1''], the_tm eqrefl_ty)),
-       (''Eq.rec'', ([''u'', ''u_1''], the_tm eqrec_ty))],
+       ((Name STR ''Nat''), ([], the_tm nat_ty)), ((Name STR ''Nat.zero''), ([], the_tm zero_ty)),
+       ((Name STR ''Nat.succ''), ([], the_tm succ_ty)), ((Name STR ''Nat.rec''), ([(Name STR ''u'')], the_tm natrec_ty)),
+       ((Name STR ''Eq''), ([(Name STR ''u_1'')], the_tm eq_ty)), ((Name STR ''Eq.refl''), ([(Name STR ''u_1'')], the_tm eqrefl_ty)),
+       ((Name STR ''Eq.rec''), ([(Name STR ''u''), (Name STR ''u_1'')], the_tm eqrec_ty))],
      s_defn = Map.empty, s_struct = Map.empty\<rparr>"
 
 definition base_model :: model where
   "base_model = \<lparr>
      m_const = (\<lambda>c ns.
-       if c = ''Nat'' then \<omega> else if c = ''Nat.zero'' then 0 else if c = ''Nat.succ'' then succV
-       else if c = ''Nat.rec'' then natrecV (hd ns) else if c = ''Eq'' then eqV (hd ns)
-       else if c = ''Eq.refl'' then 0 else if c = ''Eq.rec'' then eqrecV (hd ns) (hd (tl ns))
+       if c = (Name STR ''Nat'') then \<omega> else if c = (Name STR ''Nat.zero'') then 0 else if c = (Name STR ''Nat.succ'') then succV
+       else if c = (Name STR ''Nat.rec'') then natrecV (hd ns) else if c = (Name STR ''Eq'') then eqV (hd ns)
+       else if c = (Name STR ''Eq.refl'') then 0 else if c = (Name STR ''Eq.rec'') then eqrecV (hd ns) (hd (tl ns))
        else 0),
      m_proj = (\<lambda>_. projV),
      m_lit = (\<lambda>l. case l of literal.Nat n \<Rightarrow> ord_of_nat n | _ \<Rightarrow> 0)\<rparr>"
@@ -127,18 +127,21 @@ primrec rename_consts :: "(name \<Rightarrow> name) \<Rightarrow> expr \<Rightar
 | "rename_consts f (Proj S i e) = Proj (f S) i (rename_consts f e)"
 
 definition is_impl :: "name \<Rightarrow> bool" where
-  "is_impl c \<equiv> take 5 c = ''Impl.''"
+  "is_impl c \<equiv> take 5 (String.explode (name_lit c)) = ''Impl.''"
 
 definition unimpl :: "name \<Rightarrow> name" where
-  "unimpl c = (if is_impl c then drop 5 c else c)"
+  "unimpl c = (if is_impl c then Name (String.implode (drop 5 (String.explode (name_lit c)))) else c)"
+
+definition impl_name :: "name \<Rightarrow> name" where
+  "impl_name c = Name (STR ''Impl.'' + name_lit c)"
 
 definition item_of :: "cenv \<Rightarrow> (name \<rightharpoonup> expr) \<Rightarrow> decl \<Rightarrow> item option" where
   "item_of C bodies d = (case d of (nm, ty, v) \<Rightarrow>
      if is_impl nm \<and> c_const C (unimpl nm) \<noteq> None then None
-     else (case (bodies (''Impl.'' @ nm), c_const C nm) of
+     else (case (bodies (impl_name nm), c_const C nm) of
         (Some body, Some (ps, _)) \<Rightarrow>
           Some (Def (nm, ps, the_tm ty, the_tm (rename_consts unimpl body),
-            map_option (\<lambda>(ps, v, h). h) (c_defn C (''Impl.'' @ nm))))
+            map_option (\<lambda>(ps, v, h). h) (c_defn C (impl_name nm))))
       | _ \<Rightarrow> (case v of
           Some v \<Rightarrow> Some (Def (unimpl nm, (case c_const C nm of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []),
             the_tm (rename_consts unimpl ty), the_tm (rename_consts unimpl v),
@@ -182,7 +185,7 @@ fun sort_items :: "nat \<Rightarrow> name list \<Rightarrow> item list \<Rightar
 declare sort_items.simps [simp del]
 
 definition base_name_list :: "name list" where
-  "base_name_list = [''Nat'', ''Nat.zero'', ''Nat.succ'', ''Nat.rec'', ''Eq'', ''Eq.refl'', ''Eq.rec'']"
+  "base_name_list = [(Name STR ''Nat''), (Name STR ''Nat.zero''), (Name STR ''Nat.succ''), (Name STR ''Nat.rec''), (Name STR ''Eq''), (Name STR ''Eq.refl''), (Name STR ''Eq.rec'')]"
 
 text \<open>An axiom of the importer.\<close>
 definition adecl_of :: "cenv \<Rightarrow> decl list \<Rightarrow> name \<Rightarrow> adecl" where

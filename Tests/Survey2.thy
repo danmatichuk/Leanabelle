@@ -12,22 +12,22 @@ text \<open>
 local_setup \<open>Lean_Exec.import \<^binding>\<open>Sv\<close> (Path.explode "../export/survey2.sexp")\<close>
 
 definition "sv_all = items_of Sv Sv_decls"
-definition "sv_base = ext_ax base_senv (adecl_of Sv Sv_decls ''propext'')"
-definition "sv_sorted = sort_items (length sv_all) (''propext'' # base_name_list) sv_all"
+definition "sv_base = ext_ax base_senv (adecl_of Sv Sv_decls (Name STR ''propext''))"
+definition "sv_sorted = sort_items (length sv_all) ((Name STR ''propext'') # base_name_list) sv_all"
 definition "sv_seq = fst sv_sorted"
 
 definition sv_check :: "integer \<Rightarrow> bool" where
   "sv_check k = (let n = nat_of_integer k in
      ok_item (foldl ext_item sv_base (take n sv_seq)) (sv_seq ! n))"
 definition sv_name :: "integer \<Rightarrow> String.literal" where
-  "sv_name k = String.implode (hd (item_names (sv_seq ! nat_of_integer k)))"
+  "sv_name k = name_lit (hd (item_names (sv_seq ! nat_of_integer k)))"
 definition "sv_len = integer_of_nat (length sv_seq)"
-definition "sv_left = map (String.implode \<circ> hd \<circ> item_names) (snd sv_sorted)"
-definition "sv_missing = map String.implode (remdups (filter
-  (\<lambda>c. c \<notin> list.set (''propext'' # concat (map item_names sv_all) @ base_name_list))
+definition "sv_left = map (name_lit \<circ> hd \<circ> item_names) (snd sv_sorted)"
+definition "sv_missing = map name_lit (remdups (filter
+  (\<lambda>c. c \<notin> list.set ((Name STR ''propext'') # concat (map item_names sv_all) @ base_name_list))
   (concat (map item_deps (snd sv_sorted)))))"
 
-definition "sv_names = map (String.implode \<circ> hd \<circ> item_names) sv_seq"
+definition "sv_names = map (name_lit \<circ> hd \<circ> item_names) sv_seq"
 
 ML \<open>
   structure Sv_Check = Proof_Data

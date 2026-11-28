@@ -138,49 +138,49 @@ definition nat_ty :: expr where
   "nat_ty = Sort (level.Succ level.Zero)"
 
 definition zero_ty :: expr where
-  "zero_ty = Const ''Nat'' []"
+  "zero_ty = Const (Name STR ''Nat'') []"
 
 definition succ_ty :: expr where
-  "succ_ty = ForallE (Const ''Nat'' []) (Const ''Nat'' [])"
+  "succ_ty = ForallE (Const (Name STR ''Nat'') []) (Const (Name STR ''Nat'') [])"
 
 definition natrec_ty :: expr where
   "natrec_ty =
-     ForallE (ForallE (Const ''Nat'' []) (Sort (level.Param ''u'')))
-       (ForallE (App (BVar 0) (Const ''Nat.zero'' []))
+     ForallE (ForallE (Const (Name STR ''Nat'') []) (Sort (level.Param (Name STR ''u''))))
+       (ForallE (App (BVar 0) (Const (Name STR ''Nat.zero'') []))
          (ForallE
-           (ForallE (Const ''Nat'' [])
+           (ForallE (Const (Name STR ''Nat'') [])
              (ForallE (App (BVar 2) (BVar 0))
-               (App (BVar 3) (App (Const ''Nat.succ'' []) (BVar 1)))))
-           (ForallE (Const ''Nat'' []) (App (BVar 3) (BVar 0)))))"
+               (App (BVar 3) (App (Const (Name STR ''Nat.succ'') []) (BVar 1)))))
+           (ForallE (Const (Name STR ''Nat'') []) (App (BVar 3) (BVar 0)))))"
 
 definition eq_ty :: expr where
-  "eq_ty = ForallE (Sort (level.Param ''u_1'')) (ForallE (BVar 0) (ForallE (BVar 1) (Sort level.Zero)))"
+  "eq_ty = ForallE (Sort (level.Param (Name STR ''u_1''))) (ForallE (BVar 0) (ForallE (BVar 1) (Sort level.Zero)))"
 
 definition eqrefl_ty :: expr where
   "eqrefl_ty =
-     ForallE (Sort (level.Param ''u_1''))
+     ForallE (Sort (level.Param (Name STR ''u_1'')))
        (ForallE (BVar 0)
-         (App (App (App (Const ''Eq'' [level.Param ''u_1'']) (BVar 1)) (BVar 0)) (BVar 0)))"
+         (App (App (App (Const (Name STR ''Eq'') [level.Param (Name STR ''u_1'')]) (BVar 1)) (BVar 0)) (BVar 0)))"
 
 definition eqrec_ty :: expr where
   "eqrec_ty =
-     ForallE (Sort (level.Param ''u_1''))
+     ForallE (Sort (level.Param (Name STR ''u_1'')))
        (ForallE (BVar 0)
          (ForallE
            (ForallE (BVar 1)
              (ForallE
-               (App (App (App (Const ''Eq'' [level.Param ''u_1'']) (BVar 2)) (BVar 1)) (BVar 0))
-               (Sort (level.Param ''u''))))
+               (App (App (App (Const (Name STR ''Eq'') [level.Param (Name STR ''u_1'')]) (BVar 2)) (BVar 1)) (BVar 0))
+               (Sort (level.Param (Name STR ''u'')))))
            (ForallE
              (App (App (BVar 0) (BVar 1))
-               (App (App (Const ''Eq.refl'' [level.Param ''u_1'']) (BVar 2)) (BVar 1)))
+               (App (App (Const (Name STR ''Eq.refl'') [level.Param (Name STR ''u_1'')]) (BVar 2)) (BVar 1)))
              (ForallE (BVar 3)
                (ForallE
-                 (App (App (App (Const ''Eq'' [level.Param ''u_1'']) (BVar 4)) (BVar 3)) (BVar 0))
+                 (App (App (App (Const (Name STR ''Eq'') [level.Param (Name STR ''u_1'')]) (BVar 4)) (BVar 3)) (BVar 0))
                  (App (App (BVar 3) (BVar 1)) (BVar 0)))))))"
 
 definition base_names :: "name set" where
-  "base_names = {''Nat'', ''Nat.zero'', ''Nat.succ'', ''Nat.rec'', ''Eq'', ''Eq.refl'', ''Eq.rec''}"
+  "base_names = {(Name STR ''Nat''), (Name STR ''Nat.zero''), (Name STR ''Nat.succ''), (Name STR ''Nat.rec''), (Name STR ''Eq''), (Name STR ''Eq.refl''), (Name STR ''Eq.rec'')}"
 
 text \<open>The constant has these universe parameters and this type.\<close>
 definition has_type :: "senv \<Rightarrow> name \<Rightarrow> name list \<Rightarrow> expr \<Rightarrow> bool" where
@@ -192,19 +192,19 @@ text \<open>
 \<close>
 definition base_env :: "senv \<Rightarrow> bool" where
   "base_env C \<equiv>
-     has_type C ''Nat'' [] nat_ty \<and> has_type C ''Nat.zero'' [] zero_ty \<and>
-     has_type C ''Nat.succ'' [] succ_ty \<and> has_type C ''Nat.rec'' [''u''] natrec_ty \<and>
-     has_type C ''Eq'' [''u_1''] eq_ty \<and> has_type C ''Eq.refl'' [''u_1''] eqrefl_ty \<and>
-     has_type C ''Eq.rec'' [''u'', ''u_1''] eqrec_ty \<and>
+     has_type C (Name STR ''Nat'') [] nat_ty \<and> has_type C (Name STR ''Nat.zero'') [] zero_ty \<and>
+     has_type C (Name STR ''Nat.succ'') [] succ_ty \<and> has_type C (Name STR ''Nat.rec'') [(Name STR ''u'')] natrec_ty \<and>
+     has_type C (Name STR ''Eq'') [(Name STR ''u_1'')] eq_ty \<and> has_type C (Name STR ''Eq.refl'') [(Name STR ''u_1'')] eqrefl_ty \<and>
+     has_type C (Name STR ''Eq.rec'') [(Name STR ''u''), (Name STR ''u_1'')] eqrec_ty \<and>
      (\<forall>c \<in> base_names. s_defn C c = None)"
 
 text \<open>The model gives the constants of \<open>Nat\<close> and \<open>Eq\<close> the values above.\<close>
 definition base_vals :: "model \<Rightarrow> bool" where
   "base_vals M \<equiv>
-     m_const M ''Nat'' [] = \<omega> \<and> m_const M ''Nat.zero'' [] = 0 \<and>
-     m_const M ''Nat.succ'' [] = succV \<and> (\<forall>u. m_const M ''Nat.rec'' [u] = natrecV u) \<and>
-     (\<forall>u. m_const M ''Eq'' [u] = eqV u) \<and> (\<forall>u. m_const M ''Eq.refl'' [u] = 0) \<and>
-     (\<forall>u v. m_const M ''Eq.rec'' [u, v] = eqrecV u v) \<and>
+     m_const M (Name STR ''Nat'') [] = \<omega> \<and> m_const M (Name STR ''Nat.zero'') [] = 0 \<and>
+     m_const M (Name STR ''Nat.succ'') [] = succV \<and> (\<forall>u. m_const M (Name STR ''Nat.rec'') [u] = natrecV u) \<and>
+     (\<forall>u. m_const M (Name STR ''Eq'') [u] = eqV u) \<and> (\<forall>u. m_const M (Name STR ''Eq.refl'') [u] = 0) \<and>
+     (\<forall>u v. m_const M (Name STR ''Eq.rec'') [u, v] = eqrecV u v) \<and>
      (\<forall>n. m_lit M (literal.Nat n) = ord_of_nat n)"
 
 subsection \<open>The interpretation of the declared types\<close>
@@ -217,10 +217,10 @@ lemma interp_base_tys:
   shows "interp M \<sigma> nat_ty \<rho> [] = sortV (Suc 0)"
     and "interp M \<sigma> zero_ty \<rho> [] = \<omega>"
     and "interp M \<sigma> succ_ty \<rho> [] = aPi \<omega> (\<lambda>_. \<omega>)"
-    and "interp M \<sigma> natrec_ty \<rho> [] = natrecT (\<sigma> ''u'')"
-    and "interp M \<sigma> eq_ty \<rho> [] = eqT (\<sigma> ''u_1'')"
-    and "interp M \<sigma> eqrefl_ty \<rho> [] = eqreflT (\<sigma> ''u_1'')"
-    and "interp M \<sigma> eqrec_ty \<rho> [] = eqrecT (\<sigma> ''u'') (\<sigma> ''u_1'')"
+    and "interp M \<sigma> natrec_ty \<rho> [] = natrecT (\<sigma> (Name STR ''u''))"
+    and "interp M \<sigma> eq_ty \<rho> [] = eqT (\<sigma> (Name STR ''u_1''))"
+    and "interp M \<sigma> eqrefl_ty \<rho> [] = eqreflT (\<sigma> (Name STR ''u_1''))"
+    and "interp M \<sigma> eqrec_ty \<rho> [] = eqrecT (\<sigma> (Name STR ''u'')) (\<sigma> (Name STR ''u_1''))"
   using assms
   by (simp_all add: base_vals_def nat_ty_def zero_ty_def succ_ty_def natrec_ty_def eq_ty_def
       eqrefl_ty_def eqrec_ty_def natrecT_def eqT_def eqreflT_def eqrecT_def)
@@ -241,49 +241,49 @@ lemma base_const_mem:
   shows "m_const M c (map (evalL \<sigma>) us) \<in> elts (sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> \<tau>)"
 proof -
   note tys = interp_base_tys[OF bv]
-  from b have "c = ''Nat'' \<or> c = ''Nat.zero'' \<or> c = ''Nat.succ'' \<or> c = ''Nat.rec'' \<or>
-      c = ''Eq'' \<or> c = ''Eq.refl'' \<or> c = ''Eq.rec''"
+  from b have "c = (Name STR ''Nat'') \<or> c = (Name STR ''Nat.zero'') \<or> c = (Name STR ''Nat.succ'') \<or> c = (Name STR ''Nat.rec'') \<or>
+      c = (Name STR ''Eq'') \<or> c = (Name STR ''Eq.refl'') \<or> c = (Name STR ''Eq.rec'')"
     by (simp only: base_names_def insert_iff empty_iff simp_thms)
   then show ?thesis
   proof (elim disjE)
-    assume 1: "c = ''Nat''"
+    assume 1: "c = (Name STR ''Nat'')"
     with be c have "ps = []" "Rep_tm \<tau> = nat_ty" by (auto simp: base_env_def has_type_def)
     with len bv 1 show ?thesis
       by (simp add: sem_rep tys base_vals_def sortV_def U_omega)
   next
-    assume 2: "c = ''Nat.zero''"
+    assume 2: "c = (Name STR ''Nat.zero'')"
     with be c have "ps = []" "Rep_tm \<tau> = zero_ty" by (auto simp: base_env_def has_type_def)
     with len bv 2 ord_in_omega[of 0] show ?thesis
       by (simp add: sem_rep tys base_vals_def)
   next
-    assume 3: "c = ''Nat.succ''"
+    assume 3: "c = (Name STR ''Nat.succ'')"
     with be c have "ps = []" "Rep_tm \<tau> = succ_ty" by (auto simp: base_env_def has_type_def)
     with len bv 3 show ?thesis
       by (simp add: sem_rep tys base_vals_def succV_mem)
   next
-    assume 4: "c = ''Nat.rec''"
-    with be c have ps: "ps = [''u'']" and \<tau>: "Rep_tm \<tau> = natrec_ty"
+    assume 4: "c = (Name STR ''Nat.rec'')"
+    with be c have ps: "ps = [(Name STR ''u'')]" and \<tau>: "Rep_tm \<tau> = natrec_ty"
       by (auto simp: base_env_def has_type_def)
     from len ps obtain u where "us = [u]" by (cases us) auto
     with ps \<tau> bv 4 show ?thesis
       by (simp add: sem_rep tys base_vals_def natrecV_mem)
   next
-    assume 5: "c = ''Eq''"
-    with be c have ps: "ps = [''u_1'']" and \<tau>: "Rep_tm \<tau> = eq_ty"
+    assume 5: "c = (Name STR ''Eq'')"
+    with be c have ps: "ps = [(Name STR ''u_1'')]" and \<tau>: "Rep_tm \<tau> = eq_ty"
       by (auto simp: base_env_def has_type_def)
     from len ps obtain u where "us = [u]" by (cases us) auto
     with ps \<tau> bv 5 show ?thesis
       by (simp add: sem_rep tys base_vals_def eqV_mem)
   next
-    assume 6: "c = ''Eq.refl''"
-    with be c have ps: "ps = [''u_1'']" and \<tau>: "Rep_tm \<tau> = eqrefl_ty"
+    assume 6: "c = (Name STR ''Eq.refl'')"
+    with be c have ps: "ps = [(Name STR ''u_1'')]" and \<tau>: "Rep_tm \<tau> = eqrefl_ty"
       by (auto simp: base_env_def has_type_def)
     from len ps obtain u where "us = [u]" by (cases us) auto
     with ps \<tau> bv 6 show ?thesis
       by (simp add: sem_rep tys base_vals_def eqrefl_mem)
   next
-    assume 7: "c = ''Eq.rec''"
-    with be c have ps: "ps = [''u'', ''u_1'']" and \<tau>: "Rep_tm \<tau> = eqrec_ty"
+    assume 7: "c = (Name STR ''Eq.rec'')"
+    with be c have ps: "ps = [(Name STR ''u''), (Name STR ''u_1'')]" and \<tau>: "Rep_tm \<tau> = eqrec_ty"
       by (auto simp: base_env_def has_type_def)
     from len ps obtain u v where "us = [u, v]"
       by (cases us; cases "tl us") auto
@@ -367,7 +367,7 @@ context
 begin
 
 lemma natrec_spine:
-  assumes ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
+  assumes ct: "s_const C (Name STR ''Nat.rec'') = Some (ps, cty)" and len: "length us = length ps"
     and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, t]"
   obtains u where "us = [u]"
     and "sem M \<sigma> \<rho> mo \<in> elts (aPi \<omega> (\<lambda>_. sortV (evalL \<sigma> u)))"
@@ -376,7 +376,7 @@ lemma natrec_spine:
             (\<lambda>_. aapp (sem M \<sigma> \<rho> mo) (aapp succV n))))"
     and "sem M \<sigma> \<rho> t \<in> elts \<omega>"
 proof -
-  from be ct have ps: "ps = [''u'']" and rep: "Rep_tm cty = natrec_ty"
+  from be ct have ps: "ps = [(Name STR ''u'')]" and rep: "Rep_tm cty = natrec_ty"
     by (auto simp: base_env_def has_type_def)
   from len ps obtain u where us: "us = [u]" by (cases us) auto
   have "length [mo, z, s, t] \<le> arity (Rep_tm (tInstL ps us cty))"
@@ -390,9 +390,9 @@ proof -
 qed
 
 lemma natrec_zero:
-  assumes ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
-    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []]"
-  shows "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tConst ''Nat.zero'' []]) = sem M \<sigma> \<rho> z"
+  assumes ct: "s_const C (Name STR ''Nat.rec'') = Some (ps, cty)" and len: "length us = length ps"
+    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst (Name STR ''Nat.zero'') []]"
+  shows "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, tConst (Name STR ''Nat.zero'') []]) = sem M \<sigma> \<rho> z"
 proof -
   from natrec_spine[OF ct len sp] obtain u where us: "us = [u]"
     and m: "sem M \<sigma> \<rho> mo \<in> elts (aPi \<omega> (\<lambda>_. sortV (evalL \<sigma> u)))"
@@ -405,11 +405,11 @@ proof -
 qed
 
 lemma natrec_succ:
-  assumes ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
-    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]"
-    and pn: "sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst ''Nat'' []))"
-  shows "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]) =
-     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst ''Nat.rec'' us) [mo, z, s, pn]])"
+  assumes ct: "s_const C (Name STR ''Nat.rec'') = Some (ps, cty)" and len: "length us = length ps"
+    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) pn]"
+    and pn: "sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst (Name STR ''Nat'') []))"
+  shows "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) pn]) =
+     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, pn]])"
 proof -
   from natrec_spine[OF ct len sp] obtain u where us: "us = [u]"
     and m: "sem M \<sigma> \<rho> mo \<in> elts (aPi \<omega> (\<lambda>_. sortV (evalL \<sigma> u)))"
@@ -425,11 +425,11 @@ proof -
 qed
 
 lemma eqrec_app:
-  assumes ct: "s_const C ''Eq.rec'' = Some (ps, cty)" and len: "length us = length ps"
+  assumes ct: "s_const C (Name STR ''Eq.rec'') = Some (ps, cty)" and len: "length us = length ps"
     and six: "length as = 6" and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
-  shows "sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)"
+  shows "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Eq.rec'') us) as) = sem M \<sigma> \<rho> (as ! 3)"
 proof -
-  from be ct have ps: "ps = [''u'', ''u_1'']" and rep: "Rep_tm cty = eqrec_ty"
+  from be ct have ps: "ps = [(Name STR ''u''), (Name STR ''u_1'')]" and rep: "Rep_tm cty = eqrec_ty"
     by (auto simp: base_env_def has_type_def)
   from len ps obtain u v where us: "us = [u, v]" by (cases us; cases "tl us") auto
   from six obtain A a mo m b t where as: "as = [A, a, mo, m, b, t]"
@@ -502,7 +502,7 @@ next
     unfolding defs_ok_def by blast
 next
   fix n
-  from bv show "m_lit M (literal.Nat n) \<in> elts (m_const M ''Nat'' [])"
+  from bv show "m_lit M (literal.Nat n) \<in> elts (m_const M (Name STR ''Nat'') [])"
     by (simp add: base_vals_def)
 next
   fix \<sigma> \<rho> n
@@ -510,24 +510,24 @@ next
     by (cases n) (simp_all add: sem_rep tLitUnfold.rep_eq base_vals_def)
 next
   fix ps cty us \<sigma> \<rho> mo z s
-  assume "s_const C ''Nat.rec'' = Some (ps, cty)" "length us = length ps"
-    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []]"
+  assume "s_const C (Name STR ''Nat.rec'') = Some (ps, cty)" "length us = length ps"
+    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst (Name STR ''Nat.zero'') []]"
   from natrec_zero[OF bv be this]
-  show "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tConst ''Nat.zero'' []]) = sem M \<sigma> \<rho> z" .
+  show "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, tConst (Name STR ''Nat.zero'') []]) = sem M \<sigma> \<rho> z" .
 next
   fix ps cty us \<sigma> \<rho> mo z s pn
-  assume "s_const C ''Nat.rec'' = Some (ps, cty)" "length us = length ps"
-    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]"
-    "sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst ''Nat'' []))"
+  assume "s_const C (Name STR ''Nat.rec'') = Some (ps, cty)" "length us = length ps"
+    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) pn]"
+    "sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst (Name STR ''Nat'') []))"
   from natrec_succ[OF bv be this]
-  show "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]) =
-     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst ''Nat.rec'' us) [mo, z, s, pn]])" .
+  show "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, tApp (tConst (Name STR ''Nat.succ'') []) pn]) =
+     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, pn]])" .
 next
   fix ps cty us as \<sigma> \<rho>
-  assume "s_const C ''Eq.rec'' = Some (ps, cty)" "length us = length ps" "length as = 6"
+  assume "s_const C (Name STR ''Eq.rec'') = Some (ps, cty)" "length us = length ps" "length as = 6"
     "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
   from eqrec_app[OF bv be this]
-  show "sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)" .
+  show "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Eq.rec'') us) as) = sem M \<sigma> \<rho> (as ! 3)" .
 next
   fix S ctor np nf ps cty as i T s \<tau> \<sigma> \<rho> and us :: "level list"
   assume a: "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"

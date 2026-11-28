@@ -53,8 +53,8 @@ fun dest_inv inv =
   otherwise. A theorem may have a version that is stated for porting, which is preferred.
     lookup_terms: what to evaluate;
     lookup_goals: from the results, the names that were taken, with the equations to prove.*)
-fun lookup_lhs C (Define, c) = \<^Const>\<open>defn_expr for C \<open>HOLogic.mk_string c\<close>\<close>
-  | lookup_lhs C (_, c) = \<^Const>\<open>const_expr for C \<open>HOLogic.mk_string c\<close>\<close>;
+fun lookup_lhs C (Define, c) = \<^Const>\<open>defn_expr for C \<open>Lean_Exec.mk_name c\<close>\<close>
+  | lookup_lhs C (_, c) = \<^Const>\<open>const_expr for C \<open>Lean_Exec.mk_name c\<close>\<close>;
 
 fun candidates (Theorem, c) = [(Theorem, "Port." ^ c), (Theorem, c)]
   | candidates spec = [spec];
@@ -134,7 +134,7 @@ fun membership eq inv c lthy =
     val not_base =
       Goal.prove lthy [] []
         (HOLogic.mk_Trueprop (HOLogic.mk_not
-          (HOLogic.mk_mem (HOLogic.mk_string c, \<^Const>\<open>base_names\<close>))))
+          (HOLogic.mk_mem (Lean_Exec.mk_name c, \<^Const>\<open>base_names\<close>))))
         (fn {context = ctxt, ...} =>
           simp_tac (ctxt |> Simplifier.add_simps @{thms base_names_def}) 1);
   in

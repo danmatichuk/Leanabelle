@@ -32,9 +32,9 @@ ML \<open>
 
 ML \<open>
   val _ = rejects \<^context> \<^term>\<open>check_value_lim Basic Basic_val0 Basic_ty1\<close>;
-  val _ = rejects \<^context> \<^term>\<open>check_type_lim Basic (Const ''Nat.zero'' [])\<close>;
+  val _ = rejects \<^context> \<^term>\<open>check_type_lim Basic (Const (Name STR ''Nat.zero'') [])\<close>;
   val _ = rejects \<^context> \<^term>\<open>check_value_lim Basic Basic_val38
-    (App (App (App (Const ''Eq'' [level.Succ level.Zero]) (Const ''Nat'' []))
+    (App (App (App (Const (Name STR ''Eq'') [level.Succ level.Zero]) (Const (Name STR ''Nat'') []))
        (Lit (literal.Nat 1))) (Lit (literal.Nat 2)))\<close>;
 \<close>
 
@@ -57,7 +57,7 @@ text \<open>For example \<open>Nat.add_zero\<close>, the last declaration: its p
 theorem Nat_add_zero_typed:
   assumes "well_behaved (env_of Basic)"
   shows "env_of Basic;Map.empty \<turnstile> Basic_val38 : Basic_ty38"
-  by (rule Basic_values[OF assms, where nm = "''Nat.add_zero''"]) (simp_all add: Basic_decls_def)
+  by (rule Basic_values[OF assms, where nm = "(Name STR ''Nat.add_zero'')"]) (simp_all add: Basic_decls_def)
 
 section \<open>Checking in order\<close>
 

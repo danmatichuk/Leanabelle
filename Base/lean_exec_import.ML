@@ -20,6 +20,8 @@ sig
         rules: (string * int) list}
   type const = {name: string, lparams: string list, ty: term, kind: kind}
   type env = {name: string, term: term, decls: term, consts: const list}
+  val mk_name: string -> term
+  val dest_name: term -> string
   val import: binding -> Path.T -> local_theory -> local_theory
   val get: Proof.context -> string -> env
   val register: string -> (int -> bool) * (int -> bool) -> unit
@@ -54,7 +56,15 @@ val nameT = \<^typ>\<open>name\<close>
 val levelT = \<^typ>\<open>level\<close>
 val exprT = \<^typ>\<open>expr\<close>
 
-val mk_name = HOLogic.mk_string
+(*A name is a string literal, which holds 7-bit characters only: other bytes of a name (UTF-8)
+  are written as their codes between two characters that do not occur in Lean names otherwise.*)
+val ascii_name =
+  String.translate (fn c =>
+    if Char.ord c < 128 then String.str c
+    else "\^A" ^ Int.toString (Char.ord c) ^ "\^B")
+fun mk_name s = \<^Const>\<open>Name for \<open>HOLogic.mk_literal (ascii_name s)\<close>\<close>
+fun dest_name \<^Const_>\<open>Name for s\<close> = HOLogic.dest_literal s
+  | dest_name t = raise TERM ("dest_name", [t])
 val mk_nat = HOLogic.mk_number natT
 fun mk_names ns = HOLogic.mk_list nameT (map mk_name ns)
 fun mk_levels ls = HOLogic.mk_list levelT ls
@@ -131,7 +141,7 @@ fun read_item item ({levels, exprs, consts, rhss}: raw) : raw =
     | S [Sym "E", Num i, Sym "natlit", Num n] =>
         add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.Nat for \<open>mk_nat n\<close>\<close>\<close>
     | S [Sym "E", Num i, Sym "strlit", s] =>
-        add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>mk_name (str s)\<close>\<close>\<close>
+        add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>HOLogic.mk_string (str s)\<close>\<close>\<close>
     | S [Sym "E", Num i, Sym "proj", n, Num k, Num e] =>
         add_expr i \<^Const>\<open>Proj for \<open>mk_name (str n)\<close> \<open>mk_nat k\<close> \<open>exp e\<close>\<close>
     | S [Sym "axiom", n, ps, ty] => add_const n ps ty Axiom

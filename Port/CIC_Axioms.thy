@@ -68,16 +68,16 @@ text \<open>
 \<close>
 definition funext_ty :: expr where
   "funext_ty =
-     ForallE (Sort (level.Param ''u''))
-      (ForallE (ForallE (BVar 0) (Sort (level.Param ''v'')))
+     ForallE (Sort (level.Param (Name STR ''u'')))
+      (ForallE (ForallE (BVar 0) (Sort (level.Param (Name STR ''v''))))
         (ForallE (ForallE (BVar 1) (App (BVar 1) (BVar 0)))
           (ForallE (ForallE (BVar 2) (App (BVar 2) (BVar 0)))
             (ForallE
               (ForallE (BVar 3)
-                (App (App (App (Const ''Eq'' [level.Param ''v'']) (App (BVar 3) (BVar 0)))
+                (App (App (App (Const (Name STR ''Eq'') [level.Param (Name STR ''v'')]) (App (BVar 3) (BVar 0)))
                        (App (BVar 2) (BVar 0)))
                   (App (BVar 1) (BVar 0))))
-              (App (App (App (Const ''Eq'' [level.IMax (level.Param ''u'') (level.Param ''v'')])
+              (App (App (App (Const (Name STR ''Eq'') [level.IMax (level.Param (Name STR ''u'')) (level.Param (Name STR ''v''))])
                           (ForallE (BVar 4) (App (BVar 4) (BVar 0))))
                      (BVar 2))
                 (BVar 1))))))"
@@ -89,9 +89,9 @@ lemma funext_holds:
   assumes bv: "base_vals M"
   shows "0 \<in> elts (interp M \<sigma> funext_ty \<rho> [])"
 proof -
-  let ?u = "\<sigma> ''u''" and ?v = "\<sigma> ''v''"
+  let ?u = "\<sigma> (Name STR ''u'')" and ?v = "\<sigma> (Name STR ''v'')"
   let ?w = "if ?v = 0 then 0 else max ?u ?v"
-  from bv have eq: "\<And>n. m_const M ''Eq'' [n] = eqV n" by (simp add: base_vals_def)
+  from bv have eq: "\<And>n. m_const M (Name STR ''Eq'') [n] = eqV n" by (simp add: base_vals_def)
   have "interp M \<sigma> funext_ty \<rho> [] =
     aPi (sortV ?u) (\<lambda>A. aPi (aPi A (\<lambda>_. sortV ?v)) (\<lambda>B.
       aPi (aPi A (\<lambda>x. aapp B x)) (\<lambda>f. aPi (aPi A (\<lambda>x. aapp B x)) (\<lambda>g.

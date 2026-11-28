@@ -43,13 +43,13 @@ text \<open>
 \<close>
 
 definition loop_env :: cenv where
-  "loop_env \<equiv> Cases\<lparr>c_const := (c_const Cases)(''loop'' \<mapsto> ([], Const ''Nat'' []))\<rparr>"
+  "loop_env \<equiv> Cases\<lparr>c_const := (c_const Cases)((Name STR ''loop'') \<mapsto> ([], Const (Name STR ''Nat'') []))\<rparr>"
 
 definition loop_decl :: decl where
-  "loop_decl \<equiv> (''loop'', Const ''Nat'' [], Some (Const ''loop'' []))"
+  "loop_decl \<equiv> ((Name STR ''loop''), Const (Name STR ''Nat'') [], Some (Const (Name STR ''loop'') []))"
 
 definition without_neg :: "decl_group list \<Rightarrow> decl_group list" where
-  "without_neg gs \<equiv> filter (\<lambda>(self, ds). \<not> (\<exists>d \<in> set ds. take 4 (fst d) = ''neg.'')) gs"
+  "without_neg gs \<equiv> filter (\<lambda>(self, ds). \<not> (\<exists>d \<in> set ds. take 4 (String.explode (name_lit (fst d))) = ''neg.'')) gs"
 
 text \<open>
   \<^item> The self-referential definition is accepted when it may see itself,

@@ -1,5 +1,5 @@
 theory CIC_Run
-  imports CIC_Exec_Lim_Sound "HOL-Library.Code_Target_Numeral"
+  imports CIC_Exec_Lim_Sound "HOL-Library.Code_Target_Numeral" Code_Name_Literal
 begin
 
 text \<open>
@@ -24,13 +24,13 @@ lemma proj_type_code [code]:
 
 lemma lit_unfold_code [code]:
   "lit_unfold (literal.Nat n) =
-     (if n = 0 then Const ''Nat.zero'' []
-      else App (Const ''Nat.succ'' []) (Lit (literal.Nat (n - 1))))"
+     (if n = 0 then Const (Name STR ''Nat.zero'') []
+      else App (Const (Name STR ''Nat.succ'') []) (Lit (literal.Nat (n - 1))))"
   "lit_unfold (literal.String s) =
-     App (Const ''String.ofList'' [])
-       (foldr (\<lambda>c l. App (App (App (Const ''List.cons'' [level.Zero]) (Const ''Char'' []))
-                        (App (Const ''Char.ofNat'' []) (Lit (literal.Nat (of_char c))))) l)
-          s (App (Const ''List.nil'' [level.Zero]) (Const ''Char'' [])))"
+     App (Const (Name STR ''String.ofList'') [])
+       (foldr (\<lambda>c l. App (App (App (Const (Name STR ''List.cons'') [level.Zero]) (Const (Name STR ''Char'') []))
+                        (App (Const (Name STR ''Char.ofNat'') []) (Lit (literal.Nat (of_char c))))) l)
+          s (App (Const (Name STR ''List.nil'') [level.Zero]) (Const (Name STR ''Char'') [])))"
   by (cases n) simp_all
 
 section \<open>Caching\<close>
@@ -94,7 +94,8 @@ primrec hash_expr :: "expr \<Rightarrow> integer" where
 | "hash_expr (FVar x) = 2 + 7 * integer_of_nat x"
 | "hash_expr (Sort l) = 3"
 | "hash_expr (Const c us) =
-     5 + fold (\<lambda>ch h. (h * 31 + integer_of_nat (of_char ch)) mod 1000003) c 7"
+     5 + fold (\<lambda>ch h. (h * 31 + integer_of_nat (of_char ch)) mod 1000003)
+           (String.explode (name_lit c)) 7"
 | "hash_expr (App f a) = (hash_expr f * 31 + hash_expr a * 17 + 11) mod 1000003"
 | "hash_expr (Lam A b) = (hash_expr A * 37 + hash_expr b * 19 + 13) mod 1000003"
 | "hash_expr (ForallE A b) = (hash_expr A * 41 + hash_expr b * 23 + 17) mod 1000003"

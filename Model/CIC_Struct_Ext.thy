@@ -368,10 +368,10 @@ proof -
     using that by (rule lvals_inst)
 
   from nbS nbc have neb:
-    "S \<noteq> ''Nat''" "S \<noteq> ''Nat.zero''" "S \<noteq> ''Nat.succ''" "S \<noteq> ''Nat.rec''"
-    "S \<noteq> ''Eq''" "S \<noteq> ''Eq.refl''" "S \<noteq> ''Eq.rec''"
-    "ctor \<noteq> ''Nat''" "ctor \<noteq> ''Nat.zero''" "ctor \<noteq> ''Nat.succ''" "ctor \<noteq> ''Nat.rec''"
-    "ctor \<noteq> ''Eq''" "ctor \<noteq> ''Eq.refl''" "ctor \<noteq> ''Eq.rec''"
+    "S \<noteq> (Name STR ''Nat'')" "S \<noteq> (Name STR ''Nat.zero'')" "S \<noteq> (Name STR ''Nat.succ'')" "S \<noteq> (Name STR ''Nat.rec'')"
+    "S \<noteq> (Name STR ''Eq'')" "S \<noteq> (Name STR ''Eq.refl'')" "S \<noteq> (Name STR ''Eq.rec'')"
+    "ctor \<noteq> (Name STR ''Nat'')" "ctor \<noteq> (Name STR ''Nat.zero'')" "ctor \<noteq> (Name STR ''Nat.succ'')" "ctor \<noteq> (Name STR ''Nat.rec'')"
+    "ctor \<noteq> (Name STR ''Eq'')" "ctor \<noteq> (Name STR ''Eq.refl'')" "ctor \<noteq> (Name STR ''Eq.rec'')"
     by (simp_all add: base_names_def)
   have bv': "base_vals ?M"
     using bv neb by (simp add: base_vals_def add_struct_def)
@@ -696,8 +696,8 @@ proof -
     if "\<And>x. x \<in> list.set (tconsts t) \<Longrightarrow> s_const C x \<noteq> None" for \<sigma> \<rho> t
     by (rule sem_cong1) (use that mc in \<open>auto simp: add_ax_def\<close>)
 
-  from nb have ne: "c \<noteq> ''Nat''" "c \<noteq> ''Nat.zero''" "c \<noteq> ''Nat.succ''" "c \<noteq> ''Nat.rec''"
-      "c \<noteq> ''Eq''" "c \<noteq> ''Eq.refl''" "c \<noteq> ''Eq.rec''"
+  from nb have ne: "c \<noteq> (Name STR ''Nat'')" "c \<noteq> (Name STR ''Nat.zero'')" "c \<noteq> (Name STR ''Nat.succ'')" "c \<noteq> (Name STR ''Nat.rec'')"
+      "c \<noteq> (Name STR ''Eq'')" "c \<noteq> (Name STR ''Eq.refl'')" "c \<noteq> (Name STR ''Eq.rec'')"
     by (simp_all add: base_names_def)
   have bv': "base_vals ?M"
     using bv ne by (simp add: base_vals_def add_ax_def)

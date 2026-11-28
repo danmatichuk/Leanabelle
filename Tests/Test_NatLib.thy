@@ -21,7 +21,7 @@ definition nl_check :: "integer \<Rightarrow> bool" where
      ok_item (foldl ext_item base_senv (take n nl_items)) (nl_items ! n))"
 
 definition nl_name :: "integer \<Rightarrow> String.literal" where
-  "nl_name k = String.implode (case nl_items ! nat_of_integer k of
+  "nl_name k = name_lit (case nl_items ! nat_of_integer k of
      Def (c, _) \<Rightarrow> c | Struct (S, _) \<Rightarrow> S)"
 
 definition "nl_len = integer_of_nat (length nl_items)"

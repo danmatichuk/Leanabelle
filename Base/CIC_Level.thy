@@ -1,5 +1,5 @@
 theory CIC_Level
-  imports CIC
+  imports CIC Code_Name_Literal
 begin
 
 text \<open>
@@ -173,25 +173,25 @@ qed
 section \<open>Examples\<close>
 
 lemma
-  "equivL_dec (level.IMax (level.Param ''u'') level.Zero) level.Zero"
-  "equivL_dec (level.IMax (level.Param ''u'') (level.Succ (level.Param ''v'')))
-              (level.Max (level.Param ''u'') (level.Succ (level.Param ''v'')))"
-  "equivL_dec (level.Max (level.Param ''u'') (level.Param ''v''))
-              (level.Max (level.Param ''v'') (level.Param ''u''))"
-  "equivL_dec (level.Max (level.Param ''u'') (level.Param ''u'')) (level.Param ''u'')"
-  "equivL_dec (level.Max (level.Succ (level.Param ''u'')) (level.Succ (level.Param ''v'')))
-              (level.Succ (level.Max (level.Param ''u'') (level.Param ''v'')))"
-  "equivL_dec (level.IMax (level.Succ (level.Param ''u''))
-                 (level.IMax (level.Param ''u'') (level.Param ''u'')))
-              (level.IMax (level.Succ (level.Param ''u'')) (level.Param ''u''))"
-  "equivL_dec (level.IMax (level.Param ''u'') (level.Param ''v''))
-              (level.IMax (level.Param ''u'') (level.IMax (level.Param ''u'') (level.Param ''v'')))"
-  "equivL_dec (level.Max (level.Succ level.Zero) (level.Succ (level.Param ''u'')))
-              (level.Succ (level.Param ''u''))"
-  "\<not> equivL_dec (level.IMax (level.Param ''u'') (level.Param ''v''))
-                (level.Max (level.Param ''u'') (level.Param ''v''))"
-  "\<not> equivL_dec (level.Param ''u'') (level.Param ''v'')"
-  "\<not> equivL_dec (level.Max (level.Succ level.Zero) (level.Param ''u'')) (level.Param ''u'')"
+  "equivL_dec (level.IMax (level.Param (Name STR ''u'')) level.Zero) level.Zero"
+  "equivL_dec (level.IMax (level.Param (Name STR ''u'')) (level.Succ (level.Param (Name STR ''v''))))
+              (level.Max (level.Param (Name STR ''u'')) (level.Succ (level.Param (Name STR ''v''))))"
+  "equivL_dec (level.Max (level.Param (Name STR ''u'')) (level.Param (Name STR ''v'')))
+              (level.Max (level.Param (Name STR ''v'')) (level.Param (Name STR ''u'')))"
+  "equivL_dec (level.Max (level.Param (Name STR ''u'')) (level.Param (Name STR ''u''))) (level.Param (Name STR ''u''))"
+  "equivL_dec (level.Max (level.Succ (level.Param (Name STR ''u''))) (level.Succ (level.Param (Name STR ''v''))))
+              (level.Succ (level.Max (level.Param (Name STR ''u'')) (level.Param (Name STR ''v''))))"
+  "equivL_dec (level.IMax (level.Succ (level.Param (Name STR ''u'')))
+                 (level.IMax (level.Param (Name STR ''u'')) (level.Param (Name STR ''u''))))
+              (level.IMax (level.Succ (level.Param (Name STR ''u''))) (level.Param (Name STR ''u'')))"
+  "equivL_dec (level.IMax (level.Param (Name STR ''u'')) (level.Param (Name STR ''v'')))
+              (level.IMax (level.Param (Name STR ''u'')) (level.IMax (level.Param (Name STR ''u'')) (level.Param (Name STR ''v''))))"
+  "equivL_dec (level.Max (level.Succ level.Zero) (level.Succ (level.Param (Name STR ''u''))))
+              (level.Succ (level.Param (Name STR ''u'')))"
+  "\<not> equivL_dec (level.IMax (level.Param (Name STR ''u'')) (level.Param (Name STR ''v'')))
+                (level.Max (level.Param (Name STR ''u'')) (level.Param (Name STR ''v'')))"
+  "\<not> equivL_dec (level.Param (Name STR ''u'')) (level.Param (Name STR ''v''))"
+  "\<not> equivL_dec (level.Max (level.Succ level.Zero) (level.Param (Name STR ''u''))) (level.Param (Name STR ''u''))"
   by eval+
 
 end

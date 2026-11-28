@@ -2,7 +2,45 @@ theory CIC
 imports Main
 begin
 
-type_alias name = string
+section \<open>Names\<close>
+
+text \<open>
+  Names of constants and of universe parameters: strings of 7-bit characters, as a type of its
+  own. \<open>Name\<close> gives the name that is written as a string literal; \<open>name_str\<close> and \<open>name_lit\<close>
+  give the characters of a name, as a list and as a literal.
+\<close>
+
+typedef name = "{cs :: string. \<forall>c \<in> set cs. \<not> digit7 c}"
+  morphisms name_str Abs_name
+  by (rule exI[of _ "[]"]) simp
+
+definition Name :: "String.literal \<Rightarrow> name" where
+  "Name l = Abs_name (String.explode l)"
+
+definition name_lit :: "name \<Rightarrow> String.literal" where
+  "name_lit n = String.implode (name_str n)"
+
+lemma name_str_Name [simp]: "name_str (Name l) = String.explode l"
+  unfolding Name_def using String.literal.explode[of l] by (simp add: Abs_name_inverse)
+
+lemma name_lit_Name [simp]: "name_lit (Name l) = l"
+  by (simp add: name_lit_def)
+
+lemma Name_name_lit [simp]: "Name (name_lit n) = n"
+proof -
+  have "\<forall>c \<in> set (name_str n). \<not> digit7 c" using name_str[of n] by simp
+  then have "map String.ascii_of (name_str n) = name_str n"
+    by (intro map_idI) (simp add: String.ascii_of_idem)
+  then show ?thesis
+    by (simp add: name_lit_def name_str_inject[symmetric])
+qed
+
+lemma name_eq_iff: "n = m \<longleftrightarrow> name_lit n = name_lit m"
+  by (metis Name_name_lit)
+
+lemma Name_inject [simp]: "Name a = Name b \<longleftrightarrow> a = b"
+  by (simp add: name_eq_iff)
+
 type_alias fvarId = nat
 
 context begin
@@ -293,13 +331,13 @@ text \<open>
   environment; nothing below depends on that.
 \<close>
 fun lit_unfold :: "literal \<Rightarrow> expr" where
-  "lit_unfold (literal.Nat 0) = Const ''Nat.zero'' []"
-| "lit_unfold (literal.Nat (Suc n)) = App (Const ''Nat.succ'' []) (Lit (literal.Nat n))"
+  "lit_unfold (literal.Nat 0) = Const (Name STR ''Nat.zero'') []"
+| "lit_unfold (literal.Nat (Suc n)) = App (Const (Name STR ''Nat.succ'') []) (Lit (literal.Nat n))"
 | "lit_unfold (literal.String s) =
-     App (Const ''String.ofList'' [])
-       (foldr (\<lambda>c l. App (App (App (Const ''List.cons'' [level.Zero]) (Const ''Char'' []))
-                        (App (Const ''Char.ofNat'' []) (Lit (literal.Nat (of_char c))))) l)
-          s (App (Const ''List.nil'' [level.Zero]) (Const ''Char'' [])))"
+     App (Const (Name STR ''String.ofList'') [])
+       (foldr (\<lambda>c l. App (App (App (Const (Name STR ''List.cons'') [level.Zero]) (Const (Name STR ''Char'') []))
+                        (App (Const (Name STR ''Char.ofNat'') []) (Lit (literal.Nat (of_char c))))) l)
+          s (App (Const (Name STR ''List.nil'') [level.Zero]) (Const (Name STR ''Char'') [])))"
 
 subsection \<open>Projections\<close>
 
@@ -336,8 +374,8 @@ inductive typed :: "env \<Rightarrow> envir \<Rightarrow> expr \<Rightarrow> exp
   and defeq :: "env \<Rightarrow> envir \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool"
     (\<open>(_;_ \<turnstile> _ \<equiv> _ : _)\<close> [51,51,51,51,51] 50)
   for E :: env where
-    lit_nat: "E;\<Gamma> \<turnstile> Lit (literal.Nat n) : Const ''Nat'' []"
-  | lit_str: "E;\<Gamma> \<turnstile> Lit (literal.String s) : Const ''String'' []"
+    lit_nat: "E;\<Gamma> \<turnstile> Lit (literal.Nat n) : Const (Name STR ''Nat'') []"
+  | lit_str: "E;\<Gamma> \<turnstile> Lit (literal.String s) : Const (Name STR ''String'') []"
   | fvar: "\<Gamma> n = Some \<tau> \<Longrightarrow> E;\<Gamma> \<turnstile> FVar n : \<tau>"
   | sort: "E;\<Gamma> \<turnstile> Sort u : Sort (level.Succ u)"
   | const: "constants E c = Some (ps, \<tau>) \<Longrightarrow> length us = length ps \<Longrightarrow>

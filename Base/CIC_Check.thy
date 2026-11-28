@@ -178,10 +178,10 @@ lemma T_let:
    E;\<Gamma> \<turnstile> LetE A v B nd : \<tau>"
   by (auto intro: typed_defeq.letE)
 
-lemma T_lit_nat: "E;\<Gamma> \<turnstile> Lit (literal.Nat n) : Const ''Nat'' []"
+lemma T_lit_nat: "E;\<Gamma> \<turnstile> Lit (literal.Nat n) : Const (Name STR ''Nat'') []"
   by (rule typed_defeq.lit_nat)
 
-lemma T_lit_str: "E;\<Gamma> \<turnstile> Lit (literal.String s) : Const ''String'' []"
+lemma T_lit_str: "E;\<Gamma> \<turnstile> Lit (literal.String s) : Const (Name STR ''String'') []"
   by (rule typed_defeq.lit_str)
 
 text \<open>A projection out of a structure that is not a proposition.\<close>
@@ -364,7 +364,7 @@ section \<open>Evaluating the syntactic operations\<close>
 text \<open>Natural number literals are numerals, which the equations of \<open>lit_unfold\<close> do not match.\<close>
 lemma lit_unfold_numeral:
   "lit_unfold (literal.Nat (numeral k)) =
-     App (Const ''Nat.succ'' []) (Lit (literal.Nat (pred_numeral k)))"
+     App (Const (Name STR ''Nat.succ'') []) (Lit (literal.Nat (pred_numeral k)))"
   by (simp add: numeral_eq_Suc)
 
 text \<open>What the checker adds to the simpset.\<close>

@@ -185,7 +185,7 @@ definition s_infer :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> t
            bindL (k (RSort ((x, A) # \<Gamma>) (bopen b (tFVar x)))) (\<lambda>v.
              Some (PTm (tSort (level.IMax u v))))))
     | VLet A v b nd \<Rightarrow> k (RInfer \<Gamma> (bopen b v))
-    | VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> Some (PTm (tConst ''Nat'' [])) | _ \<Rightarrow> failed)
+    | VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> Some (PTm (tConst (Name STR ''Nat'') [])) | _ \<Rightarrow> failed)
     | VProj S i s \<Rightarrow> s_infer_proj C k \<Gamma> S i s
     | VBad \<Rightarrow> failed)"
 
@@ -210,17 +210,17 @@ definition s_nat_rec :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> l
   "s_nat_rec k \<Gamma> T us as = (case as of
       [mo, z, s, mj] \<Rightarrow> (case tview mj of
           VConst c vs \<Rightarrow>
-            if c = ''Nat.zero'' \<and> vs = [] then
+            if c = (Name STR ''Nat.zero'') \<and> vs = [] then
               Option.bind (s_spine k \<Gamma> T as) (\<lambda>r. if r = PBool True then Some (PTm z) else failed)
             else failed
         | VApp f n \<Rightarrow> (case tview f of
               VConst c vs \<Rightarrow>
-                if c = ''Nat.succ'' \<and> vs = [] then
+                if c = (Name STR ''Nat.succ'') \<and> vs = [] then
                   Option.bind (s_spine k \<Gamma> T as) (\<lambda>r.
                     if r = PBool True then
-                      Option.bind (s_check k \<Gamma> n (tConst ''Nat'' [])) (\<lambda>r'.
+                      Option.bind (s_check k \<Gamma> n (tConst (Name STR ''Nat'') [])) (\<lambda>r'.
                         if r' = PBool True then
-                          Some (PTm (tApps s [n, tApps (tConst ''Nat.rec'' us) [mo, z, s, n]]))
+                          Some (PTm (tApps s [n, tApps (tConst (Name STR ''Nat.rec'') us) [mo, z, s, n]]))
                         else failed)
                     else failed)
                 else failed
@@ -238,10 +238,10 @@ definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm
       VConst c us \<Rightarrow> (case s_const C c of
           Some (ps, cty) \<Rightarrow>
             if length us = length ps then
-              (if c = ''Nat.rec'' \<and> length as = 4 then
+              (if c = (Name STR ''Nat.rec'') \<and> length as = 4 then
                  bindT (k (RWhnf True \<Gamma> (as ! 3))) (\<lambda>mj.
                    s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]))
-               else if c = ''Eq.rec'' \<and> length as = 6 then
+               else if c = (Name STR ''Eq.rec'') \<and> length as = 6 then
                  Option.bind (s_spine k \<Gamma> (tInstL ps us cty) as) (\<lambda>r.
                    if r = PBool True then Some (PTm (as ! 3)) else failed)
                else failed)

@@ -246,9 +246,9 @@ qed
 
 lemma inv_base_consts:
   assumes "inv M C"
-  shows "m_const M ''Nat'' [] = \<omega>" "m_const M ''Nat.zero'' [] = 0"
-    "m_const M ''Nat.succ'' [] = succV" "m_const M ''Nat.rec'' [u] = natrecV u"
-    "m_const M ''Eq'' [u] = eqV u"
+  shows "m_const M (Name STR ''Nat'') [] = \<omega>" "m_const M (Name STR ''Nat.zero'') [] = 0"
+    "m_const M (Name STR ''Nat.succ'') [] = succV" "m_const M (Name STR ''Nat.rec'') [u] = natrecV u"
+    "m_const M (Name STR ''Eq'') [u] = eqV u"
   using inv_base_vals[OF assms] by (simp_all add: base_vals_def)
 
 lemmas inv_defn_expr0 = inv_defn_expr[where \<sigma> = "\<lambda>_. 0" and \<rho> = "\<lambda>_. 0"]

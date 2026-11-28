@@ -47,9 +47,9 @@ proof (cases l)
   then show ?thesis by (cases n) auto
 next
   case (String s)
-  have "lcAt k (foldr (\<lambda>c l. App (App (App (Const ''List.cons'' [level.Zero]) (Const ''Char'' []))
-          (App (Const ''Char.ofNat'' []) (Lit (literal.Nat (of_char c))))) l)
-        s (App (Const ''List.nil'' [level.Zero]) (Const ''Char'' [])))"
+  have "lcAt k (foldr (\<lambda>c l. App (App (App (Const (Name STR ''List.cons'') [level.Zero]) (Const (Name STR ''Char'') []))
+          (App (Const (Name STR ''Char.ofNat'') []) (Lit (literal.Nat (of_char c))))) l)
+        s (App (Const (Name STR ''List.nil'') [level.Zero]) (Const (Name STR ''Char'') [])))"
     by (induction s) auto
   with String show ?thesis by simp
 qed
