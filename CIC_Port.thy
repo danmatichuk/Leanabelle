@@ -1,0 +1,98 @@
+theory CIC_Port
+  imports CIC_SRun CIC_Model_Defs
+begin
+
+text \<open>
+  The starting point for porting: the environment that declares \<open>Nat\<close> and \<open>Eq\<close>, its model,
+  and what a checked list of definitions and theorems on top of it gives.
+\<close>
+
+lemma Rep_the_tm: "lcAt 0 e \<Longrightarrow> Rep_tm (the_tm e) = e"
+  using tm_of.rep_eq[of e] by (auto simp: the_tm_def split: option.splits)
+
+definition base_senv :: senv where
+  "base_senv = \<lparr>
+     s_const = map_of [
+       (''Nat'', ([], the_tm nat_ty)), (''Nat.zero'', ([], the_tm zero_ty)),
+       (''Nat.succ'', ([], the_tm succ_ty)), (''Nat.rec'', ([''u''], the_tm natrec_ty)),
+       (''Eq'', ([''u_1''], the_tm eq_ty)), (''Eq.refl'', ([''u_1''], the_tm eqrefl_ty)),
+       (''Eq.rec'', ([''u'', ''u_1''], the_tm eqrec_ty))],
+     s_defn = Map.empty, s_struct = Map.empty\<rparr>"
+
+definition base_model :: model where
+  "base_model = \<lparr>
+     m_const = (\<lambda>c ns.
+       if c = ''Nat'' then \<omega> else if c = ''Nat.zero'' then 0 else if c = ''Nat.succ'' then succV
+       else if c = ''Nat.rec'' then natrecV (hd ns) else if c = ''Eq'' then eqV (hd ns)
+       else if c = ''Eq.refl'' then 0 else if c = ''Eq.rec'' then eqrecV (hd ns) (hd (tl ns))
+       else 0),
+     m_proj = (\<lambda>_ _ _. 0),
+     m_lit = (\<lambda>l. case l of literal.Nat n \<Rightarrow> ord_of_nat n | _ \<Rightarrow> 0)\<rparr>"
+
+lemma base_dom: "s_const base_senv c = Some x \<Longrightarrow> c \<in> base_names"
+  by (auto simp: base_senv_def base_names_def split: if_splits)
+
+lemma base_tys_lc:
+  "lcAt 0 nat_ty" "lcAt 0 zero_ty" "lcAt 0 succ_ty" "lcAt 0 natrec_ty"
+  "lcAt 0 eq_ty" "lcAt 0 eqrefl_ty" "lcAt 0 eqrec_ty"
+  by (simp_all add: nat_ty_def zero_ty_def succ_ty_def natrec_ty_def eq_ty_def eqrefl_ty_def
+      eqrec_ty_def)
+
+theorem inv_base: "inv base_model base_senv"
+  unfolding inv_def
+proof (intro conjI)
+  show "base_vals base_model"
+    by (simp add: base_vals_def base_model_def)
+  show "base_env base_senv"
+    by (simp add: base_env_def has_type_def base_senv_def Rep_the_tm base_tys_lc)
+  show "defs_ok base_model base_senv"
+    unfolding defs_ok_def using base_dom by (auto simp: base_senv_def)
+  show "closed_env base_senv"
+    unfolding closed_env_def using base_dom by (auto simp: base_senv_def)
+qed
+
+theorem inv_port:
+  "ok_all base_senv ds \<Longrightarrow> inv (foldl add1 base_model ds) (foldl ext1 base_senv ds)"
+  by (rule inv_all[OF inv_base])
+
+text \<open>What the invariant says about a constant without universe parameters.\<close>
+
+lemma defs_okD1:
+  "defs_ok M C \<Longrightarrow> s_const C c = Some (ps, \<tau>) \<Longrightarrow> c \<notin> base_names \<Longrightarrow> length us = length ps \<Longrightarrow>
+   m_const M c (map (evalL \<sigma>) us) \<in> elts (sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> \<tau>)"
+  unfolding defs_ok_def by blast
+
+lemma defs_okD2:
+  "defs_ok M C \<Longrightarrow> s_defn C c = Some (ps, v, h) \<Longrightarrow> length us = length ps \<Longrightarrow>
+   m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v"
+  unfolding defs_ok_def by blast
+
+lemma inv_const:
+  assumes "inv M C" "s_const C c = Some ([], ty)" "c \<notin> base_names"
+  shows "m_const M c [] \<in> elts (sem M \<sigma> \<rho> ty)"
+proof -
+  from assms(1) have "defs_ok M C" by (simp add: inv_def)
+  from defs_okD1[OF this assms(2,3), where us = "[]" and \<sigma> = \<sigma> and \<rho> = \<rho>]
+  show ?thesis by (simp add: inst_params_def)
+qed
+
+lemma inv_defn:
+  assumes "inv M C" "s_defn C c = Some ([], v, h)"
+  shows "m_const M c [] = sem M \<sigma> \<rho> v"
+proof -
+  from assms(1) have "defs_ok M C" by (simp add: inv_def)
+  from defs_okD2[OF this assms(2), where us = "[]" and \<sigma> = \<sigma> and \<rho> = \<rho>]
+  show ?thesis by (simp add: inst_params_def)
+qed
+
+lemma inv_base_vals: "inv M C \<Longrightarrow> base_vals M"
+  by (simp add: inv_def)
+
+text \<open>A declaration of the importer, with its universe parameters and height from the environment.\<close>
+definition ddecl_of :: "cenv \<Rightarrow> decl \<Rightarrow> ddecl" where
+  "ddecl_of C d = (case d of (nm, ty, v) \<Rightarrow>
+     (nm, (case c_const C nm of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []), the_tm ty,
+      the_tm (case v of Some v \<Rightarrow> v | None \<Rightarrow> Sort level.Zero),
+      map_option (\<lambda>(ps, v, h). h) (c_defn C nm)))"
+
+end
