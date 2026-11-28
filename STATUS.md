@@ -41,7 +41,8 @@ result.
   registration of the connective rules. It provides the theorem `<name>_inv`, after which
   `Lean_Port.port` carries declarations over. Porting a new result is then a Lean file with the
   statements, one `setup` line and one `port` list (see `Test_Setup.thy`). The setup takes
-  about a minute per export.
+  15 to 20 s per export: it generates code for the environment twice, once to read off what it
+  needs and once to prove everything that is proved by evaluation.
 - **Ported results**
   - `Port_Thm.thy` (from `lean/Port.lean`): `myadd`, `mydouble`, and `myadd_comm`,
     `myadd_assoc`, `mydouble_congr`.
