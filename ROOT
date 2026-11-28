@@ -18,3 +18,4 @@ session CIC = HOL +
     Test_NatLib2
     Test_NatLib3
     Test_Setup
+    Test_IndPred

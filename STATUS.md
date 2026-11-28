@@ -78,7 +78,12 @@ result.
     along an equation between types.
   - Inductive predicates that eliminate into `Prop` only, recursive and indexed ones included,
     by the same kind of encoding (the least relation closed under the constructors): `Nat.le`
-    and the auxiliary `Nat.le.below` that Lean derives from it.
+    and the auxiliary `Nat.le.below` that Lean derives from it. These two are written by hand;
+    for any other such predicate (no mutual or nested recursion) `lean/ImplGen.lean` generates
+    the type, the constructors and `rec`. `Test_IndPred.thy` ports a statement whose proof goes
+    through a predicate defined for it (`2 * n = Suc (2 * k) ⟹ False`, by way of an inductive
+    "even"); `lean/ImplGenTest.lean` runs the generator on further shapes (parameters, `below`,
+    recursive arguments under binders, universe parameters).
   - `Bool` as the numbers below two, with `Bool.rec` by `Nat.rec`.
   - Recursors of structures (`PUnit.rec`, `PProd.rec`, `PSigma.rec`, `Decidable.rec`) by
     projections. (`Decidable` is a structure in this version of Lean.)
@@ -127,8 +132,11 @@ this size fails without a message; evaluation that generates code dynamically wo
 ### What does not work yet
 
 - Inductive types other than `Nat`, `Eq`, structures, and those implemented in `lean/Impl.lean`:
-  `List`, `Option`, `Sum` and so on; inductive predicates other than `Nat.le` (each needs its
-  encoding written by hand in `lean/Impl.lean`).
+  `List`, `Option`, `Sum` and so on; mutual or nested inductive predicates, and inductive
+  propositions that eliminate into `Type` other than the ones implemented by hand.
+- A ported statement cannot mention a generated inductive predicate: the bridge has no HOL
+  description of it. It can be used inside proofs, or characterised by ported theorems as is
+  done for `Nat.le`.
 - Recursors of structures (`PProd.rec` and so on) are dropped from the environment; a
   declaration that uses one is rejected.
 - Statements have to be put in terms of constants whose types have HOL counterparts. A statement
@@ -147,24 +155,19 @@ this size fails without a message; evaluation that generates code dynamically wo
 No specific target has been named yet, so the order follows what Lean's `Nat` library needs.
 
 Done from the previous plan: the remaining connectives, structure recursors, projections of
-structures in `Prop`, bridge rules for the connectives, and `Nat.le` with the order theorems.
+structures in `Prop`, bridge rules for the connectives, `Nat.le` with the order theorems, and
+generated encodings of inductive predicates.
 
-1. **Generate the encodings of inductive predicates**
-   - The encoding of `Nat.le` and `Nat.le.below` follows a fixed recipe. A Lean metaprogram
-     could produce the `Impl` definitions for any inductive predicate that eliminates into
-     `Prop` only, instead of writing them by hand. `lean/ImplGen.lean` already does this for
-     structures in `Prop`.
-
-2. **Type classes in statements**
+1. **Type classes in statements**
    - Describe an instance applied at `Nat` by the HOL operation, so that wrappers on the Lean
      side (`nadd n m := n + m` with its equations) are no longer needed. Mostly ML work in
      `lean_port.ML`.
 
-3. **Speed**
+2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
      Compile once per theory and reuse.
    - The semantic checker has no cache; nothing has needed it yet.
 
-4. **Recursive data types** (`List` first)
+3. **Recursive data types** (`List` first)
    - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive
      types. Deferred until a target needs it.

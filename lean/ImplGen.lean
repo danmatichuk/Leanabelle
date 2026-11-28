@@ -10,6 +10,11 @@ recipe and are not there yet:
   projections of a proof are proofs, so everything that has to hold by computation holds by proof
   irrelevance.
 
+* for an inductive predicate that eliminates into `Prop` only (no mutual or nested recursion):
+  the type as its impredicative encoding, the least predicate closed under the constructors;
+  the constructors; and `rec`, which goes through the encoded pair of a proof and the motive at
+  it. Again everything that has to hold by computation holds by proof irrelevance.
+
   lean -o ImplGen.olean ImplGen.lean
 -/
 import Dump
@@ -120,6 +125,154 @@ def implPropStructure (S : Name) : MetaM Unit := do
   elim recName true
   if (← getEnv).contains casesName then elim casesName false
 
+/-! Inductive predicates -/
+
+/-- Is `I` an inductive predicate that eliminates into `Prop` only? -/
+def isIndPred (I : Name) : MetaM Bool := do
+  let .inductInfo ind ← getConstInfo I | return false
+  if ind.all.length != 1 || ind.isNested then return false
+  let some (.recInfo rv) := (← getEnv).find? (mkRecName I) | return false
+  if rv.levelParams.length != ind.levelParams.length then return false
+  forallTelescope ind.type fun _ r => return r.isProp
+
+/-- Is this the type of a recursive argument, `∀ ys, I ps t`? -/
+def isRecArg (I : Name) (ty : Expr) : MetaM Bool :=
+  forallTelescope ty fun _ b => return b.getAppFn.isConstOf I
+
+def indices (np : Nat) (e : Expr) : Array Expr :=
+  e.getAppArgs.extract np e.getAppNumArgs
+
+/-- For the type of a constructor at given parameters, and a predicate `P` on the indices: the
+    arguments, with every recursive one `∀ ys, I ps t` replaced by `ih : ∀ ys, P t`. The
+    continuation gets the binders, for every recursive argument the pair of it and its
+    replacement, and the indices of the result. -/
+partial def withCtorArgs {α} [Inhabited α] (I : Name) (np : Nat) (ctorTy P : Expr)
+    (k : Array Expr → Array (Expr × Expr) → Array Expr → MetaM α) : MetaM α :=
+  forallTelescope ctorTy fun args res =>
+    let rec go (i : Nat) (bs : Array Expr) (rs : Array (Expr × Expr)) : MetaM α := do
+      if h : i < args.size then
+        let a := args[i]
+        let ty ← inferType a
+        if ← isRecArg I ty then
+          let ty' ← forallTelescope ty fun ys b =>
+            mkForallFVars ys (mkAppN P (indices np b)).headBeta
+          withLocalDeclD ((← a.fvarId!.getUserName).appendAfter "_ih") ty' fun ih =>
+            go (i + 1) (bs.push ih) (rs.push (a, ih))
+        else go (i + 1) (bs.push a) rs
+      else k bs rs (indices np res)
+    go 0 #[] #[]
+
+/-- The closure condition of a constructor, for `P`. -/
+def minorTy (I : Name) (np : Nat) (ctorTy P : Expr) : MetaM Expr :=
+  withCtorArgs I np ctorTy P fun bs _ idx => mkForallFVars bs (mkAppN P idx).headBeta
+
+partial def withMinors {α} [Inhabited α] (I : Name) (np : Nat) (ps : Array Expr)
+    (ctors : List ConstantInfo) (P : Expr) (k : Array Expr → MetaM α)
+    (acc : Array Expr := #[]) : MetaM α :=
+  match ctors with
+  | [] => k acc
+  | c :: cs => do
+    let ty ← minorTy I np (← instantiateForall c.type ps) P
+    withLocalDeclD (Name.mkSimple c.name.getString!) ty fun m =>
+      withMinors I np ps cs P k (acc.push m)
+
+/-- The implementation of an inductive predicate. -/
+def implIndPred (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let np := ind.numParams
+  let ni := ind.numIndices
+  let lvls := ind.levelParams
+  let us := lvls.map mkLevelParam
+  let ctors ← ind.ctors.mapM getConstInfo
+  let nc := ctors.length
+  let recName := mkRecName I
+  let names : NameSet := ind.ctors.foldl (·.insert ·) (({} : NameSet).insert I |>.insert recName)
+  let imp := toImpl names
+  let prop := mkSort Level.zero
+  -- the type of predicates on the indices, at given parameters
+  let predTy (ps : Array Expr) : MetaM Expr := do
+    forallTelescope (← instantiateForall ind.type ps) fun is _ => mkForallFVars is prop
+  -- the type: `fun ps is => ∀ P, closed P → P is`
+  let tyVal ← forallTelescope ind.type fun xs _ => do
+    let ps := xs.extract 0 np
+    let is := xs.extract np xs.size
+    withLocalDeclD `P (← predTy ps) fun P =>
+      withMinors I np ps ctors P fun ms => do
+        mkLambdaFVars xs (← mkForallFVars (#[P] ++ ms) (mkAppN P is))
+  addDef (implName I) lvls ind.type tyVal
+  -- the constructors: `fun ps args P ms => mⱼ args'`, a recursive argument `h` at `P`
+  for j in [0:nc] do
+    let c := ctors[j]!
+    let ty := imp c.type
+    let .ctorInfo cv := c | throwError "not a constructor: {c.name}"
+    let val ← forallBoundedTelescope ty (some (np + cv.numFields)) fun xs _ => do
+      let ps := xs.extract 0 np
+      let args := xs.extract np xs.size
+      withLocalDeclD `P (← predTy ps) fun P =>
+        withMinors I np ps ctors P fun ms => do
+          let args' ← args.mapM fun a => do
+            let aty ← inferType a
+            if ← isRecArg (implName I) aty then
+              forallTelescope aty fun ys _ =>
+                mkLambdaFVars ys (mkAppN (mkAppN a ys) (#[P] ++ ms))
+            else pure a
+          mkLambdaFVars (xs ++ #[P] ++ ms) (mkAppN ms[j]! args')
+    addDef (implName c.name) c.levelParams ty val
+  -- `rec`: the predicate `Q is := ∃ h : I ps is, motive is h`, encoded, is closed
+  let rc ← getConstInfo recName
+  let rty := imp rc.type
+  let rval ← forallBoundedTelescope rty (some (np + 1 + nc + ni + 1)) fun xs _ => do
+    let ps := xs.extract 0 np
+    let motive := xs[np]!
+    let mins := xs.extract (np + 1) (np + 1 + nc)
+    let is := xs.extract (np + 1 + nc) (np + 1 + nc + ni)
+    let t := xs[np + 1 + nc + ni]!
+    let Ic := mkAppN (.const (implName I) us) ps
+    -- `(h : I ps js) → motive js h → q`
+    let contTy (js : Array Expr) (q : Expr) : MetaM Expr :=
+      withLocalDeclD `h (mkAppN Ic js) fun h => do
+        mkForallFVars #[h] (← mkArrow (mkAppN motive (js.push h)) q)
+    -- `fun (h : I ps js) (mh : motive js h) => h` or `mh`
+    let sel (js : Array Expr) (first : Bool) : MetaM Expr :=
+      withLocalDeclD `h (mkAppN Ic js) fun h =>
+        withLocalDeclD `mh (mkAppN motive (js.push h)) fun mh =>
+          mkLambdaFVars #[h, mh] (if first then h else mh)
+    let Q ← forallTelescope (← instantiateForall ind.type ps) fun js _ =>
+      withLocalDeclD `q prop fun q => do
+        mkLambdaFVars js (← mkForallFVars #[q] (← mkArrow (← contTy js q) q))
+    let mut cases := #[]
+    for j in [0:nc] do
+      let c := ctors[j]!
+      let case ← withCtorArgs I np (← instantiateForall c.type ps) Q fun bs rs idx => do
+        -- from `ih : ∀ ys, Q t`: the proof `∀ ys, I ps t`, and the motive at it
+        let mut subst : Array (Expr × Expr) := #[]
+        let mut mhs := #[]
+        for (a, ih) in rs do
+          let aty ← inferType a
+          let hk ← forallTelescope aty fun ys b => do
+            let js := indices np b
+            mkLambdaFVars ys (mkAppN (mkAppN ih ys) #[mkAppN Ic js, ← sel js true])
+          let mk ← forallTelescope aty fun ys b => do
+            let js := indices np b
+            let h := (mkAppN hk ys).headBeta
+            mkLambdaFVars ys
+              (mkAppN (mkAppN ih ys) #[mkAppN motive (js.push h), ← sel js false])
+          subst := subst.push (ih, hk)
+          mhs := mhs.push mk
+        let args := bs.map fun b =>
+          match subst.find? (·.1 == b) with
+          | some (_, hk) => hk
+          | none => b
+        withLocalDeclD `q prop fun q => do
+          withLocalDeclD `k (← contTy idx q) fun k => do
+            let pf := mkAppN (.const (implName c.name) us) (ps ++ args)
+            let mh := mkAppN mins[j]! (args ++ mhs)
+            mkLambdaFVars (bs ++ #[q, k]) (mkAppN k #[pf, mh])
+      cases := cases.push case
+    mkLambdaFVars xs
+      (mkAppN t (#[Q] ++ cases ++ #[mkAppN motive (is.push t), ← sel is false]))
+  addDef (implName recName) rc.levelParams rty rval
+
 /-- Generate what is missing for the cone of `roots`; the names to export. -/
 def prepare (roots : List Name) : MetaM (List Name) := do
   let c := cone (← getEnv) roots
@@ -127,6 +280,12 @@ def prepare (roots : List Name) : MetaM (List Name) := do
     unless (← getEnv).contains (implName n) do
       if ← isPropStructure n then
         implPropStructure n
+      else if ← isIndPred n then
+        let env ← getEnv
+        try implIndPred n
+        catch e =>
+          setEnv env
+          logWarning m!"no implementation generated for {n}: {e.toMessageData}"
   let env ← getEnv
   let impls := env.constants.fold (init := []) fun acc n _ =>
     if (`Impl).isPrefixOf n || (`ImplAux).isPrefixOf n then n :: acc else acc
