@@ -260,27 +260,36 @@ fun import b path lthy =
           handle Symtab.DUP _ => error ("Lean_Exec: duplicate constant " ^ quote (#name c)))
         cs Symtab.empty
 
-    (*a constant with a code equation*)
-    fun define suffix rhs lthy =
+    (*A constant with a code equation. The definitions are only collected here and made
+      together at the end, at theory level: one Local_Theory.define per constant is slow.*)
+    val thy0 = Proof_Context.theory_of lthy
+    fun define suffix rhs pending =
       let
         val b' = Binding.suffix_name suffix b
-        val ((t, (_, def)), lthy') =
-          Local_Theory.define ((b', NoSyn), ((Thm.def_binding b', []), rhs)) lthy
-      in (t, Code.declare_default_eqns [(def, true)] lthy') end
+        val T = fastype_of rhs
+      in (Const (Sign.full_name thy0 b', T), (b', T, rhs) :: pending) end
+    fun define_all pending thy =
+      let
+        val thy1 = Sign.add_consts (map (fn (b', T, _) => (b', T, NoSyn)) pending) thy
+        val (defs, thy2) = thy1 |> fold_map (fn (b', T, rhs) =>
+          Global_Theory.add_def
+            (Thm.def_binding b', Logic.mk_equals (Const (Sign.full_name thy0 b', T), rhs)))
+          pending
+      in Code.declare_default_eqns_global (map (rpair true) defs) thy2 end
 
     (*types and values*)
-    val (tys, lthy1) = lthy |> fold_map (fn (k, c: const) =>
+    val (tys, pending1) = [] |> fold_map (fn (k, c: const) =>
       define ("_ty" ^ string_of_int k) (#ty c)) (map_index I cs)
     fun value_of (c: const) =
       (case #kind c of Def (v, _) => SOME v | Thm v => SOME v | Opaq v => SOME v | _ => NONE)
-    val (vals, lthy2) = lthy1 |> fold_map (fn (k, c) =>
+    val (vals, pending2) = pending1 |> fold_map (fn (k, c) =>
       (case value_of c of
         SOME v => define ("_val" ^ string_of_int k) v #>> SOME
       | NONE => pair NONE)) (map_index I cs)
 
     (*rules*)
     val rules = maps (rec_rules tab rhss) cs @ quot_rules tab
-    val (rule_tms, lthy3) = lthy2 |> fold_map (fn (k, (_, _, _, lhs, rhs, _, _)) =>
+    val (rule_tms, pending3) = pending2 |> fold_map (fn (k, (_, _, _, lhs, rhs, _, _)) =>
       define ("_lhs" ^ string_of_int k) lhs ##>> define ("_rhs" ^ string_of_int k) rhs)
       (map_index I rules)
 
@@ -327,14 +336,14 @@ fun import b path lthy =
          mk_map_of (HOLogic.mk_prodT (nameT, nameT)) ruleT rule_entries,
          mk_map_of nameT structT struct_entries,
          mk_map_of nameT natT strict_entries])
-    val (env_tm, lthy4) = define "" env_rhs lthy3
+    val (env_tm, pending4) = define "" env_rhs pending3
 
     (*the declarations to check: name, type, value*)
     val declT = HOLogic.mk_tupleT [nameT, exprT, Type (\<^type_name>\<open>option\<close>, [exprT])]
     val decl_tms =
       map2 (fn (c: const, ty) => fn v =>
         HOLogic.mk_tuple [mk_name (#name c), ty, mk_option exprT v]) (cs ~~ tys) vals
-    val (decls_tm, lthy4a) = define "_decls" (HOLogic.mk_list declT decl_tms) lthy4
+    val (decls_tm, pending4a) = define "_decls" (HOLogic.mk_list declT decl_tms) pending4
 
     (*the same declarations in groups, for checking in order: an inductive type with its
       constructors and recursors, or the quotient constants, form one group whose members may
@@ -362,16 +371,18 @@ fun import b path lthy =
         HOLogic.mk_prod
           (if ph = Single then \<^Const>\<open>False\<close> else \<^Const>\<open>True\<close>,
            HOLogic.mk_list declT (rev ds))))
-    val (_, lthy5) = define "_groups" groups_rhs lthy4a
+    val (_, pending5) = define "_groups" groups_rhs pending4a
 
     (*entry points for the generated code*)
-    val (_, lthy6) = lthy5
+    val (_, pending6) = pending5
       |> define "_type_ok" \<^Const>\<open>decl_type_ok for env_tm decls_tm\<close>
       ||>> define "_value_ok" \<^Const>\<open>decl_value_ok for env_tm decls_tm\<close>
 
     val env: env = {name = name, term = env_tm, decls = decls_tm, consts = cs}
   in
-    lthy6 |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
+    lthy
+    |> Local_Theory.background_theory (define_all (rev pending6))
+    |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
       (fn phi => Data.map (Symtab.update (name,
         {name = name, term = Morphism.term phi env_tm, decls = Morphism.term phi decls_tm,
          consts = cs})))
