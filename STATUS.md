@@ -93,6 +93,22 @@ result.
   `propext`; `Nat.le_refl` and `Nat.le_trans` need the inductive family `Nat.le` (and `HEq`).
 - **Batch build**: `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC` passes (about 45 s).
 
+### A broad sample
+
+`Survey2.thy` (not part of the session; from `lean/Survey2.lean`) takes the first 150 theorems of
+`Init.Data.Nat.Basic` in alphabetical order, with everything they depend on: 591 items.
+
+- 574 check.
+- 12 are structures in `Prop` (type classes such as `Std.Antisymm`, `Subsingleton`, `NeZero`,
+  `LawfulBEq`), which are not supported: a structure must not live in `Prop` unless it has no
+  fields. What depends on them does check once they are declared.
+- 5 need quotients: `funext` (through `Quot.sound`) and four that use it.
+
+So the two gaps for this part of the library are structures in `Prop` and quotients.
+
+A technical note: ML code that is generated statically (`@{code ...}`) for an environment of
+this size fails without a message; evaluation that generates code dynamically works.
+
 ### What the ported theorems rest on
 
 - `ZFC_in_HOL`;
