@@ -185,6 +185,16 @@ lemma PRP_eq:
   shows "PRP (aapp (aapp (aapp (eqV u) A) x) y) (a = b)"
   using x y by (simp add: EMB_def PRP_def eqV_app[OF As] tyemb_mem[OF A] tyemb_eq[OF A])
 
+text \<open>Propositions as values: \<open>Prop\<close> is described by \<open>bool\<close>.\<close>
+definition ebool :: "bool \<Rightarrow> V" where
+  "ebool b = (if b then 1 else 0)"
+
+lemma tyemb_prop: "tyemb (sortV 0) ebool"
+  by (auto simp: tyemb_def ebool_def inj_def sortV_def split: if_splits)
+
+lemma PRP_emb: "EMB v (sortV 0) ebool b \<Longrightarrow> PRP v b"
+  by (simp add: EMB_def PRP_def ebool_def sortV_def)
+
 text \<open>The sorts of the types that have counterparts.\<close>
 lemma omega_sort: "\<omega> \<in> elts (sortV (Suc 0))"
   by (simp add: sortV_def U_omega)

@@ -32,7 +32,8 @@ result.
     constant, without an equation (its properties come from ported theorems);
   - `Lean_Port.theorem`: a Lean theorem becomes a HOL theorem.
   Covered in statements: `Nat`, functions between covered types, `Nat.zero`, `Nat.succ`,
-  `Nat.rec` with a constant motive, `Eq`, universal quantification and implication; and, with
+  `Nat.rec` with a constant motive, `Eq`, universal quantification and implication, constants
+  with values in `Prop` (they become HOL predicates); and, with
   rules that are stated once per environment (`CIC_Axioms.thy`, see `Test_NatLib4.thy`):
   `False`, `True`, `And`, `Or`, `Iff`, `Exists`.
 - **Ported results**
@@ -53,6 +54,8 @@ result.
     `Nat.mul_eq_zero` (one direction), `Nat.exists_eq_succ_of_ne_zero`, `Nat.add_eq_zero_iff`
     (one direction), with `∨`, `∧` and `∃` in the statements. The cone has 147 items; they
     check in about 1 s once compiled.
+  - `Test_NatLe.thy` (from `lean/NatLe.lean`): `Nat.le_trans`, `Nat.le_antisymm` and
+    `Nat.le_total` as statements about HOL's `≤`. The cone has 169 items.
 - **Inductive types by implementation** (`lean/Impl.lean`): a non-recursive inductive type is
   not modelled as such. Its constants are implemented by ordinary definitions on the Lean side,
   in the namespace `Impl`, and each implementation is checked here against the type that Lean
@@ -62,9 +65,12 @@ result.
     `Impl.True := ∀ p : Prop, p → p`).
   - Large elimination (`False.rec`, `And.rec`, `HEq.rec`) by proof irrelevance, or by a cast
     along an equation between types.
-  - `Bool` as the numbers below two, with `Bool.rec` by `Nat.rec`; `Decidable p` as a `Bool`
-    with a proof.
-  - Recursors of structures (`PUnit.rec`, `PProd.rec`, `PSigma.rec`) by projections.
+  - Inductive predicates that eliminate into `Prop` only, recursive and indexed ones included,
+    by the same kind of encoding (the least relation closed under the constructors): `Nat.le`
+    and the auxiliary `Nat.le.below` that Lean derives from it.
+  - `Bool` as the numbers below two, with `Bool.rec` by `Nat.rec`.
+  - Recursors of structures (`PUnit.rec`, `PProd.rec`, `PSigma.rec`, `Decidable.rec`) by
+    projections. (`Decidable` is a structure in this version of Lean.)
   - Projections of structures in `Prop`: the projection functions (`And.left`, `Iff.mp`) and
     `casesOn` are implemented too, overriding Lean's bodies, which use primitive projections.
     A primitive projection on such a structure elsewhere in a term is still rejected.
@@ -90,7 +96,8 @@ result.
 ### What does not work yet
 
 - Inductive types other than `Nat`, `Eq`, structures, and those implemented in `lean/Impl.lean`:
-  `List`, `Option`, `Sum`, `Nat.le` and so on.
+  `List`, `Option`, `Sum` and so on; inductive predicates other than `Nat.le` (each needs its
+  encoding written by hand in `lean/Impl.lean`).
 - The rules that relate the connectives to HOL's are registered by hand in each test theory.
 - Recursors of structures (`PProd.rec` and so on) are dropped from the environment; a
   declaration that uses one is rejected.
@@ -106,13 +113,13 @@ result.
 
 No specific target has been named yet, so the order follows what Lean's `Nat` library needs.
 
-Steps 1 to 3 of the previous plan (remaining connectives, structure recursors, `Decidable`,
-projections of structures in `Prop`, bridge rules for the connectives) are done.
+Done from the previous plan: the remaining connectives, structure recursors, projections of
+structures in `Prop`, bridge rules for the connectives, and `Nat.le` with the order theorems.
 
-1. **`Nat.le` and order theorems**
-   - First attempt: implement `Nat.le n m` as `∃ k, n + k = m` on the Lean side; `Nat.le.rec` is
-     the hard part. Otherwise model it by hand like `Nat` and `Eq`. `Nat.le_trans` also needs
-     `HEq`.
+1. **Generate the encodings of inductive predicates**
+   - The encoding of `Nat.le` and `Nat.le.below` follows a fixed recipe. A Lean metaprogram
+     could produce the `Impl` definitions for any inductive predicate that eliminates into
+     `Prop` only, instead of writing them by hand.
 
 2. **Type classes in statements**
    - Register the connective rules automatically instead of by hand per environment.

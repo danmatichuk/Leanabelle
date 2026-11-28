@@ -105,6 +105,50 @@ noncomputable def HEq.rec.{u_1, u} {α : Sort u} {a : α}
   subst e
   exact refl
 
+/- `Nat.le`, an inductive predicate that eliminates into `Prop` only, by its impredicative
+   encoding: the least relation closed under the two constructors. The recursor with a motive
+   that depends on the proof goes through the encoded pair of a proof and the motive at it. -/
+def Nat.le (n m : Nat) : Prop :=
+  ∀ P : Nat → Prop, P n → (∀ m, P m → P (Nat.succ m)) → P m
+def Nat.le.refl {n : Nat} : Impl.Nat.le n n := fun _ r _ => r
+def Nat.le.step {n m : Nat} (h : Impl.Nat.le n m) : Impl.Nat.le n (Nat.succ m) :=
+  fun P r s => s m (h P r s)
+def Nat.le.rec {n : Nat} {motive : (a : Nat) → Impl.Nat.le n a → Prop}
+    (refl : motive n Impl.Nat.le.refl)
+    (step : ∀ {m : Nat} (a : Impl.Nat.le n m), motive m a → motive (Nat.succ m) (Impl.Nat.le.step a))
+    {a : Nat} (t : Impl.Nat.le n a) : motive a t :=
+  t (fun a => ∀ q : Prop, ((h : Impl.Nat.le n a) → motive a h → q) → q)
+    (fun _ k => k Impl.Nat.le.refl refl)
+    (fun _ ih _ k => ih _ (fun h mh => k (Impl.Nat.le.step h) (step h mh)))
+    (motive a t) (fun _ mh => mh)
+
+/- The auxiliary predicate that Lean derives for structural recursion over `Nat.le`, in the
+   same way. -/
+def Nat.le.below {n : Nat} {motive : (a : Nat) → Impl.Nat.le n a → Prop} {a : Nat}
+    (t : Impl.Nat.le n a) : Prop :=
+  ∀ P : (a : Nat) → Impl.Nat.le n a → Prop,
+    P n Impl.Nat.le.refl →
+    (∀ (m : Nat) (h : Impl.Nat.le n m), P m h → motive m h → P (Nat.succ m) (Impl.Nat.le.step h)) →
+    P a t
+def Nat.le.below.refl {n : Nat} {motive : (a : Nat) → Impl.Nat.le n a → Prop} :
+    @Impl.Nat.le.below n motive n Impl.Nat.le.refl := fun _ r _ => r
+def Nat.le.below.step {n : Nat} {motive : (a : Nat) → Impl.Nat.le n a → Prop} {m : Nat}
+    (a : Impl.Nat.le n m) (ih : @Impl.Nat.le.below n motive m a) (a_ih : motive m a) :
+    @Impl.Nat.le.below n motive (Nat.succ m) (Impl.Nat.le.step a) :=
+  fun P r s => s m a (ih P r s) a_ih
+def Nat.le.below.rec {n : Nat} {motive : (a : Nat) → Impl.Nat.le n a → Prop}
+    {motive_1 : {a : Nat} → (t : Impl.Nat.le n a) → @Impl.Nat.le.below n motive a t → Prop}
+    (refl : motive_1 Impl.Nat.le.refl Impl.Nat.le.below.refl)
+    (step : ∀ {m : Nat} (a : Impl.Nat.le n m) (ih : @Impl.Nat.le.below n motive m a)
+      (a_ih : motive m a),
+      motive_1 a ih → motive_1 (Impl.Nat.le.step a) (Impl.Nat.le.below.step a ih a_ih))
+    {a : Nat} {t : Impl.Nat.le n a} (x : @Impl.Nat.le.below n motive a t) : motive_1 t x :=
+  x (fun a t => ∀ q : Prop, ((b : @Impl.Nat.le.below n motive a t) → motive_1 t b → q) → q)
+    (fun _ k => k Impl.Nat.le.below.refl refl)
+    (fun _ h ihP mh _ k =>
+      ihP _ (fun b mb => k (Impl.Nat.le.below.step h b mh) (step h b mh mb)))
+    (motive_1 t x) (fun _ mb => mb)
+
 /- Recursors of structures, by projections. -/
 
 def PUnit.rec.{u_1, u} {motive : _root_.PUnit.{u} → Sort u_1} (unit : motive _root_.PUnit.unit)
@@ -118,19 +162,11 @@ def PSigma.rec.{u_1, u, v} {α : Sort u} {β : α → Sort v} {motive : _root_.P
     (mk : (fst : α) → (snd : β fst) → motive ⟨fst, snd⟩) (t : _root_.PSigma β) : motive t :=
   mk t.1 t.2
 
-/- `Decidable p`: a `Bool` with a proof of `p` or of its negation. -/
-
-def Decidable (p : Prop) : Type :=
-  _root_.PSigma (fun b : _root_.Bool => @_root_.Bool.rec (fun _ => Prop) (¬ p) p b)
-def Decidable.isFalse {p : Prop} (h : ¬ p) : Impl.Decidable p := ⟨false, h⟩
-def Decidable.isTrue {p : Prop} (h : p) : Impl.Decidable p := ⟨true, h⟩
-noncomputable def Decidable.rec.{u} {p : Prop} {motive : Impl.Decidable p → Sort u}
-    (isFalse : (h : ¬ p) → motive (Impl.Decidable.isFalse h))
-    (isTrue : (h : p) → motive (Impl.Decidable.isTrue h))
-    (t : Impl.Decidable p) : motive t :=
-  @_root_.Bool.rec
-    (fun b => (h : @_root_.Bool.rec (fun _ => Prop) (¬ p) p b) → motive ⟨b, h⟩)
-    (fun h => isFalse h) (fun h => isTrue h) t.1 t.2
+def Decidable.rec.{u} {p : Prop} {motive : _root_.Decidable p → Sort u}
+    (intro : (decide : _root_.Bool) → (reflects_decide : decide.Reflects p) →
+      motive ⟨decide, reflects_decide⟩)
+    (t : _root_.Decidable p) : motive t :=
+  intro t.1 t.2
 
 end Impl
 
@@ -143,5 +179,8 @@ def implRoots : List Lean.Name :=
    ``Impl.Or, ``Impl.Or.inl, ``Impl.Or.inr, ``Impl.Or.rec,
    ``Impl.Exists, ``Impl.Exists.intro, ``Impl.Exists.rec,
    ``ImplAux.BoolP, ``Impl.Bool, ``Impl.Bool.false, ``Impl.Bool.true, ``Impl.Bool.rec,
+   ``Impl.Nat.le, ``Impl.Nat.le.refl, ``Impl.Nat.le.step, ``Impl.Nat.le.rec,
+   ``Impl.Nat.le.below, ``Impl.Nat.le.below.refl, ``Impl.Nat.le.below.step,
+   ``Impl.Nat.le.below.rec,
    ``Impl.PUnit.rec, ``Impl.PProd.rec, ``Impl.PSigma.rec,
-   ``Impl.Decidable, ``Impl.Decidable.isFalse, ``Impl.Decidable.isTrue, ``Impl.Decidable.rec]
+   ``Impl.Decidable.rec]

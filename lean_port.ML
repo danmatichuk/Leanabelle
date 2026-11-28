@@ -64,7 +64,7 @@ fun lookups ctxt inv specs =
 fun rules ctxt =
   Named_Theorems.get ctxt \<^named_theorems>\<open>lean_emb\<close> @
   @{thms EMB_natrec EMB_zero EMB_succ EMB_lam EMB_app tyemb_nat tyemb_fun omega_sort fun_sort
-      PRP_eq PRP_all PRP_imp};
+      tyemb_prop PRP_eq PRP_all PRP_imp PRP_emb};
 
 fun solve ctxt what st =
   let val tac = DEPTH_SOLVE (assume_tac ctxt 1 APPEND resolve_tac ctxt (rules ctxt) 1) in
