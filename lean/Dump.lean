@@ -1,5 +1,5 @@
 /-
-Dumps kernel declarations as S-expressions, for the Isabelle importer (`lean_import.ML`).
+Dumps kernel declarations as S-expressions, for the Isabelle importer (`lean_exec_import.ML`).
 
   lean --run Dump.lean <output file> <constant name>+
 
