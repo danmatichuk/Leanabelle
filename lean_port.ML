@@ -7,6 +7,8 @@
         constant is the one that the Lean constant's value describes, with no equation for it
       theorem: a Lean theorem becomes a HOL theorem
       port: several of these in the given order; the environment is consulted once for all
+      value: the equation that gives the value of a Lean definition in the model
+      eval_eq: the equation between a term and the result of evaluating it
     All read the declaration off the environment by evaluation, compute its value in the model
     by rewriting, and describe that value in HOL by resolution with the rules of CIC_Bridge.
 *)
@@ -18,6 +20,8 @@ sig
   val theorem: thm -> string -> binding -> local_theory -> local_theory
   datatype kind = Define | Constant | Theorem
   val port: thm -> (kind * string * binding) list -> local_theory -> local_theory
+  val value: thm -> string -> binding -> local_theory -> local_theory
+  val eval_eq: binding -> term -> local_theory -> local_theory
 end;
 
 structure Lean_Port: LEAN_PORT =
@@ -73,12 +77,14 @@ fun solve ctxt what st =
 fun value_ss ctxt inv =
   ctxt |> Simplifier.add_simps (map (fn th => inv RS th) @{thms inv_base_consts});
 
+fun value_thm eq inv lthy =
+  (@{thm inv_defn_expr0} OF [inv, eq])
+  |> Conv.fconv_rule (HOLogic.Trueprop_conv (Conv.arg_conv
+      (Simplifier.rewrite (value_ss lthy inv))));
+
 fun define_with eq inv c b lthy =
   let
-    val value =
-      (@{thm inv_defn_expr0} OF [inv, eq])
-      |> Conv.fconv_rule (HOLogic.Trueprop_conv (Conv.arg_conv
-          (Simplifier.rewrite (value_ss lthy inv))));
+    val value = value_thm eq inv lthy;
     val emb = solve lthy (quote c) (@{thm EMB_eqI} OF [value]) |> Thm.solve_constraints;
     val rhs =
       (case HOLogic.dest_Trueprop (Thm.concl_of emb) of
@@ -144,5 +150,17 @@ fun port inv specs lthy =
 fun define inv c b = port inv [(Define, c, b)];
 fun constant inv c b = port inv [(Constant, c, b)];
 fun theorem inv c b = port inv [(Theorem, c, b)];
+
+fun value inv c b lthy =
+  let val [eq] = lookups lthy inv [(Define, c)]
+  in snd (Local_Theory.note ((b, []), [value_thm eq inv lthy]) lthy) end;
+
+fun eval_eq b t lthy =
+  let
+    val rhs = Code_Evaluation.dynamic_value_strict lthy t;
+    val eq =
+      Goal.prove lthy [] [] (HOLogic.mk_Trueprop (HOLogic.mk_eq (t, rhs)))
+        (fn {context = ctxt, ...} => eval_tac ctxt 1);
+  in snd (Local_Theory.note ((b, []), [eq]) lthy) end;
 
 end;

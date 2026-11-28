@@ -102,19 +102,60 @@ definition ddecl_of :: "cenv \<Rightarrow> decl \<Rightarrow> ddecl" where
       map_option (\<lambda>(ps, v, h). h) (c_defn C nm)))"
 
 text \<open>
-  The same for a list of definitions and structures. Of the declarations without a body, the
-  structures are kept (constructors come with them); the rest is dropped: \<open>Nat\<close> and \<open>Eq\<close> are
-  in the base, and recursors of structures are not modelled.
+  The same for a list of definitions and structures. Of the declarations without a body:
+  \<^item> one that has an implementation is a definition: the body is that of the declaration
+    \<open>Impl.c\<close> for a constant \<open>c\<close>, with the prefix removed from the constants in it (this is how
+    inductive types other than \<open>Nat\<close>, \<open>Eq\<close> and structures come in: their constants are
+    implemented on the Lean side, and the implementation is checked against Lean's types here);
+  \<^item> a structure is kept, with its constructor;
+  \<^item> the rest is dropped: \<open>Nat\<close> and \<open>Eq\<close> are in the base, recursors of structures are not
+    modelled, and axioms are added separately.
 \<close>
-definition item_of :: "cenv \<Rightarrow> decl \<Rightarrow> item option" where
-  "item_of C d = (case d of (nm, ty, v) \<Rightarrow>
-     (case c_struct C nm of
-        Some (ctor, np, nf) \<Rightarrow> (case (c_const C nm, c_const C ctor) of
-            (Some (ps, _), Some (_, cty)) \<Rightarrow> Some (Struct (nm, ctor, ps, the_tm ty, the_tm cty, np, nf))
-          | _ \<Rightarrow> None)
-      | None \<Rightarrow> (case v of Some _ \<Rightarrow> Some (Def (ddecl_of C d)) | None \<Rightarrow> None)))"
+primrec rename_consts :: "(name \<Rightarrow> name) \<Rightarrow> expr \<Rightarrow> expr" where
+  "rename_consts f (BVar i) = BVar i"
+| "rename_consts f (FVar x) = FVar x"
+| "rename_consts f (Sort l) = Sort l"
+| "rename_consts f (Const c us) = Const (f c) us"
+| "rename_consts f (App a b) = App (rename_consts f a) (rename_consts f b)"
+| "rename_consts f (Lam a b) = Lam (rename_consts f a) (rename_consts f b)"
+| "rename_consts f (ForallE a b) = ForallE (rename_consts f a) (rename_consts f b)"
+| "rename_consts f (LetE a b c nd) = LetE (rename_consts f a) (rename_consts f b) (rename_consts f c) nd"
+| "rename_consts f (Lit l) = Lit l"
+| "rename_consts f (Proj S i e) = Proj (f S) i (rename_consts f e)"
+
+definition is_impl :: "name \<Rightarrow> bool" where
+  "is_impl c \<equiv> take 5 c = ''Impl.''"
+
+definition unimpl :: "name \<Rightarrow> name" where
+  "unimpl c = (if is_impl c then drop 5 c else c)"
+
+definition item_of :: "cenv \<Rightarrow> (name \<rightharpoonup> expr) \<Rightarrow> decl \<Rightarrow> item option" where
+  "item_of C bodies d = (case d of (nm, ty, v) \<Rightarrow>
+     if is_impl nm then None
+     else (case v of
+        Some _ \<Rightarrow> Some (Def (ddecl_of C d))
+      | None \<Rightarrow> (case (bodies (''Impl.'' @ nm), c_const C nm) of
+          (Some body, Some (ps, _)) \<Rightarrow>
+            Some (Def (nm, ps, the_tm ty, the_tm (rename_consts unimpl body),
+              map_option (\<lambda>(ps, v, h). h) (c_defn C (''Impl.'' @ nm))))
+        | _ \<Rightarrow> (case c_struct C nm of
+            Some (ctor, np, nf) \<Rightarrow> (case (c_const C nm, c_const C ctor) of
+                (Some (ps, _), Some (_, cty)) \<Rightarrow>
+                  Some (Struct (nm, ctor, ps, the_tm ty, the_tm cty, np, nf))
+              | _ \<Rightarrow> None)
+          | None \<Rightarrow> None))))"
+
+text \<open>The items of the declarations \<open>ds\<close>, with implementations taken from \<open>all\<close>.\<close>
+definition items_from :: "cenv \<Rightarrow> decl list \<Rightarrow> decl list \<Rightarrow> item list" where
+  "items_from C all ds =
+     List.map_filter (item_of C (map_of (List.map_filter (\<lambda>(nm, ty, v). map_option (Pair nm) v) all))) ds"
 
 definition items_of :: "cenv \<Rightarrow> decl list \<Rightarrow> item list" where
-  "items_of C ds = List.map_filter (item_of C) ds"
+  "items_of C ds = items_from C ds ds"
+
+text \<open>An axiom of the importer.\<close>
+definition adecl_of :: "cenv \<Rightarrow> decl list \<Rightarrow> name \<Rightarrow> adecl" where
+  "adecl_of C ds c = (c, (case c_const C c of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []),
+     the_tm (case map_of ds c of Some (ty, _) \<Rightarrow> ty | None \<Rightarrow> Sort level.Zero))"
 
 end

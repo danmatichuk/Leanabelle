@@ -43,6 +43,15 @@ result.
   - `Test_NatLib.thy` (from `lean/NatLib.lean`): `Nat.add_assoc`, `Nat.mul_comm`,
     `Nat.left_distrib` and `Nat.sub_self` as statements about HOL's `+`, `*` and `-`, from a
     cone of 97 items (checked in 0.8 s once compiled; about 9 s with compilation).
+  - `Test_NatLib2.thy` (from `lean/NatLib2.lean`): `Nat.mul_assoc` and `Nat.add_sub_cancel`,
+    whose proofs use `True`, `Iff` and the axiom `propext`.
+- **Inductive types by implementation**: a non-recursive inductive type is not modelled as such.
+  Its constants are implemented by ordinary definitions on the Lean side, in the namespace
+  `Impl` (for example `Impl.True := ∀ p : Prop, p → p`), and each implementation is checked here
+  against the type that Lean gives to the constant. So far: `True`, `Iff` (type and
+  constructor).
+- **Axioms** (`inv_ax` in `CIC_Struct_Ext.thy`, `CIC_Axioms.thy`): an axiom is added in a step of
+  its own, with a HOL proof that its statement holds in the model. Done for `propext`.
 - **Survey** (`lean/Survey.lean`): what a few more `Nat` theorems depend on. `Nat.mul_assoc`,
   `Nat.add_sub_cancel` and `Nat.succ_ne_zero` need `True`, `Iff`, `False`, `Bool` and the axiom
   `propext`; `Nat.le_refl` and `Nat.le_trans` need the inductive family `Nat.le` (and `HEq`).
@@ -72,11 +81,15 @@ result.
 
 ## Plan
 
-1. **Propositions** (done first: the survey shows they are what the next theorems need)
-   - `And`, `Iff` (structures in `Prop`), `Or`, `Exists`, `False`, `True`, `Not`: values in
-     `Props`, recursor steps, and bridge rules to the HOL connectives.
-   - `Nat.le`: either modelled directly or avoided by wrapping statements with a
-     characterisation.
+1. **More inductive types by implementation**
+   - `False` with `False.rec` (large elimination) and a sum type (`PSum` with its recursor) need
+     to be in the hand-written base; with them, `Bool`, `Or`, `Decidable`, `Option`-like types
+     and their recursors can be implemented on the Lean side.
+   - Recursors of structures and of `True`, `And`, `Iff` can be implemented with projections if
+     the checker gets structure eta; projections of structures in `Prop` need separate care.
+   - Target: `Nat.succ_ne_zero` (needs `False`, `False.rec`, `Bool`, `Bool.rec`).
+   - `Nat.le`: modelled by hand as the one recursive family, or avoided by wrapping statements
+     with a characterisation.
 
 2. **Further data types, on demand**
    - `List`, `Option`, `Bool`, `Decidable`: each needs a value, recursor equations and a built-in

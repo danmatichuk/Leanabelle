@@ -15,3 +15,4 @@ session CIC = HOL +
     Port_Thm
     Test_AddComm
     Test_NatLib
+    Test_NatLib2

@@ -651,4 +651,152 @@ proof (induction "is" arbitrary: M C)
   with Cons show ?case by simp
 qed simp
 
+section \<open>Axioms\<close>
+
+text \<open>
+  An axiom is interpreted by \<open>0\<close>, the proof. That its statement holds in the model is not
+  checked by computation; it is a premise, to be proved for each axiom.
+\<close>
+type_synonym adecl = "name \<times> name list \<times> tm"
+
+definition ext_ax :: "senv \<Rightarrow> adecl \<Rightarrow> senv" where
+  "ext_ax C d = (case d of (c, ps, ty) \<Rightarrow> C\<lparr>s_const := (s_const C)(c \<mapsto> (ps, ty))\<rparr>)"
+
+definition add_ax :: "model \<Rightarrow> adecl \<Rightarrow> model" where
+  "add_ax M d = (case d of (c, ps, ty) \<Rightarrow> M\<lparr>m_const := (m_const M)(c := \<lambda>_. 0)\<rparr>)"
+
+definition ok_ax :: "senv \<Rightarrow> adecl \<Rightarrow> bool" where
+  "ok_ax C d = (case d of (c, ps, ty) \<Rightarrow>
+     s_const C c = None \<and> list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts ty))"
+
+theorem inv_ax:
+  assumes inv: "inv M C" and ok: "ok_ax C (c, ps, ty)"
+    and holds: "\<And>\<sigma> \<rho>. 0 \<in> elts (sem M \<sigma> \<rho> ty)"
+  shows "inv (add_ax M (c, ps, ty)) (ext_ax C (c, ps, ty))"
+proof -
+  let ?M = "add_ax M (c, ps, ty)" and ?C = "ext_ax C (c, ps, ty)"
+  from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
+    and so: "structs_ok M C"
+    by (simp_all add: inv_def)
+  from ok have new: "s_const C c = None"
+    and cty: "\<And>x. x \<in> list.set (tconsts ty) \<Longrightarrow> s_const C x \<noteq> None"
+    by (auto simp: ok_ax_def list_all_iff)
+  have nb: "c \<notin> base_names" using base_declared[OF be] new by blast
+  have mc: "m_const ?M x = m_const M x" if "s_const C x \<noteq> None" for x
+    using that new by (auto simp: add_ax_def)
+  have sc: "s_const ?C x = s_const C x" if "s_const C x \<noteq> None" for x
+    using that new by (auto simp: ext_ax_def)
+  have sco: "s_const ?C x = Some y \<Longrightarrow> x \<noteq> c \<Longrightarrow> s_const C x = Some y" for x y
+    by (simp add: ext_ax_def)
+  have scc: "s_const ?C c = Some (ps, ty)" by (simp add: ext_ax_def)
+  have dm: "s_const ?C x \<noteq> None" if "s_const C x \<noteq> None" for x
+    using sc[OF that] that by simp
+  have sd: "s_defn ?C = s_defn C" and ss: "s_struct ?C = s_struct C" by (simp_all add: ext_ax_def)
+  have same: "sem ?M \<sigma> \<rho> t = sem M \<sigma> \<rho> t"
+    if "\<And>x. x \<in> list.set (tconsts t) \<Longrightarrow> s_const C x \<noteq> None" for \<sigma> \<rho> t
+    by (rule sem_cong1) (use that mc in \<open>auto simp: add_ax_def\<close>)
+
+  from nb have ne: "c \<noteq> ''Nat''" "c \<noteq> ''Nat.zero''" "c \<noteq> ''Nat.succ''" "c \<noteq> ''Nat.rec''"
+      "c \<noteq> ''Eq''" "c \<noteq> ''Eq.refl''" "c \<noteq> ''Eq.rec''"
+    by (simp_all add: base_names_def)
+  have bv': "base_vals ?M"
+    using bv ne by (simp add: base_vals_def add_ax_def)
+
+  have ht: "has_type ?C b qs e" if "has_type C b qs e" for b qs e
+    using that sc[of b] by (auto simp: has_type_def)
+  have be': "base_env ?C"
+    unfolding base_env_def
+  proof (intro conjI ballI)
+    fix b assume "b \<in> base_names"
+    with be show "s_defn ?C b = None" by (simp add: base_env_def sd)
+  qed (use be in \<open>auto simp: base_env_def intro: ht\<close>)
+
+  have cl': "closed_env ?C"
+    unfolding closed_env_def
+  proof (intro conjI allI impI ballI)
+    fix x qs \<tau> y
+    assume a: "s_const ?C x = Some (qs, \<tau>)" "x \<notin> base_names" "y \<in> list.set (tconsts \<tau>)"
+    show "s_const ?C y \<noteq> None"
+    proof (cases "x = c")
+      case True
+      with a scc have "\<tau> = ty" by simp
+      with a cty show ?thesis by (intro dm) auto
+    next
+      case False
+      from sco[OF a(1) False] cl a show ?thesis unfolding closed_env_def by (intro dm) blast
+    qed
+  next
+    fix x qs w k
+    assume "s_defn ?C x = Some (qs, w, k)"
+    with cl show "s_const ?C x \<noteq> None" unfolding closed_env_def sd by (intro dm) blast
+  next
+    fix x qs w k y
+    assume "s_defn ?C x = Some (qs, w, k)" "y \<in> list.set (tconsts w)"
+    with cl show "s_const ?C y \<noteq> None" unfolding closed_env_def sd by (intro dm) blast
+  next
+    fix S ctor np nf
+    assume "s_struct ?C S = Some (ctor, np, nf)"
+    with cl show "s_const ?C S \<noteq> None" unfolding closed_env_def ss by (intro dm) blast
+  next
+    fix S ctor np nf qs cty'
+    assume st: "s_struct ?C S = Some (ctor, np, nf)" and ct: "s_const ?C ctor = Some (qs, cty')"
+    from st have st0: "s_struct C S = Some (ctor, np, nf)" by (simp add: ss)
+    with so obtain qs' cty'' where ct0: "s_const C ctor = Some (qs', cty'')"
+      unfolding structs_ok_def by blast
+    with sc[of ctor] ct have "s_const C ctor = Some (qs, cty')" by simp
+    with cl st0 have "tele_closed C (Rep_tm cty') (np + nf)" unfolding closed_env_def by blast
+    then show "tele_closed ?C (Rep_tm cty') (np + nf)"
+      by (rule tele_all_mono) (use dm in blast)
+  qed
+
+  have d': "defs_ok ?M ?C"
+    unfolding defs_ok_def
+  proof (intro conjI allI impI)
+    fix x qs \<tau> \<sigma> \<rho> and us :: "level list"
+    assume a: "s_const ?C x = Some (qs, \<tau>)" "x \<notin> base_names" "length us = length qs"
+    let ?\<sigma> = "\<lambda>p. evalL \<sigma> (inst_params qs us p)"
+    show "m_const ?M x (map (evalL \<sigma>) us) \<in> elts (sem ?M ?\<sigma> \<rho> \<tau>)"
+    proof (cases "x = c")
+      case True
+      with a scc have eq: "\<tau> = ty" by simp
+      from holds[of ?\<sigma> \<rho>] same[of ty ?\<sigma> \<rho>] cty True eq show ?thesis
+        by (simp add: add_ax_def)
+    next
+      case False
+      from sco[OF a(1) False] have x: "s_const C x = Some (qs, \<tau>)" .
+      with cl a have "\<And>y. y \<in> list.set (tconsts \<tau>) \<Longrightarrow> s_const C y \<noteq> None"
+        unfolding closed_env_def by blast
+      from same[OF this] have "sem ?M ?\<sigma> \<rho> \<tau> = sem M ?\<sigma> \<rho> \<tau>" .
+      moreover from d x a have "m_const M x (map (evalL \<sigma>) us) \<in> elts (sem M ?\<sigma> \<rho> \<tau>)"
+        unfolding defs_ok_def by blast
+      ultimately show ?thesis using mc[of x] x by simp
+    qed
+  next
+    fix x qs w k \<sigma> \<rho> and us :: "level list"
+    assume a: "s_defn ?C x = Some (qs, w, k)" and len: "length us = length qs"
+    let ?\<sigma> = "\<lambda>p. evalL \<sigma> (inst_params qs us p)"
+    from a have a0: "s_defn C x = Some (qs, w, k)" by (simp add: sd)
+    with cl have x: "s_const C x \<noteq> None"
+      and "\<And>y. y \<in> list.set (tconsts w) \<Longrightarrow> s_const C y \<noteq> None"
+      unfolding closed_env_def by blast+
+    from same[OF this(2)] have "sem ?M ?\<sigma> \<rho> w = sem M ?\<sigma> \<rho> w" .
+    moreover from d a0 len have "m_const M x (map (evalL \<sigma>) us) = sem M ?\<sigma> \<rho> w"
+      unfolding defs_ok_def by blast
+    ultimately show "m_const ?M x (map (evalL \<sigma>) us) = sem ?M ?\<sigma> \<rho> w" using mc[OF x] by simp
+  qed
+
+  have so': "structs_ok ?M ?C"
+    using so cl
+  proof (rule structs_ok_agree)
+    fix x assume "s_const C x \<noteq> None"
+    then show "m_const ?M x = m_const M x" "s_const ?C x = s_const C x" by (rule mc, rule sc)
+  qed (simp_all add: add_ax_def ext_ax_def)
+  from bv' be' d' cl' so' show ?thesis by (simp add: inv_def)
+qed
+
+lemma inv_ax':
+  assumes "inv M C" "ok_ax C d" "\<And>\<sigma> \<rho>. 0 \<in> elts (sem M \<sigma> \<rho> (snd (snd d)))"
+  shows "inv (add_ax M d) (ext_ax C d)"
+  using assms by (cases d) (auto intro: inv_ax)
+
 end
