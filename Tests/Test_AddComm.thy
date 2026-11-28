@@ -1,5 +1,5 @@
 theory Test_AddComm
-  imports CIC_Bridge
+  imports CIC_Port.CIC_Bridge
 begin
 
 text \<open>
@@ -8,7 +8,7 @@ text \<open>
   \<open>PUnit\<close>.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>AddComm\<close> (Path.explode "export/addcomm.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>AddComm\<close> (Path.explode "../export/addcomm.sexp")\<close>
 
 definition ac_items :: "item list" where
   "ac_items = items_of AddComm AddComm_decls"

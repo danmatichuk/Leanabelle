@@ -1,5 +1,5 @@
 theory Test_Port
-  imports CIC_SRun
+  imports CIC_Base.CIC_SRun
 begin
 
 text \<open>
@@ -7,7 +7,7 @@ text \<open>
   \<open>Nat.rec\<close>, stated and proved with \<open>Nat\<close> and \<open>Eq\<close> only (18 declarations).
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>Port\<close> (Path.explode "export/port.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>Port\<close> (Path.explode "../export/port.sexp")\<close>
 
 definition "Port_stype_ok = sdecl_type_ok (senv_of Port) Port_decls"
 definition "Port_svalue_ok = sdecl_value_ok (senv_of Port) Port_decls"

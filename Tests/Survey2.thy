@@ -1,5 +1,5 @@
 theory Survey2
-  imports CIC_Axioms
+  imports CIC_Port.CIC_Axioms
 begin
 
 text \<open>
@@ -9,7 +9,7 @@ text \<open>
   depend on is not available. Nothing is proved here; \<open>propext\<close> is declared without its proof.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>Sv\<close> (Path.explode "export/survey2.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>Sv\<close> (Path.explode "../export/survey2.sexp")\<close>
 
 definition "sv_all = items_of Sv Sv_decls"
 definition "sv_base = ext_ax base_senv (adecl_of Sv Sv_decls ''propext'')"

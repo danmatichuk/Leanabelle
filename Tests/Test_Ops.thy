@@ -1,5 +1,5 @@
 theory Test_Ops
-  imports CIC_Axioms
+  imports CIC_Port.CIC_Axioms
 begin
 
 text \<open>
@@ -10,7 +10,7 @@ text \<open>
   ported theorem is stated with these.
 \<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>N6\<close> "export/natlib6.sexp"\<close>
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>N6\<close> "../export/natlib6.sexp"\<close>
 
 thm N6_ops
 
@@ -44,7 +44,7 @@ section \<open>Powers, minimum and maximum, divisibility, predecessor\<close>
 
 text \<open>\<open>export/natlib7.sexp\<close>, written by \<open>lean/NatLib7.lean\<close>.\<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>N7\<close> "export/natlib7.sexp"\<close>
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>N7\<close> "../export/natlib7.sexp"\<close>
 
 local_setup \<open>
   let open Lean_Port in

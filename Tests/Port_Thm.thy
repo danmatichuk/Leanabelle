@@ -1,5 +1,5 @@
 theory Port_Thm
-  imports Test_Port CIC_Bridge
+  imports Test_Port CIC_Port.CIC_Bridge
 begin
 
 text \<open>

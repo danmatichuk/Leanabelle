@@ -1,5 +1,5 @@
 theory Test_NatLib2
-  imports CIC_Axioms
+  imports CIC_Port.CIC_Axioms
 begin
 
 text \<open>
@@ -8,7 +8,7 @@ text \<open>
   side; the axiom is added in a step of its own, between the items before and after it.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib2\<close> (Path.explode "export/natlib2.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib2\<close> (Path.explode "../export/natlib2.sexp")\<close>
 
 definition "n2_pre = takeWhile (\<lambda>d. fst d \<noteq> ''propext'') NatLib2_decls"
 definition "n2_post = tl (dropWhile (\<lambda>d. fst d \<noteq> ''propext'') NatLib2_decls)"

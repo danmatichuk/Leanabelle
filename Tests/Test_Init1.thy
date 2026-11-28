@@ -1,5 +1,5 @@
 theory Test_Init1
-  imports CIC_Incr
+  imports CIC_Base.CIC_Incr
 begin
 
 text \<open>
@@ -9,7 +9,7 @@ text \<open>
   \<open>Prod.fst\<close> and what they depend on.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>Init1\<close> (Path.explode "export/init1.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>Init1\<close> (Path.explode "../export/init1.sexp")\<close>
 
 ML \<open>Lean_Exec.compile \<^context> "Init1"\<close>
 

@@ -1,5 +1,5 @@
 theory Test_NatLib3
-  imports CIC_Axioms
+  imports CIC_Port.CIC_Axioms
 begin
 
 text \<open>
@@ -7,7 +7,7 @@ text \<open>
   \<open>False\<close>, \<open>Bool\<close> and their recursors (implemented in \<open>lean/Impl.lean\<close>), and \<open>propext\<close>.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib3\<close> (Path.explode "export/natlib3.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib3\<close> (Path.explode "../export/natlib3.sexp")\<close>
 
 definition "n3_all = items_of NatLib3 NatLib3_decls"
 definition "n3_sorted1 = sort_items (length n3_all) base_name_list n3_all"

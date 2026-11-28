@@ -1,5 +1,5 @@
 theory CIC_Model
-  imports CIC_SChk_Sound
+  imports CIC_Base.CIC_SChk_Sound
 begin
 
 text \<open>

@@ -18,7 +18,8 @@
 
     Generating code for an environment is what takes time. So everything is defined first; then
     one evaluation reads off all that is needed from the environment, and one more proves all
-    that is proved by evaluation, as a single conjunction.
+    that is proved by evaluation, as a single conjunction. That includes what porting the
+    operations needs.
 *)
 
 signature LEAN_SETUP =
@@ -56,18 +57,25 @@ val operations =
    ("nmin", ["nmin_left", "nmin_right"], @{thm nat_min_char}, ["f", "l"], ["nle"]),
    ("nmax", ["nmax_left", "nmax_right"], @{thm nat_max_char}, ["f", "l"], ["nle"])];
 
-fun port_operations inv const_names b lthy =
+fun present_operations const_names =
+  filter (fn (c, _, _, _, _) => member (op =) const_names ("Port." ^ c)) operations;
+
+(*what to port for the operations*)
+fun operation_specs const_names b =
+  let fun bn s = Binding.suffix_name ("_" ^ s) b in
+    maps (fn (c, lemmas, _, _, _) =>
+      (Lean_Port.Constant, "Port." ^ c, bn c) ::
+      map (fn l => (Lean_Port.Theorem, "Port." ^ l, bn l)) lemmas) (present_operations const_names)
+  end;
+
+(*eqs: what the environment holds for operation_specs*)
+fun port_operations inv const_names b eqs lthy =
   let
     val name = Binding.name_of b;
     fun bn s = Binding.suffix_name ("_" ^ s) b;
     fun nm s = name ^ "_" ^ s;
-    val present =
-      filter (fn (c, _, _, _, _) => member (op =) const_names ("Port." ^ c)) operations;
-    val specs =
-      maps (fn (c, lemmas, _, _, _) =>
-        (Lean_Port.Constant, "Port." ^ c, bn c) ::
-        map (fn l => (Lean_Port.Theorem, "Port." ^ l, bn l)) lemmas) present;
-    val lthy' = Lean_Port.port inv specs lthy;
+    val present = present_operations const_names;
+    val lthy' = Lean_Port.port_with inv (operation_specs const_names b) eqs lthy;
     fun derive (c, lemmas, rule, vars, deps) done =
       let
         val consts = c :: deps;
@@ -155,7 +163,10 @@ fun setup b path lthy0 =
         [read ("defn_expr " ^ nm "env1" ^ " ''Iff''"),
          read ("Some (Rep_tm (snd (snd " ^ nm "ax" ^ ")))")]
       else [];
-    val lookup_tms = conn_tms @ ax_tms;
+    val env_tm = read (nm "env");
+    val op_specs = map (fn (kind, c, _) => (kind, c)) (operation_specs const_names b);
+    val op_tms = Lean_Port.lookup_terms env_tm op_specs;
+    val lookup_tms = conn_tms @ ax_tms @ op_tms;
     val left_tm =
       read ("map (hd \<circ> item_names) (snd " ^ nm (if has_ax then "sorted2" else "sorted1") ^ ")");
     val (lookup_vals, (ex_val, left_val)) =
@@ -164,7 +175,10 @@ fun setup b path lthy0 =
           HOLogic.mk_prod (ex_tm, left_tm)))
       |> HOLogic.dest_prod |>> HOLogic.dest_list ||> HOLogic.dest_prod;
     val conn_vals = take (length connectives) lookup_vals;
-    val ax_vals = drop (length connectives) lookup_vals;
+    val ax_vals = take (length ax_tms) (drop (length connectives) lookup_vals);
+    val op_goals =
+      Lean_Port.lookup_goals env_tm op_specs
+        (drop (length connectives + length ax_tms) lookup_vals);
     val _ =
       (case map HOLogic.dest_string (HOLogic.dest_list left_val) of
         [] => ()
@@ -187,13 +201,15 @@ fun setup b path lthy0 =
     val lookup_eqs =
       map HOLogic.mk_eq
         (filter (is_some_tm o #2) (conn_tms ~~ conn_vals) @ (ax_tms ~~ ax_vals) @
-          (if has_ex then [(ex_tm, ex_val)] else []));
+          (if has_ex then [(ex_tm, ex_val)] else [])) @
+      map #2 op_goals;
     val facts =
       Goal.prove lthy [] []
         (HOLogic.mk_Trueprop (foldr1 HOLogic.mk_conj (map (read o #2) checks @ lookup_eqs)))
         (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
       |> HOLogic.conj_elims;
-    val (check_thms, eq_thms) = chop (length checks) facts;
+    val (check_thms, eq_thms0) = chop (length checks) facts;
+    val (eq_thms, op_eqs) = chop (length eq_thms0 - length op_goals) eq_thms0;
     fun check s = the (AList.lookup (op =) (map #1 checks ~~ check_thms) s);
     val (conn_eqs, rest_eqs) = chop (length present) eq_thms;
 
@@ -270,7 +286,7 @@ fun setup b path lthy0 =
     lthy
     |> Local_Theory.note ((bn "inv", []), [inv]) |> snd
     |> Local_Theory.note ((bn "connectives", @{attributes [lean_emb]}), rules @ ex_rules) |> snd
-    |> port_operations inv const_names b
+    |> port_operations inv const_names b (map #1 op_goals ~~ op_eqs)
   end;
 
 end;

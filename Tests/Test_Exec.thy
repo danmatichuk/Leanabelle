@@ -1,5 +1,5 @@
 theory Test_Exec
-  imports CIC_Incr
+  imports CIC_Base.CIC_Incr
 begin
 
 text \<open>
@@ -7,7 +7,7 @@ text \<open>
   declarations), dumped from Lean 4.35.0 with \<open>lean/Dump.lean\<close>.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>Basic\<close> (Path.explode "export/basic.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>Basic\<close> (Path.explode "../export/basic.sexp")\<close>
 
 ML \<open>Lean_Exec.compile \<^context> "Basic"\<close>
 

@@ -1,5 +1,5 @@
 theory Test_IndPred
-  imports CIC_Axioms
+  imports CIC_Port.CIC_Axioms
 begin
 
 text \<open>
@@ -9,7 +9,7 @@ text \<open>
   statement that is carried over does not mention it.
 \<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>IP\<close> "export/indpred.sexp"\<close>
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>IP\<close> "../export/indpred.sexp"\<close>
 
 local_setup \<open>
   let open Lean_Port in

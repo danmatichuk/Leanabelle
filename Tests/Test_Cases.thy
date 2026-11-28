@@ -1,5 +1,5 @@
 theory Test_Cases
-  imports CIC_Incr
+  imports CIC_Base.CIC_Incr
 begin
 
 text \<open>
@@ -10,7 +10,7 @@ text \<open>
   ill-typed terms.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>Cases\<close> (Path.explode "export/tests.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>Cases\<close> (Path.explode "../export/tests.sexp")\<close>
 
 ML \<open>Lean_Exec.compile \<^context> "Cases"\<close>
 

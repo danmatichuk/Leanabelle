@@ -1,5 +1,5 @@
 theory Test_Setup
-  imports CIC_Axioms
+  imports CIC_Port.CIC_Axioms
 begin
 
 text \<open>
@@ -14,7 +14,7 @@ text \<open>
   implemented on the Lean side (\<open>lean/Impl.lean\<close>).
 \<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>Le\<close> "export/natle.sexp"\<close>
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>Le\<close> "../export/natle.sexp"\<close>
 
 local_setup \<open>
   let open Lean_Port in
@@ -55,7 +55,7 @@ text \<open>
   \<open>HEq\<close>, recursors of structures, and the axiom \<open>propext\<close>.
 \<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>N4\<close> "export/natlib4.sexp"\<close>
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>N4\<close> "../export/natlib4.sexp"\<close>
 
 local_setup \<open>
   let open Lean_Port in
@@ -94,7 +94,7 @@ text \<open>
   axiom that holds in the model.
 \<close>
 
-local_setup \<open>Lean_Setup.setup \<^binding>\<open>N5\<close> "export/natlib5.sexp"\<close>
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>N5\<close> "../export/natlib5.sexp"\<close>
 
 local_setup \<open>
   let open Lean_Port in

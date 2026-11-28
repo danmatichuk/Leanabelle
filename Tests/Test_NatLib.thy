@@ -1,5 +1,5 @@
 theory Test_NatLib
-  imports CIC_Bridge
+  imports CIC_Port.CIC_Bridge
 begin
 
 text \<open>
@@ -7,7 +7,7 @@ text \<open>
   addition, multiplication and subtraction of natural numbers, with everything they depend on.
 \<close>
 
-local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib\<close> (Path.explode "export/natlib.sexp")\<close>
+local_setup \<open>Lean_Exec.import \<^binding>\<open>NatLib\<close> (Path.explode "../export/natlib.sexp")\<close>
 
 definition nl_items :: "item list" where
   "nl_items = items_of NatLib NatLib_decls"
