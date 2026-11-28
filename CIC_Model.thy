@@ -1,0 +1,512 @@
+theory CIC_Model
+  imports CIC_SChk_Sound
+begin
+
+text \<open>
+  An interpretation of the constants of an environment that consists of \<open>Nat\<close>, \<open>Eq\<close>, and
+  definitions and theorems on top of them; and the proof that it satisfies the conditions of
+  \<open>smodel\<close>.
+\<close>
+
+section \<open>The values of the constants of \<open>Nat\<close> and \<open>Eq\<close>\<close>
+
+subsection \<open>Natural numbers\<close>
+
+definition nat_of :: "V \<Rightarrow> nat" where
+  "nat_of v = (THE n. ord_of_nat n = v)"
+
+lemma nat_of_ord [simp]: "nat_of (ord_of_nat n) = n"
+  by (simp add: nat_of_def)
+
+lemma omegaE:
+  assumes "v \<in> elts \<omega>" obtains n where "v = ord_of_nat n"
+  using assms by (auto simp: elts_\<omega>)
+
+lemma ord_in_omega [simp]: "ord_of_nat n \<in> elts \<omega>"
+  by (auto simp: elts_\<omega>)
+
+text \<open>\<open>Nat.succ\<close>\<close>
+definition succV :: V where
+  "succV = alam \<omega> succ"
+
+lemma succV_app [simp]: "aapp succV (ord_of_nat n) = ord_of_nat (Suc n)"
+  by (simp add: succV_def)
+
+text \<open>Recursion on a natural number, with the step given as a set-theoretic function.\<close>
+definition nrec :: "V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V" where
+  "nrec z s t = rec_nat z (\<lambda>n r. aapp (aapp s (ord_of_nat n)) r) (nat_of t)"
+
+lemma nrec_simps [simp]:
+  "nrec z s (ord_of_nat 0) = z"
+  "nrec z s (ord_of_nat (Suc n)) = aapp (aapp s (ord_of_nat n)) (nrec z s (ord_of_nat n))"
+  by (simp_all add: nrec_def del: ord_of_nat.simps)
+
+text \<open>The type of \<open>Nat.rec\<close> at level \<open>u\<close>, and its value.\<close>
+definition natrecT :: "nat \<Rightarrow> V" where
+  "natrecT u = aPi (aPi \<omega> (\<lambda>_. sortV u)) (\<lambda>mo.
+     aPi (aapp mo 0) (\<lambda>z.
+       aPi (aPi \<omega> (\<lambda>n. aPi (aapp mo n) (\<lambda>_. aapp mo (aapp succV n)))) (\<lambda>s.
+         aPi \<omega> (\<lambda>t. aapp mo t))))"
+
+definition natrecV :: "nat \<Rightarrow> V" where
+  "natrecV u = alam (aPi \<omega> (\<lambda>_. sortV u)) (\<lambda>mo.
+     alam (aapp mo 0) (\<lambda>z.
+       alam (aPi \<omega> (\<lambda>n. aPi (aapp mo n) (\<lambda>_. aapp mo (aapp succV n)))) (\<lambda>s.
+         alam \<omega> (\<lambda>t. nrec z s t))))"
+
+lemma nrec_mem:
+  assumes z: "z \<in> elts (aapp mo 0)"
+    and s: "s \<in> elts (aPi \<omega> (\<lambda>n. aPi (aapp mo n) (\<lambda>_. aapp mo (aapp succV n))))"
+  shows "nrec z s (ord_of_nat n) \<in> elts (aapp mo (ord_of_nat n))"
+proof (induction n)
+  case 0
+  from z show ?case by (simp del: ord_of_nat.simps) simp
+next
+  case (Suc n)
+  from aPi_D[OF aPi_D[OF s ord_in_omega[of n]] Suc] show ?case
+    by (simp del: ord_of_nat.simps)
+qed
+
+lemma natrecV_mem: "natrecV u \<in> elts (natrecT u)"
+  unfolding natrecV_def natrecT_def
+  by (intro aPi_I) (auto elim!: omegaE intro: nrec_mem)
+
+lemma natrecV_app:
+  assumes "mo \<in> elts (aPi \<omega> (\<lambda>_. sortV u))" "z \<in> elts (aapp mo 0)"
+    "s \<in> elts (aPi \<omega> (\<lambda>n. aPi (aapp mo n) (\<lambda>_. aapp mo (aapp succV n))))" "t \<in> elts \<omega>"
+  shows "aapp (aapp (aapp (aapp (natrecV u) mo) z) s) t = nrec z s t"
+  using assms by (simp add: natrecV_def)
+
+subsection \<open>Equality\<close>
+
+definition eqV :: "nat \<Rightarrow> V" where
+  "eqV u = alam (sortV u) (\<lambda>A. alam A (\<lambda>a. alam A (\<lambda>b. if a = b then 1 else 0)))"
+
+lemma eqV_app:
+  "A \<in> elts (sortV u) \<Longrightarrow> a \<in> elts A \<Longrightarrow> b \<in> elts A \<Longrightarrow>
+   aapp (aapp (aapp (eqV u) A) a) b = (if a = b then 1 else 0)"
+  by (simp add: eqV_def)
+
+definition eqT :: "nat \<Rightarrow> V" where
+  "eqT u = aPi (sortV u) (\<lambda>A. aPi A (\<lambda>a. aPi A (\<lambda>b. sortV 0)))"
+
+lemma eqV_mem: "eqV u \<in> elts (eqT u)"
+  unfolding eqV_def eqT_def by (intro aPi_I) (simp add: sortV_def)
+
+text \<open>\<open>Eq.refl\<close> is a proof, hence \<open>0\<close>.\<close>
+definition eqreflT :: "nat \<Rightarrow> V" where
+  "eqreflT u = aPi (sortV u) (\<lambda>A. aPi A (\<lambda>a. aapp (aapp (aapp (eqV u) A) a) a))"
+
+lemma eqrefl_mem: "0 \<in> elts (eqreflT u)"
+proof -
+  have "alam (sortV u) (\<lambda>A. alam A (\<lambda>a. 0)) \<in> elts (eqreflT u)"
+    unfolding eqreflT_def by (intro aPi_I) (simp add: eqV_app)
+  then show ?thesis by simp
+qed
+
+text \<open>The type of \<open>Eq.rec\<close> at levels \<open>u\<close> (of the motive) and \<open>v\<close> (of the type), and its value.\<close>
+definition eqrecT :: "nat \<Rightarrow> nat \<Rightarrow> V" where
+  "eqrecT u v = aPi (sortV v) (\<lambda>A. aPi A (\<lambda>a.
+     aPi (aPi A (\<lambda>b. aPi (aapp (aapp (aapp (eqV v) A) a) b) (\<lambda>_. sortV u))) (\<lambda>mo.
+       aPi (aapp (aapp mo a) (aapp (aapp 0 A) a)) (\<lambda>m.
+         aPi A (\<lambda>b. aPi (aapp (aapp (aapp (eqV v) A) a) b) (\<lambda>t. aapp (aapp mo b) t))))))"
+
+definition eqrecV :: "nat \<Rightarrow> nat \<Rightarrow> V" where
+  "eqrecV u v = alam (sortV v) (\<lambda>A. alam A (\<lambda>a.
+     alam (aPi A (\<lambda>b. aPi (aapp (aapp (aapp (eqV v) A) a) b) (\<lambda>_. sortV u))) (\<lambda>mo.
+       alam (aapp (aapp mo a) (aapp (aapp 0 A) a)) (\<lambda>m.
+         alam A (\<lambda>b. alam (aapp (aapp (aapp (eqV v) A) a) b) (\<lambda>t. m))))))"
+
+lemma aapp_zero [simp]: "aapp 0 x = 0"
+  by (rule V_equalityI) (simp add: elts_aapp)
+
+lemma eqrecV_mem: "eqrecV u v \<in> elts (eqrecT u v)"
+  unfolding eqrecV_def eqrecT_def
+  by (intro aPi_I) (auto simp: eqV_app split: if_splits)
+
+lemma eqrecV_app:
+  assumes "A \<in> elts (sortV v)" "a \<in> elts A"
+    "mo \<in> elts (aPi A (\<lambda>b. aPi (aapp (aapp (aapp (eqV v) A) a) b) (\<lambda>_. sortV u)))"
+    "m \<in> elts (aapp (aapp mo a) (aapp (aapp 0 A) a))" "b \<in> elts A"
+    "t \<in> elts (aapp (aapp (aapp (eqV v) A) a) b)"
+  shows "aapp (aapp (aapp (aapp (aapp (aapp (eqrecV u v) A) a) mo) m) b) t = m"
+  using assms by (simp add: eqrecV_def)
+
+section \<open>The declarations of \<open>Nat\<close> and \<open>Eq\<close> as Lean exports them\<close>
+
+definition nat_ty :: expr where
+  "nat_ty = Sort (level.Succ level.Zero)"
+
+definition zero_ty :: expr where
+  "zero_ty = Const ''Nat'' []"
+
+definition succ_ty :: expr where
+  "succ_ty = ForallE (Const ''Nat'' []) (Const ''Nat'' [])"
+
+definition natrec_ty :: expr where
+  "natrec_ty =
+     ForallE (ForallE (Const ''Nat'' []) (Sort (level.Param ''u'')))
+       (ForallE (App (BVar 0) (Const ''Nat.zero'' []))
+         (ForallE
+           (ForallE (Const ''Nat'' [])
+             (ForallE (App (BVar 2) (BVar 0))
+               (App (BVar 3) (App (Const ''Nat.succ'' []) (BVar 1)))))
+           (ForallE (Const ''Nat'' []) (App (BVar 3) (BVar 0)))))"
+
+definition eq_ty :: expr where
+  "eq_ty = ForallE (Sort (level.Param ''u_1'')) (ForallE (BVar 0) (ForallE (BVar 1) (Sort level.Zero)))"
+
+definition eqrefl_ty :: expr where
+  "eqrefl_ty =
+     ForallE (Sort (level.Param ''u_1''))
+       (ForallE (BVar 0)
+         (App (App (App (Const ''Eq'' [level.Param ''u_1'']) (BVar 1)) (BVar 0)) (BVar 0)))"
+
+definition eqrec_ty :: expr where
+  "eqrec_ty =
+     ForallE (Sort (level.Param ''u_1''))
+       (ForallE (BVar 0)
+         (ForallE
+           (ForallE (BVar 1)
+             (ForallE
+               (App (App (App (Const ''Eq'' [level.Param ''u_1'']) (BVar 2)) (BVar 1)) (BVar 0))
+               (Sort (level.Param ''u''))))
+           (ForallE
+             (App (App (BVar 0) (BVar 1))
+               (App (App (Const ''Eq.refl'' [level.Param ''u_1'']) (BVar 2)) (BVar 1)))
+             (ForallE (BVar 3)
+               (ForallE
+                 (App (App (App (Const ''Eq'' [level.Param ''u_1'']) (BVar 4)) (BVar 3)) (BVar 0))
+                 (App (App (BVar 3) (BVar 1)) (BVar 0)))))))"
+
+definition base_names :: "name set" where
+  "base_names = {''Nat'', ''Nat.zero'', ''Nat.succ'', ''Nat.rec'', ''Eq'', ''Eq.refl'', ''Eq.rec''}"
+
+text \<open>The constant has these universe parameters and this type.\<close>
+definition has_type :: "senv \<Rightarrow> name \<Rightarrow> name list \<Rightarrow> expr \<Rightarrow> bool" where
+  "has_type C c ps e \<equiv> \<exists>\<tau>. s_const C c = Some (ps, \<tau>) \<and> Rep_tm \<tau> = e"
+
+text \<open>
+  The environment declares \<open>Nat\<close> and \<open>Eq\<close> as expected, does not unfold any of their constants,
+  and has no structures.
+\<close>
+definition base_env :: "senv \<Rightarrow> bool" where
+  "base_env C \<equiv>
+     has_type C ''Nat'' [] nat_ty \<and> has_type C ''Nat.zero'' [] zero_ty \<and>
+     has_type C ''Nat.succ'' [] succ_ty \<and> has_type C ''Nat.rec'' [''u''] natrec_ty \<and>
+     has_type C ''Eq'' [''u_1''] eq_ty \<and> has_type C ''Eq.refl'' [''u_1''] eqrefl_ty \<and>
+     has_type C ''Eq.rec'' [''u'', ''u_1''] eqrec_ty \<and>
+     (\<forall>c \<in> base_names. s_defn C c = None) \<and> s_struct C = Map.empty"
+
+text \<open>The model gives the constants of \<open>Nat\<close> and \<open>Eq\<close> the values above.\<close>
+definition base_vals :: "model \<Rightarrow> bool" where
+  "base_vals M \<equiv>
+     m_const M ''Nat'' [] = \<omega> \<and> m_const M ''Nat.zero'' [] = 0 \<and>
+     m_const M ''Nat.succ'' [] = succV \<and> (\<forall>u. m_const M ''Nat.rec'' [u] = natrecV u) \<and>
+     (\<forall>u. m_const M ''Eq'' [u] = eqV u) \<and> (\<forall>u. m_const M ''Eq.refl'' [u] = 0) \<and>
+     (\<forall>u v. m_const M ''Eq.rec'' [u, v] = eqrecV u v) \<and>
+     (\<forall>n. m_lit M (literal.Nat n) = ord_of_nat n)"
+
+subsection \<open>The interpretation of the declared types\<close>
+
+lemma sem_rep: "sem M \<sigma> \<rho> \<tau> = interp M \<sigma> (Rep_tm \<tau>) \<rho> []"
+  by (simp add: sem.rep_eq)
+
+lemma interp_base_tys:
+  assumes "base_vals M"
+  shows "interp M \<sigma> nat_ty \<rho> [] = sortV (Suc 0)"
+    and "interp M \<sigma> zero_ty \<rho> [] = \<omega>"
+    and "interp M \<sigma> succ_ty \<rho> [] = aPi \<omega> (\<lambda>_. \<omega>)"
+    and "interp M \<sigma> natrec_ty \<rho> [] = natrecT (\<sigma> ''u'')"
+    and "interp M \<sigma> eq_ty \<rho> [] = eqT (\<sigma> ''u_1'')"
+    and "interp M \<sigma> eqrefl_ty \<rho> [] = eqreflT (\<sigma> ''u_1'')"
+    and "interp M \<sigma> eqrec_ty \<rho> [] = eqrecT (\<sigma> ''u'') (\<sigma> ''u_1'')"
+  using assms
+  by (simp_all add: base_vals_def nat_ty_def zero_ty_def succ_ty_def natrec_ty_def eq_ty_def
+      eqrefl_ty_def eqrec_ty_def natrecT_def eqT_def eqreflT_def eqrecT_def)
+
+lemma succV_mem: "succV \<in> elts (aPi \<omega> (\<lambda>_. \<omega>))"
+  unfolding succV_def by (intro aPi_I) (auto elim!: omegaE simp flip: ord_of_nat.simps(2))
+
+lemma inst_params_simps [simp]:
+  "inst_params [p] [u] p = u"
+  "p \<noteq> q \<Longrightarrow> inst_params [p, q] [u, v] p = u"
+  "p \<noteq> q \<Longrightarrow> inst_params [p, q] [u, v] q = v"
+  by (simp_all add: inst_params_def)
+
+text \<open>The constants of \<open>Nat\<close> and \<open>Eq\<close> lie in their types.\<close>
+lemma base_const_mem:
+  assumes bv: "base_vals M" and be: "base_env C"
+    and c: "s_const C c = Some (ps, \<tau>)" and b: "c \<in> base_names" and len: "length us = length ps"
+  shows "m_const M c (map (evalL \<sigma>) us) \<in> elts (sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> \<tau>)"
+proof -
+  note tys = interp_base_tys[OF bv]
+  from b have "c = ''Nat'' \<or> c = ''Nat.zero'' \<or> c = ''Nat.succ'' \<or> c = ''Nat.rec'' \<or>
+      c = ''Eq'' \<or> c = ''Eq.refl'' \<or> c = ''Eq.rec''"
+    by (simp only: base_names_def insert_iff empty_iff simp_thms)
+  then show ?thesis
+  proof (elim disjE)
+    assume 1: "c = ''Nat''"
+    with be c have "ps = []" "Rep_tm \<tau> = nat_ty" by (auto simp: base_env_def has_type_def)
+    with len bv 1 show ?thesis
+      by (simp add: sem_rep tys base_vals_def sortV_def U_omega)
+  next
+    assume 2: "c = ''Nat.zero''"
+    with be c have "ps = []" "Rep_tm \<tau> = zero_ty" by (auto simp: base_env_def has_type_def)
+    with len bv 2 ord_in_omega[of 0] show ?thesis
+      by (simp add: sem_rep tys base_vals_def)
+  next
+    assume 3: "c = ''Nat.succ''"
+    with be c have "ps = []" "Rep_tm \<tau> = succ_ty" by (auto simp: base_env_def has_type_def)
+    with len bv 3 show ?thesis
+      by (simp add: sem_rep tys base_vals_def succV_mem)
+  next
+    assume 4: "c = ''Nat.rec''"
+    with be c have ps: "ps = [''u'']" and \<tau>: "Rep_tm \<tau> = natrec_ty"
+      by (auto simp: base_env_def has_type_def)
+    from len ps obtain u where "us = [u]" by (cases us) auto
+    with ps \<tau> bv 4 show ?thesis
+      by (simp add: sem_rep tys base_vals_def natrecV_mem)
+  next
+    assume 5: "c = ''Eq''"
+    with be c have ps: "ps = [''u_1'']" and \<tau>: "Rep_tm \<tau> = eq_ty"
+      by (auto simp: base_env_def has_type_def)
+    from len ps obtain u where "us = [u]" by (cases us) auto
+    with ps \<tau> bv 5 show ?thesis
+      by (simp add: sem_rep tys base_vals_def eqV_mem)
+  next
+    assume 6: "c = ''Eq.refl''"
+    with be c have ps: "ps = [''u_1'']" and \<tau>: "Rep_tm \<tau> = eqrefl_ty"
+      by (auto simp: base_env_def has_type_def)
+    from len ps obtain u where "us = [u]" by (cases us) auto
+    with ps \<tau> bv 6 show ?thesis
+      by (simp add: sem_rep tys base_vals_def eqrefl_mem)
+  next
+    assume 7: "c = ''Eq.rec''"
+    with be c have ps: "ps = [''u'', ''u_1'']" and \<tau>: "Rep_tm \<tau> = eqrec_ty"
+      by (auto simp: base_env_def has_type_def)
+    from len ps obtain u v where "us = [u, v]"
+      by (cases us; cases "tl us") auto
+    with ps \<tau> bv 7 show ?thesis
+      by (simp add: sem_rep tys base_vals_def eqrecV_mem)
+  qed
+qed
+
+section \<open>Typed argument lists, read off the declared type\<close>
+
+text \<open>The number of leading binders of a type.\<close>
+fun arity :: "expr \<Rightarrow> nat" where
+  "arity (ForallE A B) = Suc (arity B)"
+| "arity _ = 0"
+
+text \<open>
+  As \<open>sem_spine\<close>, but on values and without instantiating the type: the values are pushed on
+  the list of bound variables instead.
+\<close>
+fun rspine :: "model \<Rightarrow> (name \<Rightarrow> nat) \<Rightarrow> (fvarId \<Rightarrow> V) \<Rightarrow> expr \<Rightarrow> V list \<Rightarrow> V list \<Rightarrow> bool" where
+  "rspine M \<sigma> \<rho> e stk [] = True"
+| "rspine M \<sigma> \<rho> e stk (v # vs) = (case e of
+      ForallE A B \<Rightarrow> v \<in> elts (interp M \<sigma> A \<rho> stk) \<and> rspine M \<sigma> \<rho> B (v # stk) vs
+    | _ \<Rightarrow> False)"
+
+lemma arity_instB: "arity e \<le> arity (instB as k e)"
+  by (induction e arbitrary: k) auto
+
+lemma arity_instLE [simp]: "arity (instLE ps us e) = arity e"
+  by (induction e) auto
+
+lemma rspine_instB:
+  assumes a: "lcAt 0 a"
+  shows "length vs \<le> arity e \<Longrightarrow> k \<le> length stk \<Longrightarrow>
+    rspine M \<sigma> \<rho> (instB [a] k e) stk vs =
+    rspine M \<sigma> \<rho> e (take k stk @ interp M \<sigma> a \<rho> [] # drop k stk) vs"
+proof (induction vs arbitrary: e k stk)
+  case (Cons v vs)
+  from Cons.prems(1) obtain A B where e: "e = ForallE A B" by (cases e) auto
+  from Cons.IH[of B "Suc k" "v # stk"] Cons.prems e interp_instB[OF a Cons.prems(2), of M \<sigma> A \<rho>]
+  show ?case by simp
+qed simp
+
+lemma rspine_instLE:
+  "rspine M \<sigma> \<rho> (instLE ps us e) stk vs =
+   rspine M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> e stk vs"
+proof (induction vs arbitrary: e stk)
+  case (Cons v vs)
+  then show ?case by (cases e) (simp_all add: interp_instLE)
+qed simp
+
+lemma sem_spine_rspine:
+  "sem_spine M \<sigma> \<rho> T as \<Longrightarrow> length as \<le> arity (Rep_tm T) \<Longrightarrow>
+   rspine M \<sigma> \<rho> (Rep_tm T) [] (map (sem M \<sigma> \<rho>) as)"
+proof (induction as arbitrary: T)
+  case (Cons a as)
+  from Cons.prems(1) obtain A B where T: "tview T = VPi A B"
+    and a: "sem M \<sigma> \<rho> a \<in> elts (sem M \<sigma> \<rho> A)" and rest: "sem_spine M \<sigma> \<rho> (bopen B a) as"
+    by (auto split: view.splits)
+  from tview_eqs(6)[OF T] have rep: "Rep_tm T = ForallE (Rep_tm A) (Rep_body B)"
+    by (simp add: tPi.rep_eq)
+  have lc: "lcAt 0 (Rep_tm a)" using Rep_tm[of a] by simp
+  have "length as \<le> arity (Rep_tm (bopen B a))"
+    using Cons.prems(2) rep arity_instB[of "Rep_body B" "[Rep_tm a]" 0]
+    by (simp add: bopen.rep_eq inst0_def)
+  from Cons.IH[OF rest this] rspine_instB[OF lc, of "map (sem M \<sigma> \<rho>) as" "Rep_body B" 0 "[]" M \<sigma> \<rho>]
+    Cons.prems(2) rep
+  have "rspine M \<sigma> \<rho> (Rep_body B) [sem M \<sigma> \<rho> a] (map (sem M \<sigma> \<rho>) as)"
+    by (simp add: bopen.rep_eq inst0_def sem_rep[of M \<sigma> \<rho> a, symmetric])
+  with a rep show ?case by (simp add: sem_rep[of M \<sigma> \<rho> A, symmetric])
+qed simp
+
+section \<open>The recursors compute\<close>
+
+lemma nrec_0 [simp]: "nrec z s 0 = z"
+  using nrec_simps(1)[of z s] by simp
+
+context
+  fixes M :: model and C :: senv
+  assumes bv: "base_vals M" and be: "base_env C"
+begin
+
+lemma natrec_spine:
+  assumes ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
+    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, t]"
+  obtains u where "us = [u]"
+    and "sem M \<sigma> \<rho> mo \<in> elts (aPi \<omega> (\<lambda>_. sortV (evalL \<sigma> u)))"
+    and "sem M \<sigma> \<rho> z \<in> elts (aapp (sem M \<sigma> \<rho> mo) 0)"
+    and "sem M \<sigma> \<rho> s \<in> elts (aPi \<omega> (\<lambda>n. aPi (aapp (sem M \<sigma> \<rho> mo) n)
+            (\<lambda>_. aapp (sem M \<sigma> \<rho> mo) (aapp succV n))))"
+    and "sem M \<sigma> \<rho> t \<in> elts \<omega>"
+proof -
+  from be ct have ps: "ps = [''u'']" and rep: "Rep_tm cty = natrec_ty"
+    by (auto simp: base_env_def has_type_def)
+  from len ps obtain u where us: "us = [u]" by (cases us) auto
+  have "length [mo, z, s, t] \<le> arity (Rep_tm (tInstL ps us cty))"
+    by (simp add: tInstL.rep_eq rep natrec_ty_def)
+  from sem_spine_rspine[OF sp this]
+  have "rspine M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> natrec_ty []
+          (map (sem M \<sigma> \<rho>) [mo, z, s, t])"
+    by (simp only: tInstL.rep_eq rep rspine_instLE)
+  with bv ps us show ?thesis
+    by (intro that[of u]) (simp_all add: natrec_ty_def base_vals_def)
+qed
+
+lemma natrec_zero:
+  assumes ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
+    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []]"
+  shows "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tConst ''Nat.zero'' []]) = sem M \<sigma> \<rho> z"
+proof -
+  from natrec_spine[OF ct len sp] obtain u where us: "us = [u]"
+    and m: "sem M \<sigma> \<rho> mo \<in> elts (aPi \<omega> (\<lambda>_. sortV (evalL \<sigma> u)))"
+      "sem M \<sigma> \<rho> z \<in> elts (aapp (sem M \<sigma> \<rho> mo) 0)"
+      "sem M \<sigma> \<rho> s \<in> elts (aPi \<omega> (\<lambda>n. aPi (aapp (sem M \<sigma> \<rho> mo) n)
+            (\<lambda>_. aapp (sem M \<sigma> \<rho> mo) (aapp succV n))))"
+    by metis
+  from natrecV_app[OF m ord_in_omega[of 0]] bv us show ?thesis
+    by (simp add: sem_tApps base_vals_def)
+qed
+
+lemma natrec_succ:
+  assumes ct: "s_const C ''Nat.rec'' = Some (ps, cty)" and len: "length us = length ps"
+    and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]"
+    and pn: "sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst ''Nat'' []))"
+  shows "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]) =
+     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst ''Nat.rec'' us) [mo, z, s, pn]])"
+proof -
+  from natrec_spine[OF ct len sp] obtain u where us: "us = [u]"
+    and m: "sem M \<sigma> \<rho> mo \<in> elts (aPi \<omega> (\<lambda>_. sortV (evalL \<sigma> u)))"
+      "sem M \<sigma> \<rho> z \<in> elts (aapp (sem M \<sigma> \<rho> mo) 0)"
+      "sem M \<sigma> \<rho> s \<in> elts (aPi \<omega> (\<lambda>n. aPi (aapp (sem M \<sigma> \<rho> mo) n)
+            (\<lambda>_. aapp (sem M \<sigma> \<rho> mo) (aapp succV n))))"
+    by metis
+  from pn bv obtain j where j: "sem M \<sigma> \<rho> pn = ord_of_nat j"
+    by (auto simp: base_vals_def elim: omegaE)
+  from natrecV_app[OF m ord_in_omega[of "Suc j"]] natrecV_app[OF m ord_in_omega[of j]] bv us j
+  show ?thesis
+    by (simp add: sem_tApps base_vals_def del: ord_of_nat.simps)
+qed
+
+lemma eqrec_app:
+  assumes ct: "s_const C ''Eq.rec'' = Some (ps, cty)" and len: "length us = length ps"
+    and six: "length as = 6" and sp: "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
+  shows "sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)"
+proof -
+  from be ct have ps: "ps = [''u'', ''u_1'']" and rep: "Rep_tm cty = eqrec_ty"
+    by (auto simp: base_env_def has_type_def)
+  from len ps obtain u v where us: "us = [u, v]" by (cases us; cases "tl us") auto
+  from six obtain A a mo m b t where as: "as = [A, a, mo, m, b, t]"
+    by (auto simp: length_Suc_conv numeral_eq_Suc)
+  have "length as \<le> arity (Rep_tm (tInstL ps us cty))"
+    by (simp add: tInstL.rep_eq rep eqrec_ty_def six)
+  from sem_spine_rspine[OF sp this]
+  have "rspine M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> eqrec_ty [] (map (sem M \<sigma> \<rho>) as)"
+    by (simp only: tInstL.rep_eq rep rspine_instLE)
+  with bv ps us as have
+    "sem M \<sigma> \<rho> A \<in> elts (sortV (evalL \<sigma> v))" "sem M \<sigma> \<rho> a \<in> elts (sem M \<sigma> \<rho> A)"
+    "sem M \<sigma> \<rho> mo \<in> elts (aPi (sem M \<sigma> \<rho> A) (\<lambda>b. aPi (aapp (aapp (aapp (eqV (evalL \<sigma> v))
+        (sem M \<sigma> \<rho> A)) (sem M \<sigma> \<rho> a)) b) (\<lambda>_. sortV (evalL \<sigma> u))))"
+    "sem M \<sigma> \<rho> m \<in> elts (aapp (aapp (sem M \<sigma> \<rho> mo) (sem M \<sigma> \<rho> a))
+        (aapp (aapp 0 (sem M \<sigma> \<rho> A)) (sem M \<sigma> \<rho> a)))"
+    "sem M \<sigma> \<rho> b \<in> elts (sem M \<sigma> \<rho> A)"
+    "sem M \<sigma> \<rho> t \<in> elts (aapp (aapp (aapp (eqV (evalL \<sigma> v)) (sem M \<sigma> \<rho> A)) (sem M \<sigma> \<rho> a))
+        (sem M \<sigma> \<rho> b))"
+    by (simp_all add: eqrec_ty_def base_vals_def)
+  from eqrecV_app[OF this] bv us as show ?thesis
+    by (simp add: sem_tApps base_vals_def)
+qed
+
+end
+
+section \<open>The conditions of \<open>smodel\<close>\<close>
+
+text \<open>The remaining constants lie in their types, and definitions equal their values.\<close>
+definition defs_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
+  "defs_ok M C \<equiv>
+     (\<forall>c ps \<tau> us \<sigma> \<rho>. s_const C c = Some (ps, \<tau>) \<longrightarrow> c \<notin> base_names \<longrightarrow> length us = length ps \<longrightarrow>
+        m_const M c (map (evalL \<sigma>) us) \<in> elts (sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> \<tau>)) \<and>
+     (\<forall>c ps v h us \<sigma> \<rho>. s_defn C c = Some (ps, v, h) \<longrightarrow> length us = length ps \<longrightarrow>
+        m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v)"
+
+theorem smodel_base:
+  assumes bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C"
+  shows "smodel M C"
+proof
+  fix c ps \<tau> \<sigma> \<rho> and us :: "level list"
+  assume "s_const C c = Some (ps, \<tau>)" "length us = length ps"
+  with base_const_mem[OF bv be] d
+  show "m_const M c (map (evalL \<sigma>) us) \<in> elts (sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> \<tau>)"
+    unfolding defs_ok_def by blast
+next
+  fix c ps v h \<sigma> \<rho> and us :: "level list"
+  assume "s_defn C c = Some (ps, v, h)" "length us = length ps"
+  with d show "m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v"
+    unfolding defs_ok_def by blast
+next
+  fix n
+  from bv show "m_lit M (literal.Nat n) \<in> elts (m_const M ''Nat'' [])"
+    by (simp add: base_vals_def)
+next
+  fix \<sigma> \<rho> n
+  from bv show "sem M \<sigma> \<rho> (tLitUnfold (literal.Nat n)) = m_lit M (literal.Nat n)"
+    by (cases n) (simp_all add: sem_rep tLitUnfold.rep_eq base_vals_def)
+next
+  fix ps cty us \<sigma> \<rho> mo z s
+  assume "s_const C ''Nat.rec'' = Some (ps, cty)" "length us = length ps"
+    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst ''Nat.zero'' []]"
+  from natrec_zero[OF bv be this]
+  show "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tConst ''Nat.zero'' []]) = sem M \<sigma> \<rho> z" .
+next
+  fix ps cty us \<sigma> \<rho> mo z s pn
+  assume "s_const C ''Nat.rec'' = Some (ps, cty)" "length us = length ps"
+    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]"
+    "sem M \<sigma> \<rho> pn \<in> elts (sem M \<sigma> \<rho> (tConst ''Nat'' []))"
+  from natrec_succ[OF bv be this]
+  show "sem M \<sigma> \<rho> (tApps (tConst ''Nat.rec'' us) [mo, z, s, tApp (tConst ''Nat.succ'' []) pn]) =
+     sem M \<sigma> \<rho> (tApps s [pn, tApps (tConst ''Nat.rec'' us) [mo, z, s, pn]])" .
+next
+  fix ps cty us as \<sigma> \<rho>
+  assume "s_const C ''Eq.rec'' = Some (ps, cty)" "length us = length ps" "length as = 6"
+    "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
+  from eqrec_app[OF bv be this]
+  show "sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)" .
+qed (use be in \<open>simp_all add: base_env_def\<close>)
+
+end
