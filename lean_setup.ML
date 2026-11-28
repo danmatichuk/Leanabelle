@@ -10,7 +10,10 @@
         model, in place of Lean's proof from quotients;
       - warns about items that could not be placed because something they depend on is missing;
       - provides the theorem b_inv: the model of the whole environment is valid;
-      - registers the rules that describe the connectives of this environment in HOL.
+      - registers the rules that describe the connectives of this environment in HOL;
+      - if the export has the operations of Nat as plain constants (lean/Ops.lean), ports them
+        with the theorems that determine them, and registers that they are the operations of
+        HOL (b_ops), so that ported theorems are stated with those.
     After that, Lean_Port.port with b_inv carries definitions and theorems over.
 
     Generating code for an environment is what takes time. So everything is defined first; then
@@ -38,6 +41,49 @@ fun is_some_tm \<^Const_>\<open>Some _ for _\<close> = true
   | is_some_tm _ = false;
 
 val some_inject = @{lemma "Some a = Some b \<Longrightarrow> a = b" by simp};
+
+(*the operations of Nat: the constant, the theorems that determine it, the rule that concludes
+  which operation it is, with the variables that stand for constants and the operations that
+  have to be known before*)
+val operations =
+  [("nadd", ["nadd_zero", "nadd_succ"], @{thm nat_add_char}, ["f"], []),
+   ("nmul", ["nmul_zero", "nmul_succ"], @{thm nat_mul_char}, ["g", "f"], ["nadd"]),
+   ("npred", ["npred_zero", "npred_succ"], @{thm nat_pred_char}, ["p"], []),
+   ("nsub", ["nsub_zero", "nsub_succ"], @{thm nat_sub_char}, ["s", "p"], ["npred"]),
+   ("nle", ["nle_refl", "nle_step", "nle_zero", "nle_succ"], @{thm nat_le_char}, ["l"], []),
+   ("nlt", ["nlt_dest", "nlt_intro"], @{thm nat_lt_char}, ["t", "l"], ["nle"])];
+
+fun port_operations inv const_names b lthy =
+  let
+    val name = Binding.name_of b;
+    fun bn s = Binding.suffix_name ("_" ^ s) b;
+    fun nm s = name ^ "_" ^ s;
+    val present =
+      filter (fn (c, _, _, _, _) => member (op =) const_names ("Port." ^ c)) operations;
+    val specs =
+      maps (fn (c, lemmas, _, _, _) =>
+        (Lean_Port.Constant, "Port." ^ c, bn c) ::
+        map (fn l => (Lean_Port.Theorem, "Port." ^ l, bn l)) lemmas) present;
+    val lthy' = Lean_Port.port inv specs lthy;
+    fun derive (c, lemmas, rule, vars, deps) done =
+      let
+        val consts = c :: deps;
+        val inst =
+          map2 (fn v => fn c' => ((v, 0), Thm.cterm_of lthy' (Syntax.read_term lthy' (nm c'))))
+            vars consts;
+        (*a theorem with premises leaves them to be solved by assumption*)
+        val th =
+          (infer_instantiate lthy' inst rule OF
+            (map (Proof_Context.get_thm lthy' o nm) lemmas @
+             map (fn d => the (AList.lookup (op =) done d)) deps))
+          |> ALLGOALS (assume_tac lthy') |> Seq.hd;
+      in (c, th) :: done end;
+    val ops = map #2 (fold derive present []);
+  in
+    if null present then lthy'
+    else
+      lthy' |> Local_Theory.note ((bn "ops", @{attributes [lean_ops]}), ops) |> snd
+  end;
 
 fun setup b path lthy0 =
   let
@@ -221,6 +267,7 @@ fun setup b path lthy0 =
     lthy
     |> Local_Theory.note ((bn "inv", []), [inv]) |> snd
     |> Local_Theory.note ((bn "connectives", @{attributes [lean_emb]}), rules @ ex_rules) |> snd
+    |> port_operations inv const_names b
   end;
 
 end;

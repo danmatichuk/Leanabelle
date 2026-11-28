@@ -2,8 +2,15 @@
 Generating implementations (see `Impl.lean`) and exporting.
 
 `#port_dump "file" c₁ c₂ …` writes the constants `cᵢ` with everything they depend on, together
-with the implementations. Before that it generates the implementations that follow a fixed
-recipe and are not there yet:
+with the implementations.
+
+A theorem among the `cᵢ` whose statement uses the operations of `Nat` through type classes
+(`n + m`, `n ≤ m`, numerals, also `¬` and `≠`) is restated with the plain constants of `Ops.lean`,
+as a theorem `Port.cᵢ` proved by `cᵢ`; the theorems that determine those constants are written
+too.
+
+Before writing, it generates the implementations that follow a fixed recipe and are not there
+yet:
 
 * for a structure in `Prop` whose fields are all proofs: the type as the impredicative encoding
   of its constructor, the constructor, the projection functions, `rec` and `casesOn`. The
@@ -19,6 +26,7 @@ recipe and are not there yet:
 -/
 import Dump
 import Impl
+import Ops
 open Lean Meta Elab Command
 
 namespace ImplGen
@@ -273,8 +281,86 @@ def implIndPred (I : Name) : MetaM Unit := do
       (mkAppN t (#[Q] ++ cases ++ #[mkAppN motive (is.push t), ← sel is false]))
   addDef (implName recName) rc.levelParams rty rval
 
-/-- Generate what is missing for the cone of `roots`; the names to export. -/
+/-! Statements without type classes -/
+
+def numeral : Nat → Expr
+  | 0 => mkConst ``Nat.zero
+  | k + 1 => mkApp (mkConst ``Nat.succ) (numeral k)
+
+/-- The statement with the operations of `Nat` as plain constants. Whether it is the same
+    statement is for the kernel to check. -/
+def wrapType (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun e => do
+    let nat (t : Expr) := t.isConstOf ``Nat
+    let a := e.getAppArgs
+    let bin (c : Name) (x y : Expr) : TransformStep := .done (mkApp2 (mkConst c) x y)
+    if let .lit (.natVal k) := e then
+      if k ≤ 32 then return .done (numeral k)
+    if e.isAppOfArity ``OfNat.ofNat 3 && nat a[0]! then return .done a[1]!
+    if e.isAppOfArity ``HAdd.hAdd 6 && nat a[0]! && nat a[1]! then
+      return bin ``Port.nadd a[4]! a[5]!
+    if e.isAppOfArity ``HMul.hMul 6 && nat a[0]! && nat a[1]! then
+      return bin ``Port.nmul a[4]! a[5]!
+    if e.isAppOfArity ``HSub.hSub 6 && nat a[0]! && nat a[1]! then
+      return bin ``Port.nsub a[4]! a[5]!
+    if e.isAppOfArity ``LE.le 4 && nat a[0]! then return bin ``Port.nle a[2]! a[3]!
+    if e.isAppOfArity ``LT.lt 4 && nat a[0]! then return bin ``Port.nlt a[2]! a[3]!
+    if e.isAppOfArity ``GE.ge 4 && nat a[0]! then return bin ``Port.nle a[3]! a[2]!
+    if e.isAppOfArity ``GT.gt 4 && nat a[0]! then return bin ``Port.nlt a[3]! a[2]!
+    if e.isAppOfArity ``Not 1 then return .done (← mkArrow a[0]! (mkConst ``False))
+    if e.isAppOfArity ``Ne 3 then
+      let eq := mkApp3 (mkConst ``Eq e.getAppFn.constLevels!) a[0]! a[1]! a[2]!
+      return .done (← mkArrow eq (mkConst ``False))
+    return .done e)
+
+/-- The theorems that determine the constants of `Ops.lean`. -/
+def opLemmas : List (Name × List Name) :=
+  [(``Port.nadd, [``Port.nadd_zero, ``Port.nadd_succ]),
+   (``Port.nmul, [``Port.nmul_zero, ``Port.nmul_succ]),
+   (``Port.npred, [``Port.npred_zero, ``Port.npred_succ]),
+   (``Port.nsub, [``Port.nsub_zero, ``Port.nsub_succ]),
+   (``Port.nle, [``Port.nle_refl, ``Port.nle_step, ``Port.nle_zero, ``Port.nle_succ]),
+   (``Port.nlt, [``Port.nlt_dest, ``Port.nlt_intro])]
+
+/-- A theorem restated for porting, if its statement changes by that: `Port.n`. -/
+def wrapRoot (n : Name) : MetaM Name := do
+  let .thmInfo ci ← getConstInfo n | return n
+  let ty ← wrapType ci.type
+  if ty == ci.type then return n
+  let name := `Port ++ n
+  if (← getEnv).contains name then return name
+  let env ← getEnv
+  try
+    addDecl <| .thmDecl
+      { name, levelParams := ci.levelParams, type := ty,
+        value := mkConst n (ci.levelParams.map mkLevelParam) }
+    return name
+  catch e =>
+    setEnv env
+    logWarning m!"{n} is not restated: {e.toMessageData}"
+    return n
+
+/-- The theorems for the constants of `Ops.lean` that the statements of `roots` use. -/
+def opRoots (roots : List Name) : MetaM (List Name) := do
+  let mut names := roots
+  let mut ops : List Name := []
+  let mut changed := true
+  while changed do
+    changed := false
+    for n in names do
+      let ci ← getConstInfo n
+      for (op, lemmas) in opLemmas do
+        if !ops.contains op && ci.type.getUsedConstants.contains op then
+          ops := op :: ops
+          names := names ++ lemmas
+          changed := true
+  return names.drop roots.length
+
+/-- Restate the theorems among `roots`, and generate what is missing for what they depend on;
+    the names to export. -/
 def prepare (roots : List Name) : MetaM (List Name) := do
+  let roots ← roots.mapM wrapRoot
+  let roots := roots ++ (← opRoots roots)
   let c := cone (← getEnv) roots
   for n in c.toList do
     unless (← getEnv).contains (implName n) do

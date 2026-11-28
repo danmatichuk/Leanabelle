@@ -245,6 +245,73 @@ proof -
   ultimately show ?thesis by (simp add: sem_rep E)
 qed
 
+section \<open>The operations of \<open>Nat\<close>\<close>
+
+text \<open>
+  What determines the operations and relations on numbers. The Lean side provides them as plain
+  constants with theorems of these forms (\<open>lean/Ops.lean\<close>); so the ported constants are the
+  operations of HOL.
+\<close>
+
+lemma nat_add_char:
+  fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. f n 0 = n" "\<And>n m. f n (Suc m) = Suc (f n m)"
+  shows "f = (+)"
+proof (intro HOL.ext)
+  fix n m show "f n m = n + m" by (induction m) (simp_all add: assms)
+qed
+
+lemma nat_mul_char:
+  fixes f g :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. g n 0 = 0" "\<And>n m. g n (Suc m) = f (g n m) n" "f = (+)"
+  shows "g = (*)"
+proof (intro HOL.ext)
+  fix n m show "g n m = n * m" by (induction m) (simp_all add: assms)
+qed
+
+lemma nat_pred_char:
+  fixes p :: "nat \<Rightarrow> nat"
+  assumes "p 0 = 0" "\<And>n. p (Suc n) = n"
+  shows "p = (\<lambda>n. n - 1)"
+proof (intro HOL.ext)
+  fix n show "p n = n - 1" by (cases n) (simp_all add: assms)
+qed
+
+lemma nat_sub_char:
+  fixes s :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. s n 0 = n" "\<And>n m. s n (Suc m) = p (s n m)" "p = (\<lambda>n. n - 1)"
+  shows "s = (-)"
+proof (intro HOL.ext)
+  fix n m show "s n m = n - m" by (induction m) (simp_all add: assms)
+qed
+
+lemma nat_le_char:
+  fixes l :: "nat \<Rightarrow> nat \<Rightarrow> bool"
+  assumes refl: "\<And>n. l n n" and step: "\<And>n m. l n m \<Longrightarrow> l n (Suc m)"
+    and zero: "\<And>n. l n 0 \<Longrightarrow> n = 0" and succ: "\<And>n m. l n (Suc m) \<Longrightarrow> l n m \<or> n = Suc m"
+  shows "l = (\<le>)"
+proof (intro HOL.ext iffI)
+  fix n m
+  show "l n m \<Longrightarrow> n \<le> m"
+  proof (induction m)
+    case 0
+    then show ?case using zero by simp
+  next
+    case (Suc m)
+    from succ[OF Suc.prems] Suc.IH show ?case by auto
+  qed
+  show "n \<le> m \<Longrightarrow> l n m"
+    by (induction m) (auto simp: le_Suc_eq intro: refl step)
+qed
+
+lemma nat_lt_char:
+  fixes t :: "nat \<Rightarrow> nat \<Rightarrow> bool"
+  assumes "\<And>n m. t n m \<Longrightarrow> l (Suc n) m" "\<And>n m. l (Suc n) m \<Longrightarrow> t n m" "l = (\<le>)"
+  shows "t = (<)"
+proof (intro HOL.ext)
+  fix n m show "t n m = (n < m)" using assms(1)[of n m] assms(2)[of n m] assms(3) by auto
+qed
+
 ML_file \<open>lean_setup.ML\<close>
 
 end

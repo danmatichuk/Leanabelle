@@ -253,6 +253,12 @@ section \<open>The procedure\<close>
 text \<open>Descriptions of ported definitions; they are used for what is ported later.\<close>
 named_theorems lean_emb
 
+text \<open>
+  Equations that say which HOL operation a ported constant is. A ported theorem is rewritten
+  with them.
+\<close>
+named_theorems lean_ops
+
 ML_file \<open>lean_port.ML\<close>
 
 end

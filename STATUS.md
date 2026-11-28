@@ -99,6 +99,20 @@ result.
   its own, with a HOL proof that its statement holds in the model. Done for `propext`, and for
   `funext`: Lean proves it from quotients, which the model does not have, but functions in the
   model are extensional, so the statement holds and replaces Lean's proof.
+- **Statements without type classes** (`lean/Ops.lean`, `wrapType` in `lean/ImplGen.lean`,
+  `port_operations` in `lean_setup.ML`): a statement such as `n + m = m + n` is an application of
+  `HAdd.hAdd` to instances, which has no direct counterpart in HOL.
+  - `#port_dump` restates every listed theorem over plain constants (`Port.nadd`, `nmul`, `nsub`,
+    `nle`, `nlt`; numerals as `Nat.succ`/`Nat.zero`; `¬` and `≠` as implications to `False`) as a
+    theorem `Port.<name>` proved by the original. Lean's kernel checks that the two statements
+    agree, and so does the checker here.
+  - The export also carries the theorems that determine each constant (for example
+    `nadd n 0 = n` and `nadd n (succ m) = succ (nadd n m)`). The setup ports them and derives
+    that the constant is HOL's operation (`<B>_ops`, for example `N6_nadd = (+)`).
+  - `Lean_Port.port` takes the restated version of a theorem when there is one and rewrites with
+    those equations. So `(Theorem, "Nat.add_comm", b)` gives `n + m = m + n` with nothing written
+    by hand on either side. `Test_Ops.thy` does this for 14 theorems (`lean/NatLib6.lean` only
+    lists their names).
 - **Survey** (`lean/Survey.lean`): what a few more `Nat` theorems depend on. `Nat.mul_assoc`,
   `Nat.add_sub_cancel` and `Nat.succ_ne_zero` need `True`, `Iff`, `False`, `Bool` and the axiom
   `propext`; `Nat.le_refl` and `Nat.le_trans` need the inductive family `Nat.le` (and `HEq`).
@@ -139,9 +153,12 @@ this size fails without a message; evaluation that generates code dynamically wo
   done for `Nat.le`.
 - Recursors of structures (`PProd.rec` and so on) are dropped from the environment; a
   declaration that uses one is rejected.
-- Statements have to be put in terms of constants whose types have HOL counterparts. A statement
-  that mentions type classes directly (`n + m` rather than `nadd n m`) cannot be bridged; the
-  wrapper is written on the Lean side, as in `lean/Cone.lean`.
+- Statements are restated automatically only for `+`, `*`, `-`, `≤`, `<`, `≥`, `>`, numerals up
+  to 32, `¬` and `≠` on `Nat`. Other operations through type classes (`/`, `%`, `^`, `min`, `==`,
+  `∣`) still need a wrapper written on the Lean side, or an entry added to `Ops.lean` and its
+  three tables (`wrapType`, `opLemmas`, `operations` in `lean_setup.ML`).
+- The setup for an export that uses these operations takes about a minute, of which 25 s is
+  porting the constants and their theorems.
 - The bridge handles only constants without universe parameters.
 - The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
@@ -156,12 +173,13 @@ No specific target has been named yet, so the order follows what Lean's `Nat` li
 
 Done from the previous plan: the remaining connectives, structure recursors, projections of
 structures in `Prop`, bridge rules for the connectives, `Nat.le` with the order theorems, and
-generated encodings of inductive predicates.
+generated encodings of inductive predicates, and statements without type classes for the basic
+operations of `Nat`.
 
-1. **Type classes in statements**
-   - Describe an instance applied at `Nat` by the HOL operation, so that wrappers on the Lean
-     side (`nadd n m := n + m` with its equations) are no longer needed. Mostly ML work in
-     `lean_port.ML`.
+1. **More operations in statements**
+   - Division, modulo, power, `min`/`max`, divisibility, boolean equality: one entry each in
+     `lean/Ops.lean` with the theorems that determine it, and a rule in `CIC_Axioms.thy`.
+   - Equations between propositions, and statements that quantify over predicates.
 
 2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.

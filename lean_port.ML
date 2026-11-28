@@ -5,7 +5,9 @@
         the HOL constant is defined by the translated body
       constant: the same for any Lean constant whose type has a HOL counterpart; the HOL
         constant is the one that the Lean constant's value describes, with no equation for it
-      theorem: a Lean theorem becomes a HOL theorem
+      theorem: a Lean theorem becomes a HOL theorem; if the export has it restated for porting
+        (as Port.c, see lean/ImplGen.lean), that version is taken, and the constants that stand
+        for operations are replaced by the operations of HOL (lean_ops)
       port: several of these in the given order; the environment is consulted once for all
       value: the equation that gives the value of a Lean definition in the model
       eval_eq: the equation between a term and the result of evaluating it
@@ -42,27 +44,38 @@ fun dest_inv inv =
   | _ => error "Expected a theorem of the form: inv M C");
 
 (*the expressions that the environment holds for names, with the equations that say so:
-  the body for a definition, the type otherwise; one evaluation for all*)
+  the body for a definition, the type otherwise; one evaluation for all. A theorem may have a
+  version that is stated for porting, which is preferred. With the names that were taken.*)
 fun lookups ctxt inv specs =
   let
     val (_, C) = dest_inv inv;
     fun lhs (Define, c) = \<^Const>\<open>defn_expr for C \<open>HOLogic.mk_string c\<close>\<close>
       | lhs (_, c) = \<^Const>\<open>const_expr for C \<open>HOLogic.mk_string c\<close>\<close>;
-    val lhss = HOLogic.mk_list \<^typ>\<open>expr option\<close> (map lhs specs);
-    val rhss = Code_Evaluation.dynamic_value_strict ctxt lhss;
-    val _ = (specs ~~ HOLogic.dest_list rhss) |> List.app (fn ((kind, c), rhs) =>
-      (case rhs of
-        \<^Const_>\<open>Some _ for _\<close> => ()
-      | _ => error ("No " ^ (case kind of Define => "definition" | _ => "constant") ^
-          " without universe parameters: " ^ quote c)));
+    fun candidates (Theorem, c) = [(Theorem, "Port." ^ c), (Theorem, c)]
+      | candidates spec = [spec];
+    val cands = map candidates specs;
+    val vals =
+      Code_Evaluation.dynamic_value_strict ctxt
+        (HOLogic.mk_list \<^typ>\<open>expr option\<close> (map lhs (flat cands)))
+      |> HOLogic.dest_list;
+    fun is_some \<^Const_>\<open>Some _ for _\<close> = true
+      | is_some _ = false;
+    val chosen = map2 (fn (kind, c) => fn cvs =>
+        (case find_first (is_some o #2) cvs of
+          SOME cv => cv
+        | NONE => error ("No " ^ (case kind of Define => "definition" | _ => "constant") ^
+            " without universe parameters: " ^ quote c)))
+      specs (map2 (curry (op ~~)) cands (unflat cands vals));
+    val lhss = HOLogic.mk_list \<^typ>\<open>expr option\<close> (map (lhs o #1) chosen);
+    val rhss = HOLogic.mk_list \<^typ>\<open>expr option\<close> (map #2 chosen);
     val eq =
       Goal.prove ctxt [] [] (HOLogic.mk_Trueprop (HOLogic.mk_eq (lhss, rhss)))
         (fn {context = ctxt', ...} => eval_tac ctxt' 1);
     val ss = put_simpset HOL_ss ctxt |> Simplifier.add_simps @{thms list.inject};
-  in
-    if length specs = 1 then [Simplifier.simplify ss eq]
-    else HOLogic.conj_elims (Simplifier.simplify ss eq)
-  end;
+    val eqs =
+      if length specs = 1 then [Simplifier.simplify ss eq]
+      else HOLogic.conj_elims (Simplifier.simplify ss eq);
+  in map (#2 o #1) chosen ~~ eqs end;
 
 fun rules ctxt =
   Named_Theorems.get ctxt \<^named_theorems>\<open>lean_emb\<close> @
@@ -136,17 +149,21 @@ fun constant_with eq inv c b lthy =
 
 fun theorem_with eq inv c b lthy =
   let
+    val ops =
+      map (fn th => th RS @{thm eq_reflection}) (Named_Theorems.get lthy \<^named_theorems>\<open>lean_ops\<close>);
     val th =
       solve lthy (quote c) (@{thm PRP_D} OF [membership eq inv c lthy])
-      |> Object_Logic.rulify lthy;
+      |> Object_Logic.rulify lthy
+      |> Raw_Simplifier.rewrite_rule lthy ops;
     val (_, lthy') = Local_Theory.note ((b, []), [th]) lthy;
   in lthy' end;
 
-fun port1 inv ((Define, c, b), eq) = define_with eq inv c b
-  | port1 inv ((Constant, c, b), eq) = constant_with eq inv c b
-  | port1 inv ((Theorem, c, b), eq) = theorem_with eq inv c b;
+fun port1 inv ((Define, _, b), (c, eq)) = define_with eq inv c b
+  | port1 inv ((Constant, _, b), (c, eq)) = constant_with eq inv c b
+  | port1 inv ((Theorem, _, b), (c, eq)) = theorem_with eq inv c b;
 
-fun port inv specs lthy =
+fun port _ [] lthy = lthy
+  | port inv specs lthy =
   let val eqs = lookups lthy inv (map (fn (kind, c, _) => (kind, c)) specs)
   in fold (port1 inv) (specs ~~ eqs) lthy end;
 
@@ -158,10 +175,10 @@ fun theorem inv c b = port inv [(Theorem, c, b)];
 fun value_of inv eq ctxt = value_thm eq inv ctxt;
 
 fun values inv cs ctxt =
-  map (fn eq => value_thm eq inv ctxt) (lookups ctxt inv (map (pair Define) cs));
+  map (fn (_, eq) => value_thm eq inv ctxt) (lookups ctxt inv (map (pair Define) cs));
 
 fun value inv c b lthy =
-  let val [eq] = lookups lthy inv [(Define, c)]
+  let val [(_, eq)] = lookups lthy inv [(Define, c)]
   in snd (Local_Theory.note ((b, []), [value_thm eq inv lthy]) lthy) end;
 
 fun eval_eq b t lthy =
