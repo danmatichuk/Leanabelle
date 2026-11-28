@@ -1,0 +1,471 @@
+theory CIC_SChk
+  imports CIC_Tm CIC_Level
+begin
+
+text \<open>
+  A type checker whose soundness is proved directly against the set-theoretic interpretation
+  (\<open>CIC_SChk_Sound.thy\<close>), without a detour through the typing judgment and its metatheory.
+
+  It follows the kernel, but is stricter where the model needs it: a beta step first checks that
+  the argument has the type written on the lambda, and a rule of a recursor or a projection of a
+  constructor first checks the arguments against the argument types of the constant. It is also
+  restricted: it knows no K-rule and no eta for structures, and strings are not supported.
+
+  The checker is one recursive function on requests, without fuel; a call that does not
+  terminate has no result.
+\<close>
+
+section \<open>Environments\<close>
+
+text \<open>As \<open>cenv\<close>, with closed terms for types and values.\<close>
+record senv =
+  s_const :: "name \<rightharpoonup> name list \<times> tm"
+  s_defn :: "name \<rightharpoonup> name list \<times> tm \<times> nat"
+  s_rule :: "name \<times> name \<rightharpoonup> name list \<times> nat \<times> expr \<times> expr \<times> nat \<times> nat"
+  s_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
+  s_strict :: "name \<rightharpoonup> nat"
+
+type_synonym tctx = "(fvarId \<times> tm) list"
+
+section \<open>Requests and answers\<close>
+
+datatype req =
+    RInfer tctx tm         \<comment> \<open>a type of the term\<close>
+  | RSort tctx tm          \<comment> \<open>a level \<open>u\<close> such that the term has type \<open>Sort u\<close>\<close>
+  | RDefeq tctx tm tm      \<comment> \<open>are the terms definitionally equal?\<close>
+  | RWhnf bool tctx tm     \<comment> \<open>weak head normal form, with or without unfolding definitions\<close>
+
+datatype resp = PTm tm | PLvl level | PBool bool | PFail
+
+type_synonym chk = "req \<Rightarrow> resp option"
+
+text \<open>Sequencing. An answer of the wrong kind is a failure; for a test, anything but "yes" is "no".\<close>
+
+definition bindT :: "resp option \<Rightarrow> (tm \<Rightarrow> resp option) \<Rightarrow> resp option" where
+  "bindT m g = Option.bind m (\<lambda>r. case r of PTm t \<Rightarrow> g t | _ \<Rightarrow> Some PFail)"
+
+definition bindL :: "resp option \<Rightarrow> (level \<Rightarrow> resp option) \<Rightarrow> resp option" where
+  "bindL m g = Option.bind m (\<lambda>r. case r of PLvl l \<Rightarrow> g l | _ \<Rightarrow> Some PFail)"
+
+definition andB :: "resp option \<Rightarrow> (unit \<Rightarrow> resp option) \<Rightarrow> resp option" where
+  "andB m g = Option.bind m (\<lambda>r. if r = PBool True then g () else Some (PBool False))"
+
+definition orB :: "resp option \<Rightarrow> (unit \<Rightarrow> resp option) \<Rightarrow> resp option" where
+  "orB m g = Option.bind m (\<lambda>r. if r = PBool True then Some (PBool True) else g ())"
+
+abbreviation no :: "resp option" where "no \<equiv> Some (PBool False)"
+abbreviation yes :: "resp option" where "yes \<equiv> Some (PBool True)"
+abbreviation failed :: "resp option" where "failed \<equiv> Some PFail"
+
+lemma bindT_mono [partial_function_mono]:
+  assumes "mono_option B" "\<And>y. mono_option (\<lambda>f. C y f)"
+  shows "mono_option (\<lambda>f. bindT (B f) (\<lambda>y. C y f))"
+  unfolding bindT_def
+proof (rule bind_mono[OF assms(1)])
+  fix y show "mono_option (\<lambda>f. case y of PTm t \<Rightarrow> C t f | _ \<Rightarrow> failed)"
+    by (cases y) (simp_all add: assms(2) partial_function_mono)
+qed
+
+lemma bindL_mono [partial_function_mono]:
+  assumes "mono_option B" "\<And>y. mono_option (\<lambda>f. C y f)"
+  shows "mono_option (\<lambda>f. bindL (B f) (\<lambda>y. C y f))"
+  unfolding bindL_def
+proof (rule bind_mono[OF assms(1)])
+  fix y show "mono_option (\<lambda>f. case y of PLvl l \<Rightarrow> C l f | _ \<Rightarrow> failed)"
+    by (cases y) (simp_all add: assms(2) partial_function_mono)
+qed
+
+lemma andB_mono [partial_function_mono]:
+  assumes "mono_option B" "\<And>y. mono_option (\<lambda>f. C y f)"
+  shows "mono_option (\<lambda>f. andB (B f) (\<lambda>y. C y f))"
+  unfolding andB_def
+  by (rule bind_mono[OF assms(1)]) (auto intro: assms(2) partial_function_mono)
+
+lemma orB_mono [partial_function_mono]:
+  assumes "mono_option B" "\<And>y. mono_option (\<lambda>f. C y f)"
+  shows "mono_option (\<lambda>f. orB (B f) (\<lambda>y. C y f))"
+  unfolding orB_def
+  by (rule bind_mono[OF assms(1)]) (auto intro: assms(2) partial_function_mono)
+
+section \<open>Auxiliary functions\<close>
+
+text \<open>A variable above everything in the context and above the given bound.\<close>
+definition tfresh :: "tctx \<Rightarrow> nat \<Rightarrow> fvarId" where
+  "tfresh \<Gamma> n \<equiv> Suc (fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> n)"
+
+text \<open>The height of the definition at the head, if it unfolds.\<close>
+definition theight :: "senv \<Rightarrow> tm \<Rightarrow> nat option" where
+  "theight C t \<equiv> (case tview (fst (tspine t)) of
+      VConst c us \<Rightarrow> (case s_defn C c of Some (ps, v, h) \<Rightarrow> Some h | None \<Rightarrow> None)
+    | _ \<Rightarrow> None)"
+
+text \<open>Unfolding the definition at the head.\<close>
+definition tunfold :: "senv \<Rightarrow> tm \<Rightarrow> tm option" where
+  "tunfold C t \<equiv> (case tspine t of (h, as) \<Rightarrow> (case tview h of
+      VConst c us \<Rightarrow> (case s_defn C c of
+          Some (ps, v, hh) \<Rightarrow> if length us = length ps then Some (tApps (tInstL ps us v) as) else None
+        | None \<Rightarrow> None)
+    | _ \<Rightarrow> None))"
+
+text \<open>The type of field \<open>j + n\<close>, as \<open>proj_type\<close>.\<close>
+fun tproj_type :: "name \<Rightarrow> tm \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> tm option" where
+  "tproj_type S e j 0 T = (case tview T of VPi A B \<Rightarrow> Some A | _ \<Rightarrow> None)"
+| "tproj_type S e j (Suc n) T = (case tview T of
+      VPi A B \<Rightarrow> tproj_type S e (Suc j) n (bopen B (tProj S j e))
+    | _ \<Rightarrow> None)"
+
+text \<open>Instantiating the leading binders of a type.\<close>
+fun tforalls :: "tm list \<Rightarrow> tm \<Rightarrow> tm option" where
+  "tforalls [] T = Some T"
+| "tforalls (a # as) T = (case tview T of VPi A B \<Rightarrow> tforalls as (bopen B a) | _ \<Rightarrow> None)"
+
+text \<open>The instance of a computation rule for given pattern variables, if it is a closed term.\<close>
+definition rule_inst :: "name list \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> expr \<Rightarrow> tm option" where
+  "rule_inst ps us vars e \<equiv> tm_of (inst_rule ps us (map Rep_tm vars) e)"
+
+section \<open>The parts of the checker\<close>
+
+text \<open>In all of these, \<open>k\<close> is the checker itself, for the recursive calls.\<close>
+
+text \<open>\<open>e\<close> has type \<open>A\<close>.\<close>
+definition s_check :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_check k \<Gamma> e A = bindT (k (RInfer \<Gamma> e)) (\<lambda>A'. if A' = A then yes else k (RDefeq \<Gamma> A' A))"
+
+text \<open>A type as a function type.\<close>
+definition s_as_pi :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_as_pi k \<Gamma> F = (case tview F of VPi A B \<Rightarrow> Some (PTm F) | _ \<Rightarrow> k (RWhnf True \<Gamma> F))"
+
+text \<open>The arguments have the argument types of \<open>T\<close>, one after the other.\<close>
+fun s_spine :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm list \<Rightarrow> resp option" where
+  "s_spine k \<Gamma> T [] = yes"
+| "s_spine k \<Gamma> T (a # as) = (case tview T of
+      VPi A B \<Rightarrow> andB (s_check k \<Gamma> a A) (\<lambda>_. s_spine k \<Gamma> (bopen B a) as)
+    | _ \<Rightarrow> no)"
+
+definition s_infer_proj :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_infer_proj C k \<Gamma> S i s =
+     bindT (k (RInfer \<Gamma> s)) (\<lambda>T0'. bindT (k (RWhnf True \<Gamma> T0')) (\<lambda>T0.
+       (case tspine T0 of (h, as) \<Rightarrow> (case tview h of
+          VConst c us \<Rightarrow> (case s_struct C S of
+              Some (ctor, np, nf) \<Rightarrow> (case s_const C ctor of
+                  Some (ps, cty) \<Rightarrow>
+                    if c = S \<and> length us = length ps \<and> length as = np \<and> i < nf then
+                      (case tforalls as (tInstL ps us cty) of
+                        Some T \<Rightarrow> (case tproj_type S s 0 i T of
+                            Some \<tau> \<Rightarrow> Some (PTm \<tau>)
+                          | None \<Rightarrow> failed)
+                      | None \<Rightarrow> failed)
+                    else failed
+                | None \<Rightarrow> failed)
+            | None \<Rightarrow> failed)
+        | _ \<Rightarrow> failed))))"
+
+definition s_infer :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_infer C k \<Gamma> e = (case tview e of
+      VFVar x \<Rightarrow> (case map_of \<Gamma> x of Some A \<Rightarrow> Some (PTm A) | None \<Rightarrow> failed)
+    | VSort u \<Rightarrow> Some (PTm (tSort (level.Succ u)))
+    | VConst c us \<Rightarrow> (case s_const C c of
+          Some (ps, \<tau>) \<Rightarrow> if length us = length ps then Some (PTm (tInstL ps us \<tau>)) else failed
+        | None \<Rightarrow> failed)
+    | VApp f a \<Rightarrow>
+        bindT (k (RInfer \<Gamma> f)) (\<lambda>F. bindT (s_as_pi k \<Gamma> F) (\<lambda>P.
+          (case tview P of
+            VPi A B \<Rightarrow>
+              bindT (k (RInfer \<Gamma> a)) (\<lambda>A'.
+                if A' = A then Some (PTm (bopen B a))
+                else Option.bind (k (RDefeq \<Gamma> A' A)) (\<lambda>r.
+                  if r = PBool True then Some (PTm (bopen B a)) else failed))
+          | _ \<Rightarrow> failed)))
+    | VLam A b \<Rightarrow>
+        (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)) in
+         bindT (k (RInfer ((x, A) # \<Gamma>) (bopen b (tFVar x)))) (\<lambda>\<tau>.
+           Some (PTm (tPi A (bclose x \<tau>)))))
+    | VPi A b \<Rightarrow>
+        bindL (k (RSort \<Gamma> A)) (\<lambda>u.
+          (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)) in
+           bindL (k (RSort ((x, A) # \<Gamma>) (bopen b (tFVar x)))) (\<lambda>v.
+             Some (PTm (tSort (level.IMax u v))))))
+    | VLet A v b nd \<Rightarrow> k (RInfer \<Gamma> (bopen b v))
+    | VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> Some (PTm (tConst ''Nat'' [])) | _ \<Rightarrow> failed)
+    | VProj S i s \<Rightarrow> s_infer_proj C k \<Gamma> S i s
+    | VBad \<Rightarrow> failed)"
+
+definition s_sort :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_sort k \<Gamma> T = bindT (k (RInfer \<Gamma> T)) (\<lambda>S.
+     bindT (case tview S of VSort u \<Rightarrow> Some (PTm S) | _ \<Rightarrow> k (RWhnf True \<Gamma> S)) (\<lambda>S'.
+       (case tview S' of VSort u \<Rightarrow> Some (PLvl u) | _ \<Rightarrow> failed)))"
+
+subsection \<open>Normalisation\<close>
+
+text \<open>
+  A recursor applied up to its major premise \<open>as ! m\<close>. The answer is the result of the rule, or
+  a failure if none applies.
+\<close>
+definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_iota C k \<Gamma> t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
+      VConst c us \<Rightarrow> (case s_strict C c of
+          Some m \<Rightarrow>
+            if length as = Suc m then
+              bindT (k (RWhnf True \<Gamma> (as ! m))) (\<lambda>mj.
+                (let mj' = (case tview mj of 
+                              VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> tLitUnfold l | _ \<Rightarrow> mj) 
+                            | _ \<Rightarrow> mj);
+                     as' = as[m := mj']
+                 in case tspine mj' of (hk, cargs) \<Rightarrow> (case tview hk of
+                    VConst kc cus \<Rightarrow> (case s_rule C (c, kc) of
+                        Some (ps, n, lhs, rhs, ni, nc) \<Rightarrow> (case s_const C c of
+                            Some (cps, cty) \<Rightarrow> (case s_const C kc of
+                                Some (kps, kty) \<Rightarrow>
+                                  (let vars = rev (take (m - ni) as' @ drop nc cargs)
+                                               @ drop (m - ni) (take m as') @ take nc cargs;
+                                       us' = us @ cus
+                                   in if length us = length cps \<and> length cus = length kps \<and>
+                                         length us' = length ps \<and> length vars = n \<and>
+                                         rule_inst ps us' vars lhs = Some (tApps (tConst c us) as')
+                                      then andB (s_spine k \<Gamma> (tInstL cps us cty) as') (\<lambda>_.
+                                             andB (s_spine k \<Gamma> (tInstL kps cus kty) cargs) (\<lambda>_.
+                                               (case rule_inst ps us' vars rhs of
+                                                 Some r \<Rightarrow> Some (PTm r)
+                                               | None \<Rightarrow> failed)))
+                                      else failed)
+                              | None \<Rightarrow> failed)
+                          | None \<Rightarrow> failed)
+                      | None \<Rightarrow> failed)
+                  | _ \<Rightarrow> failed)))
+            else failed
+        | None \<Rightarrow> failed)
+    | _ \<Rightarrow> failed))"
+
+text \<open>A projection out of a constructor application \<open>s\<close>, if its arguments are well-typed.\<close>
+definition s_proj_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_proj_red C k \<Gamma> S i s = (case tspine s of (h, as) \<Rightarrow> (case tview h of
+      VConst c us \<Rightarrow> (case s_struct C S of
+          Some (ctor, np, nf) \<Rightarrow> (case s_const C ctor of
+              Some (ps, cty) \<Rightarrow>
+                if c = ctor \<and> length us = length ps \<and> length as = np + nf \<and> i < nf then
+                  Option.bind (s_spine k \<Gamma> (tInstL ps us cty) as) (\<lambda>r.
+                    if r = PBool True then Some (PTm (as ! (np + i))) else failed)
+                else failed
+            | None \<Rightarrow> failed)
+        | None \<Rightarrow> failed)
+    | _ \<Rightarrow> failed))"
+
+text \<open>
+  Weak head normal form. If \<open>delta\<close>, definitions are unfolded. A step that cannot be justified
+  (an argument that does not check) leaves the term as it is.
+\<close>
+definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_whnf C k delta \<Gamma> e = (case tview e of
+      VApp f a \<Rightarrow> bindT (k (RWhnf delta \<Gamma> f)) (\<lambda>f'.
+        (case tview f' of
+          VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
+            if r = PBool True then k (RWhnf delta \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
+        | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
+            (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))))
+    | VLet A v b nd \<Rightarrow> k (RWhnf delta \<Gamma> (bopen b v))
+    | VProj S i s \<Rightarrow> bindT (k (RWhnf True \<Gamma> s)) (\<lambda>s'.
+        Option.bind (s_proj_red C k \<Gamma> S i s') (\<lambda>r.
+          (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tProj S i s')))))
+    | VConst c us \<Rightarrow>
+        (if delta then
+           (case s_defn C c of
+             Some (ps, v, h) \<Rightarrow>
+               if length us = length ps then k (RWhnf delta \<Gamma> (tInstL ps us v)) else Some (PTm e)
+           | None \<Rightarrow> Some (PTm e))
+         else Some (PTm e))
+    | _ \<Rightarrow> Some (PTm e))"
+
+subsection \<open>Definitional equality\<close>
+
+text \<open>Two proofs of the same proposition.\<close>
+definition s_irrel :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_irrel k \<Gamma> a b =
+     bindT (k (RInfer \<Gamma> a)) (\<lambda>P. bindL (k (RSort \<Gamma> P)) (\<lambda>l.
+       if equivL_dec l level.Zero then
+         bindT (k (RInfer \<Gamma> b)) (\<lambda>P'. if P' = P then yes else k (RDefeq \<Gamma> P' P))
+       else no))"
+
+text \<open>Two binders: equal domains, and equal bodies under a fresh variable.\<close>
+definition s_binder :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> body \<Rightarrow> tm \<Rightarrow> body \<Rightarrow> resp option" where
+  "s_binder k \<Gamma> A t A' t' = andB (k (RDefeq \<Gamma> A A')) (\<lambda>_.
+     (let x = tfresh \<Gamma> (max (tMaxFV A) (max (bMaxFV t) (bMaxFV t'))) in
+      k (RDefeq ((x, A) # \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x)))))"
+
+text \<open>\<open>e\<close> against a lambda, by eta-expanding \<open>e\<close>.\<close>
+definition s_eta :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_eta k \<Gamma> e lam = bindT (k (RInfer \<Gamma> e)) (\<lambda>F. bindT (s_as_pi k \<Gamma> F) (\<lambda>P.
+     (case tview P of
+       VPi A B \<Rightarrow>
+         (let x = tfresh \<Gamma> (max (tMaxFV A) (tMaxFV e)) in
+          k (RDefeq \<Gamma> (tLam A (bclose x (tApp e (tFVar x)))) lam))
+     | _ \<Rightarrow> no)))"
+
+text \<open>A literal against a constructor application.\<close>
+definition s_lit :: "chk \<Rightarrow> tctx \<Rightarrow> literal \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_lit k \<Gamma> l other = (case l of
+      literal.Nat n \<Rightarrow> (case tview (fst (tspine other)) of
+          VConst c us \<Rightarrow> k (RDefeq \<Gamma> (tLitUnfold l) other)
+        | _ \<Rightarrow> no)
+    | _ \<Rightarrow> no)"
+
+text \<open>Terms of the same shape, neither a lambda nor a literal.\<close>
+definition s_shape :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_shape k \<Gamma> a b = (case tview a of
+      VSort u \<Rightarrow> (case tview b of VSort v \<Rightarrow> Some (PBool (equivL_dec u v)) | _ \<Rightarrow> no)
+    | VConst c us \<Rightarrow> (case tview b of
+          VConst c' vs \<Rightarrow> Some (PBool (c = c' \<and> list_all2 equivL_dec us vs))
+        | _ \<Rightarrow> no)
+    | VPi A t \<Rightarrow> (case tview b of VPi A' t' \<Rightarrow> s_binder k \<Gamma> A t A' t' | _ \<Rightarrow> no)
+    | VProj S i s \<Rightarrow> (case tview b of
+          VProj S' i' s' \<Rightarrow> if S = S' \<and> i = i' then k (RDefeq \<Gamma> s s') else no
+        | _ \<Rightarrow> no)
+    | VApp f x \<Rightarrow> (case tview b of
+          VApp g y \<Rightarrow> andB (k (RDefeq \<Gamma> f g)) (\<lambda>_. k (RDefeq \<Gamma> x y))
+        | _ \<Rightarrow> no)
+    | _ \<Rightarrow> no)"
+
+definition s_structural :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_structural k \<Gamma> a b = (case tview a of
+      VLam A t \<Rightarrow> (case tview b of
+          VLam A' t' \<Rightarrow> s_binder k \<Gamma> A t A' t'
+        | _ \<Rightarrow> s_eta k \<Gamma> b a)
+    | VLit l \<Rightarrow> (case tview b of
+          VLam A' t' \<Rightarrow> s_eta k \<Gamma> a b
+        | VLit l' \<Rightarrow> no
+        | _ \<Rightarrow> s_lit k \<Gamma> l b)
+    | _ \<Rightarrow> (case tview b of
+          VLam A' t' \<Rightarrow> s_eta k \<Gamma> a b
+        | VLit l \<Rightarrow> s_lit k \<Gamma> l a
+        | _ \<Rightarrow> s_shape k \<Gamma> a b))"
+
+text \<open>
+  Both sides are in weak head normal form except for unfolding definitions. The definition of
+  greater height is unfolded first; for the same definition on both sides the arguments are
+  compared before unfolding.
+\<close>
+definition s_lazy :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_lazy C k \<Gamma> a b =
+     (if a = b then yes else
+      (case theight C a of
+        None \<Rightarrow> (case theight C b of
+            None \<Rightarrow> s_structural k \<Gamma> a b
+          | Some j \<Rightarrow> (case tunfold C b of Some b' \<Rightarrow> k (RDefeq \<Gamma> a b') | None \<Rightarrow> no))
+      | Some i \<Rightarrow> (case theight C b of
+            None \<Rightarrow> (case tunfold C a of Some a' \<Rightarrow> k (RDefeq \<Gamma> a' b) | None \<Rightarrow> no)
+          | Some j \<Rightarrow>
+              orB (if fst (tspine a) = fst (tspine b) then s_shape k \<Gamma> a b else no) (\<lambda>_.
+                (case tunfold C a of
+                  None \<Rightarrow> no
+                | Some a' \<Rightarrow> (case tunfold C b of
+                    None \<Rightarrow> no
+                  | Some b' \<Rightarrow>
+                      if j < i then k (RDefeq \<Gamma> a' b)
+                      else if i < j then k (RDefeq \<Gamma> a b')
+                      else k (RDefeq \<Gamma> a' b')))))))"
+
+text \<open>
+  Proof irrelevance comes first: once two terms are known to be proofs of the same proposition,
+  the terms themselves are not looked at.
+\<close>
+definition s_defeq :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_defeq C k \<Gamma> a b =
+     (if a = b then yes else
+      orB (s_irrel k \<Gamma> a b) (\<lambda>_.
+        bindT (k (RWhnf False \<Gamma> a)) (\<lambda>a1. bindT (k (RWhnf False \<Gamma> b)) (\<lambda>b1.
+          s_lazy C k \<Gamma> a1 b1))))"
+
+section \<open>The checker\<close>
+
+definition s_step :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow> resp option" where
+  "s_step C k r = (case r of
+      RInfer \<Gamma> e \<Rightarrow> s_infer C k \<Gamma> e
+    | RSort \<Gamma> T \<Rightarrow> s_sort k \<Gamma> T
+    | RDefeq \<Gamma> a b \<Rightarrow> s_defeq C k \<Gamma> a b
+    | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e)"
+
+subsection \<open>Every part is monotone in the recursive calls\<close>
+
+lemma s_check_mono [partial_function_mono]: "mono_option (\<lambda>k. s_check k \<Gamma> e A)"
+  unfolding s_check_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_as_pi_mono [partial_function_mono]: "mono_option (\<lambda>k. s_as_pi k \<Gamma> F)"
+  unfolding s_as_pi_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_spine_mono [partial_function_mono]: "mono_option (\<lambda>k. s_spine k \<Gamma> T as)"
+proof (induction as arbitrary: T)
+  case Nil
+  show ?case by (simp add: partial_function_mono)
+next
+  case (Cons a as)
+  show ?case
+    unfolding s_spine.simps
+    by (cases "tview T") (auto intro!: partial_function_mono Cons)
+qed
+
+lemma s_infer_proj_mono [partial_function_mono]: "mono_option (\<lambda>k. s_infer_proj C k \<Gamma> S i s)"
+  unfolding s_infer_proj_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_infer_mono [partial_function_mono]: "mono_option (\<lambda>k. s_infer C k \<Gamma> e)"
+  unfolding s_infer_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_sort_mono [partial_function_mono]: "mono_option (\<lambda>k. s_sort k \<Gamma> T)"
+  unfolding s_sort_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_iota_mono [partial_function_mono]: "mono_option (\<lambda>k. s_iota C k \<Gamma> t)"
+  unfolding s_iota_def Let_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_proj_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_proj_red C k \<Gamma> S i s)"
+  unfolding s_proj_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_whnf_mono [partial_function_mono]: "mono_option (\<lambda>k. s_whnf C k delta \<Gamma> e)"
+  unfolding s_whnf_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_irrel_mono [partial_function_mono]: "mono_option (\<lambda>k. s_irrel k \<Gamma> a b)"
+  unfolding s_irrel_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_binder_mono [partial_function_mono]: "mono_option (\<lambda>k. s_binder k \<Gamma> A t A' t')"
+  unfolding s_binder_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_eta_mono [partial_function_mono]: "mono_option (\<lambda>k. s_eta k \<Gamma> e lam)"
+  unfolding s_eta_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_lit_mono [partial_function_mono]: "mono_option (\<lambda>k. s_lit k \<Gamma> l other)"
+  unfolding s_lit_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_shape_mono [partial_function_mono]: "mono_option (\<lambda>k. s_shape k \<Gamma> a b)"
+  unfolding s_shape_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_structural_mono [partial_function_mono]: "mono_option (\<lambda>k. s_structural k \<Gamma> a b)"
+  unfolding s_structural_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_lazy_mono [partial_function_mono]: "mono_option (\<lambda>k. s_lazy C k \<Gamma> a b)"
+  unfolding s_lazy_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_defeq_mono [partial_function_mono]: "mono_option (\<lambda>k. s_defeq C k \<Gamma> a b)"
+  unfolding s_defeq_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_step_mono [partial_function_mono]: "mono_option (\<lambda>k. s_step C k r)"
+  unfolding s_step_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+subsection \<open>Tying the knot\<close>
+
+context
+  fixes C :: senv
+begin
+
+partial_function (option) schk :: "req \<Rightarrow> resp option" where
+  "schk r = s_step C schk r"
+
+end
+
+text \<open>Checking a declaration: the type is a type, and the value (if any) has that type.\<close>
+
+definition s_type_ok :: "senv \<Rightarrow> tm \<Rightarrow> bool" where
+  "s_type_ok C ty \<equiv> (case schk C (RSort [] ty) of Some (PLvl u) \<Rightarrow> True | _ \<Rightarrow> False)"
+
+definition s_value_ok :: "senv \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> bool" where
+  "s_value_ok C v ty \<equiv> (case schk C (RInfer [] v) of
+      Some (PTm T) \<Rightarrow> T = ty \<or> schk C (RDefeq [] T ty) = yes
+    | _ \<Rightarrow> False)"
+
+end
