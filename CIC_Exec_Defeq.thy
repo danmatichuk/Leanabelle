@@ -112,6 +112,10 @@ lemma K_defeq:
    env_of C;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
   using K unfolding chk_sound_def by blast
 
+lemma K_whnf:
+  "k_whnf K \<Gamma> e = Some e' \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> e : \<tau> \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> e \<equiv> e' : \<tau>"
+  using K unfolding chk_sound_def by blast
+
 lemma head_eq_sound:
   assumes "head_eq h h'" and ty: "env_of C;\<Gamma> \<turnstile> h : \<tau>"
   shows "\<exists>X. env_of C;\<Gamma> \<turnstile> h \<equiv> h' : X"
@@ -219,15 +223,15 @@ proof -
 qed
 
 lemma eta_eq_sound:
-  assumes eta: "eta_eq W K \<Gamma> e lam"
+  assumes eta: "eta_eq K \<Gamma> e lam"
     and te: "env_of C;map_of \<Gamma> \<turnstile> e : \<tau>e" and tl: "env_of C;map_of \<Gamma> \<turnstile> lam : \<tau>l"
   shows "env_of C;map_of \<Gamma> \<turnstile> e \<equiv> lam : \<tau>e"
 proof -
   from eta obtain F A B where F: "k_infer K \<Gamma> e = Some F"
-    and pi: "ensure_pi W K \<Gamma> F = Some (A, B)"
+    and pi: "ensure_pi K \<Gamma> F = Some (A, B)"
     and d: "k_defeq K \<Gamma> (Lam A (App e (BVar 0))) lam"
     by (auto simp: eta_eq_def split: option.splits)
-  from ensure_pi_sound[OF wb W K pi K_infer[OF F]]
+  from ensure_pi_sound[OF wb K pi K_infer[OF F]]
   have e: "env_of C;map_of \<Gamma> \<turnstile> e : ForallE A B" .
   from D_eta[OF e]
   have ex: "env_of C;map_of \<Gamma> \<turnstile> Lam A (App e (BVar 0)) \<equiv> e : ForallE A B" .
@@ -237,7 +241,7 @@ proof -
 qed
 
 lemma eta_eq_sound':
-  "eta_eq W K \<Gamma> b a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> a : \<tau>a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> b : \<tau>b \<Longrightarrow>
+  "eta_eq K \<Gamma> b a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> a : \<tau>a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> b : \<tau>b \<Longrightarrow>
    env_of C;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
   by (blast intro: D_retype[OF wb] D_symm dest: eta_eq_sound)
 
@@ -291,16 +295,168 @@ next
   from spine_eq_sound[OF this ta tb] show ?thesis .
 qed (use ss in \<open>simp_all add: same_shape_def\<close>)
 
+lemma major_K_sound:
+  assumes mk: "major_K C K \<Gamma> r mj = Some new" and tm: "env_of C;map_of \<Gamma> \<turnstile> mj : \<tau>"
+  shows "env_of C;map_of \<Gamma> \<turnstile> mj \<equiv> new : \<tau>"
+proof -
+  from mk obtain T l T' where T: "k_infer K \<Gamma> mj = Some T" and l: "k_isort K \<Gamma> T = Some l"
+    and T': "k_whnf K \<Gamma> T = Some T'" and z: "equivL_dec l level.Zero"
+    and ck: "check_expr K \<Gamma> new T'"
+    by (auto simp: major_K_def Let_def split: option.splits prod.splits expr.splits if_splits)
+  from K_whnf[OF T' K_isort[OF l]]
+  have eq: "env_of C;map_of \<Gamma> \<turnstile> T \<equiv> T' : Sort l" .
+  from T_conv[OF K_infer[OF T] eq] have m: "env_of C;map_of \<Gamma> \<turnstile> mj : T'" .
+  from T_sort_conv[OF wb_rhs[OF wb eq] equivL_dec_sound[OF z]]
+  have P: "env_of C;map_of \<Gamma> \<turnstile> T' : Sort level.Zero" .
+  from check_expr_sound[OF wb K ck] have n: "env_of C;map_of \<Gamma> \<turnstile> new : T'" .
+  from D_retype[OF wb D_irrel[OF P m n] tm] show ?thesis .
+qed
+
+lemma unstick_step_app:
+  "\<not> (\<exists>S i s. e = Proj S i s) \<Longrightarrow> unstick_step C K \<Gamma> e = (case strip_app e of
+        (Const r us, as) \<Rightarrow> (case c_strict C r of
+            Some m \<Rightarrow>
+              if m < length as then
+                (case c_krec C r of
+                  Some kr \<Rightarrow> (case major_K C K \<Gamma> r (as ! m) of
+                      Some new \<Rightarrow> Some (Some (mkApps (Const r us) (as[m := new])))
+                    | None \<Rightarrow> None)
+                | None \<Rightarrow> (case k_whnf K \<Gamma> (as ! m) of
+                    None \<Rightarrow> None
+                  | Some mj \<Rightarrow>
+                      Some (if mj \<noteq> as ! m then Some (mkApps (Const r us) (as[m := mj]))
+                            else None)))
+              else Some None
+          | None \<Rightarrow> Some None)
+      | _ \<Rightarrow> Some None)"
+  by (cases e) (simp_all add: unstick_step_def)
+
+lemma unstick_step_sound:
+  assumes us: "unstick_step C K \<Gamma> e = Some (Some e')" and te: "env_of C;map_of \<Gamma> \<turnstile> e : \<tau>"
+  shows "env_of C;map_of \<Gamma> \<turnstile> e \<equiv> e' : \<tau>"
+proof (cases "\<exists>S i s. e = Proj S i s")
+  case True
+  then obtain S i s where e: "e = Proj S i s" by blast
+  with us obtain s' where w: "k_whnf K \<Gamma> s = Some s'" and e': "e' = Proj S i s'"
+    by (auto simp: unstick_step_def split: option.splits if_splits)
+  from te e obtain T where s: "env_of C;map_of \<Gamma> \<turnstile> s : T" by (auto elim: proj_inv)
+  from D_proj[OF te[unfolded e] K_whnf[OF w s]] show ?thesis unfolding e e' .
+next
+  case False
+  from us[unfolded unstick_step_app[OF False]]
+  obtain r us' as m where sa: "strip_app e = (Const r us', as)" and m: "m < length as"
+    and rep: "(\<exists>new. major_K C K \<Gamma> r (as ! m) = Some new \<and> e' = mkApps (Const r us') (as[m := new])) \<or>
+              (\<exists>mj. k_whnf K \<Gamma> (as ! m) = Some mj \<and> e' = mkApps (Const r us') (as[m := mj]))"
+    by (auto split: prod.splits expr.splits option.splits if_splits)
+  from sa have e: "e = mkApps (Const r us') as" by (rule strip_app_mkApps)
+  note te' = te[unfolded e]
+  from rep show ?thesis
+  proof (elim disjE exE conjE)
+    fix new assume mk: "major_K C K \<Gamma> r (as ! m) = Some new"
+      and e': "e' = mkApps (Const r us') (as[m := new])"
+    show ?thesis unfolding e e'
+      by (rule mkApps_arg_eq[OF _ m refl te']) (rule major_K_sound[OF mk], assumption)
+  next
+    fix mj assume w: "k_whnf K \<Gamma> (as ! m) = Some mj"
+      and e': "e' = mkApps (Const r us') (as[m := mj])"
+    show ?thesis unfolding e e'
+      by (rule mkApps_arg_eq[OF _ m refl te']) (rule K_whnf[OF w], assumption)
+  qed
+qed
+
+lemma whnf_step_sound_aux:
+  assumes ws: "whnf_step C W K \<Gamma> e = Some e'" and te: "env_of C;map_of \<Gamma> \<turnstile> e : \<tau>"
+  shows "env_of C;map_of \<Gamma> \<turnstile> e \<equiv> e' : \<tau>"
+proof -
+  from ws obtain e1 where w: "w_full W e = Some e1"
+    and rest: "(unstick_step C K \<Gamma> e1 = Some None \<and> e' = e1) \<or>
+               (\<exists>e2. unstick_step C K \<Gamma> e1 = Some (Some e2) \<and> k_whnf K \<Gamma> e2 = Some e')"
+    by (auto simp: whnf_step_def split: option.splits)
+  from W w have st: "steps (env_of C) e e1" by (auto simp: whnf_sound_def)
+  note d1 = D_steps[OF wb te st] and t1 = T_steps[OF wb te st]
+  from rest show ?thesis
+  proof (elim disjE exE conjE)
+    assume "unstick_step C K \<Gamma> e1 = Some None" "e' = e1"
+    with d1 show ?thesis by simp
+  next
+    fix e2 assume u: "unstick_step C K \<Gamma> e1 = Some (Some e2)" and k: "k_whnf K \<Gamma> e2 = Some e'"
+    note d2 = unstick_step_sound[OF u t1]
+    note d3 = K_whnf[OF k wb_rhs[OF wb d2]]
+    from d1 d2 d3 show ?thesis by (blast intro: typed_defeq.trans_eq)
+  qed
+qed
+
+lemma eta_struct_sound:
+  assumes es: "eta_struct C K \<Gamma> t s"
+    and tt: "env_of C;map_of \<Gamma> \<turnstile> t : \<tau>t" and ts: "env_of C;map_of \<Gamma> \<turnstile> s : \<tau>s"
+  shows "env_of C;map_of \<Gamma> \<turnstile> t \<equiv> s : \<tau>t"
+proof -
+  from es obtain T' where T': "k_infer K \<Gamma> t = Some T'"
+    by (cases "k_infer K \<Gamma> t") (auto simp: eta_struct_def)
+  from es T' obtain l where l: "k_isort K \<Gamma> T' = Some l"
+    by (cases "k_isort K \<Gamma> T'") (auto simp: eta_struct_def)
+  from es T' l obtain T where w: "k_whnf K \<Gamma> T' = Some T"
+    by (cases "k_whnf K \<Gamma> T'") (auto simp: eta_struct_def)
+  obtain h as where sa0: "strip_app T = (h, as)" by (cases "strip_app T")
+  from es T' l w sa0 obtain S us where h: "h = Const S us"
+    by (cases h) (auto simp: eta_struct_def)
+  note sa = sa0[unfolded h]
+  from es T' l w sa obtain ctor np nf where st: "c_struct C S = Some (ctor, np, nf)"
+    by (cases "c_struct C S") (auto simp: eta_struct_def)
+  from es T' l w sa st have len: "length as = np"
+    and ck: "check_expr K \<Gamma> (mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i t) [0..<nf])) T"
+    and rest0: "if nf = 0 then check_expr K \<Gamma> s T
+       else (case fst (strip_app s) of
+           Const k vs \<Rightarrow> k = ctor \<and> 
+             spine_eq K \<Gamma> (mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i t) [0..<nf])) s
+         | _ \<Rightarrow> False)"
+    by (simp_all add: eta_struct_def Let_def del: foldl_append)
+  from rest0 have rest: "(nf = 0 \<and> check_expr K \<Gamma> s T) \<or>
+       (nf \<noteq> 0 \<and> spine_eq K \<Gamma> (mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i t) [0..<nf])) s)"
+    by (auto split: if_splits expr.splits)
+  let ?ex = "mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i t) [0..<nf])"
+  let ?T = "mkApps (Const S us) as"
+  from sa have T: "T = ?T" by (rule strip_app_mkApps)
+  note eqT = K_whnf[OF w K_isort[OF l]]
+  from T_conv[OF K_infer[OF T'] eqT] have tT: "env_of C;map_of \<Gamma> \<turnstile> t : ?T" unfolding T .
+  from check_expr_sound[OF wb K ck] have ex: "env_of C;map_of \<Gamma> \<turnstile> ?ex : ?T" unfolding T .
+  from st have st': "structs (env_of C) S = Some (ctor, np, nf)" by simp
+  from typed_defeq.struct_eta[OF st' len tT ex]
+  have d1: "env_of C;map_of \<Gamma> \<turnstile> t \<equiv> ?ex : ?T" .
+  from rest have "\<exists>X. env_of C;map_of \<Gamma> \<turnstile> ?ex \<equiv> s : X"
+  proof (elim disjE conjE)
+    assume nf0: "nf = 0" and cs: "check_expr K \<Gamma> s T"
+    from check_expr_sound[OF wb K cs] have sT: "env_of C;map_of \<Gamma> \<turnstile> s : ?T" unfolding T .
+    from ex nf0 have ex0: "env_of C;map_of \<Gamma> \<turnstile>
+        mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i s) [0..<nf]) : ?T"
+      by simp
+    from typed_defeq.struct_eta[OF st' len sT ex0] nf0
+    have "env_of C;map_of \<Gamma> \<turnstile> s \<equiv> ?ex : ?T" by simp
+    then show ?thesis by (blast intro: D_symm)
+  next
+    assume "nf \<noteq> 0" and d: "spine_eq K \<Gamma> ?ex s"
+    from spine_eq_sound[OF d ex ts] show ?thesis by blast
+  qed
+  then obtain X where d2: "env_of C;map_of \<Gamma> \<turnstile> ?ex \<equiv> s : X" ..
+  from D_retype[OF wb D_trans_any[OF wb d1 d2] tt] show ?thesis .
+qed
+
+lemma eta_struct_sound':
+  "eta_struct C K \<Gamma> b a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> a : \<tau>a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> b : \<tau>b \<Longrightarrow>
+   env_of C;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
+  by (blast intro: D_retype[OF wb] D_symm dest: eta_struct_sound)
+
 lemma structural_sound:
-  assumes st: "structural W K \<Gamma> a b"
+  assumes st: "structural C K \<Gamma> a b"
     and ta: "env_of C;map_of \<Gamma> \<turnstile> a : \<tau>a" and tb: "env_of C;map_of \<Gamma> \<turnstile> b : \<tau>b"
   shows "env_of C;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
 proof -
   consider (lam) A t A' t' where "a = Lam A t" "b = Lam A' t'" "binder_eq False K \<Gamma> A t A' t'"
-    | (eta1) "eta_eq W K \<Gamma> a b" | (eta2) "eta_eq W K \<Gamma> b a"
+    | (eta1) "eta_eq K \<Gamma> a b" | (eta2) "eta_eq K \<Gamma> b a"
     | (lit1) l where "a = Lit l" "lit_eq K \<Gamma> l b" | (lit2) l where "b = Lit l" "lit_eq K \<Gamma> l a"
     | (shape) "same_shape K \<Gamma> a b"
-    using st unfolding structural_def by (auto split: expr.splits)
+    | (es1) "eta_struct C K \<Gamma> a b" | (es2) "eta_struct C K \<Gamma> b a"
+    using st unfolding structural_def by (cases a; cases b) auto
   then show ?thesis
   proof cases
     case lam
@@ -320,6 +476,12 @@ proof -
   next
     case shape
     from same_shape_sound[OF this ta tb] show ?thesis .
+  next
+    case es1
+    from eta_struct_sound[OF this ta tb] show ?thesis .
+  next
+    case es2
+    from eta_struct_sound'[OF this ta tb] show ?thesis .
   qed
 qed
 
@@ -354,7 +516,7 @@ lemma wrap_defeq:
   using assms by (blast intro: D_wrap[OF wb] K_defeq T_steps[OF wb])
 
 lemma lazy_delta_sound:
-  assumes lz: "lazy_delta C W K \<Gamma> a b"
+  assumes lz: "lazy_delta C K \<Gamma> a b"
     and ta: "env_of C;map_of \<Gamma> \<turnstile> a : \<tau>a" and tb: "env_of C;map_of \<Gamma> \<turnstile> b : \<tau>b"
   shows "env_of C;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
 proof -
@@ -362,8 +524,10 @@ proof -
     | (left) a' where "unfold_def C a = Some a'" "k_defeq K \<Gamma> a' b"
     | (right) b' where "unfold_def C b = Some b'" "k_defeq K \<Gamma> a b'"
     | (both) a' b' where "unfold_def C a = Some a'" "unfold_def C b = Some b'" "k_defeq K \<Gamma> a' b'"
-    | (struct) "structural W K \<Gamma> a b"
+    | (struct) "structural C K \<Gamma> a b"
     | (spine) "spine_eq K \<Gamma> a b"
+    | (ua) a' where "unstick_step C K \<Gamma> a = Some (Some a')" "k_defeq K \<Gamma> a' b"
+    | (ub) b' where "unstick_step C K \<Gamma> b = Some (Some b')" "k_defeq K \<Gamma> a b'"
     using lz unfolding lazy_delta_def Let_def by (auto split: option.splits if_splits)
   then show ?thesis
   proof cases
@@ -385,6 +549,16 @@ proof -
   next
     case spine
     from spine_eq_sound[OF this ta tb] show ?thesis .
+  next
+    case ua
+    note d1 = unstick_step_sound[OF ua(1) ta]
+    from K_defeq[OF ua(2) wb_rhs[OF wb d1] tb] d1 show ?thesis
+      by (blast intro: typed_defeq.trans_eq)
+  next
+    case ub
+    note d1 = unstick_step_sound[OF ub(1) tb]
+    note d2 = K_defeq[OF ub(2) ta wb_rhs[OF wb d1]]
+    from D_trans_any[OF wb d2 D_symm[OF d1]] show ?thesis .
   qed
 qed
 
@@ -404,7 +578,7 @@ next
   next
     case irrel: False
     with \<open>a \<noteq> b\<close> ds obtain a1 b1 where a1: "w_core W a = Some a1" and b1: "w_core W b = Some b1"
-      and lz: "lazy_delta C W K \<Gamma> a1 b1"
+      and lz: "lazy_delta C K \<Gamma> a1 b1"
       by (auto simp: defeq_step_def split: option.splits)
     from W a1 b1 have sa: "steps (env_of C) a a1" and sb: "steps (env_of C) b b1"
       by (auto simp: whnf_sound_def)
@@ -421,5 +595,13 @@ lemma defeq_step_sound:
    defeq_step C W K \<Gamma> a b \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> a : \<tau>a \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> b : \<tau>b \<Longrightarrow>
    env_of C;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
   by (rule defeq_step_sound_aux)
+
+text \<open>Soundness of one step of the normalisation that uses typing.\<close>
+
+lemma whnf_step_sound:
+  "well_behaved (env_of C) \<Longrightarrow> whnf_sound (env_of C) W \<Longrightarrow> chk_sound (env_of C) K \<Longrightarrow>
+   whnf_step C W K \<Gamma> e = Some e' \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> e : \<tau> \<Longrightarrow>
+   env_of C;map_of \<Gamma> \<turnstile> e \<equiv> e' : \<tau>"
+  by (rule whnf_step_sound_aux)
 
 end

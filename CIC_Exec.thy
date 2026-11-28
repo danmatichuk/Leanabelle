@@ -22,7 +22,10 @@ text \<open>
   \<^item> \<open>c_rule\<close>: for a recursor \<open>r\<close> and a constructor \<open>k\<close>, the computation rule
     \<open>(ps, n, lhs, rhs)\<close> followed by the number of indices of \<open>r\<close> and the number of
     parameters of \<open>k\<close>, which say how the pattern variables are laid out (see \<open>iota_step\<close>);
-  \<^item> \<open>c_struct\<close>, \<open>c_strict\<close>: as \<open>structs\<close> and \<open>strict\<close> in \<open>env\<close>.
+  \<^item> \<open>c_struct\<close>, \<open>c_strict\<close>: as \<open>structs\<close> and \<open>strict\<close> in \<open>env\<close>;
+  \<^item> \<open>c_krec\<close>: for a recursor with the K-rule its inductive type, that type's constructor and
+    the number of parameters. This is a hint for the checker and not part of the environment
+    of the type theory.
 \<close>
 record cenv =
   c_const :: "name \<rightharpoonup> name list \<times> expr"
@@ -30,6 +33,7 @@ record cenv =
   c_rule :: "name \<times> name \<rightharpoonup> name list \<times> nat \<times> expr \<times> expr \<times> nat \<times> nat"
   c_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
   c_strict :: "name \<rightharpoonup> nat"
+  c_krec :: "name \<rightharpoonup> name \<times> name \<times> nat"
 
 text \<open>The environment of the type theory that a checker environment stands for.\<close>
 definition env_of :: "cenv \<Rightarrow> env" where
@@ -167,7 +171,9 @@ section \<open>Type inference and definitional equality\<close>
 text \<open>
   \<^item> \<open>k_infer \<Gamma> e\<close>: a type of \<open>e\<close>;
   \<^item> \<open>k_isort \<Gamma> T\<close>: a level \<open>u\<close> such that \<open>T\<close> has type \<open>Sort u\<close>;
-  \<^item> \<open>k_defeq \<Gamma> a b\<close>: \<open>a\<close> and \<open>b\<close>, both of which must be typeable, are definitionally equal.
+  \<^item> \<open>k_defeq \<Gamma> a b\<close>: \<open>a\<close> and \<open>b\<close>, both of which must be typeable, are definitionally equal;
+  \<^item> \<open>k_whnf \<Gamma> e\<close>: a weak head normal form of the typeable term \<open>e\<close>. Unlike \<open>w_full\<close> it may
+    use typing, which the K-rule needs.
 
   Where the kernel relies on a property of the type theory that is not available here (the type
   of a term is itself a type; typing is stable under change of the bound variable's name and
@@ -177,22 +183,27 @@ record chk_funs =
   k_infer :: "lctx \<Rightarrow> expr \<Rightarrow> expr option"
   k_isort :: "lctx \<Rightarrow> expr \<Rightarrow> level option"
   k_defeq :: "lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool"
+  k_whnf :: "lctx \<Rightarrow> expr \<Rightarrow> expr option"
 
 text \<open>A type as a sort: if \<open>e\<close> has type \<open>\<tau>\<close>, it has type \<open>Sort u\<close>.\<close>
-definition ensure_sort :: "whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> level option" where
-  "ensure_sort W K \<Gamma> \<tau> \<equiv> (case \<tau> of
+definition ensure_sort :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> level option" where
+  "ensure_sort K \<Gamma> \<tau> \<equiv> (case \<tau> of
       Sort u \<Rightarrow> Some u
-    | _ \<Rightarrow> (case w_full W \<tau> of
-        Some (Sort u) \<Rightarrow> if k_isort K \<Gamma> \<tau> \<noteq> None then Some u else None
-      | _ \<Rightarrow> None))"
+    | _ \<Rightarrow> (case k_isort K \<Gamma> \<tau> of
+        None \<Rightarrow> None
+      | Some l \<Rightarrow> (case k_whnf K \<Gamma> \<tau> of
+          Some (Sort u) \<Rightarrow> Some u
+        | _ \<Rightarrow> None)))"
 
 text \<open>A type as a function type: if \<open>f\<close> has type \<open>F\<close>, it has type \<open>ForallE A B\<close>.\<close>
-definition ensure_pi :: "whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> (expr \<times> expr) option" where
-  "ensure_pi W K \<Gamma> F \<equiv> (case F of
+definition ensure_pi :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> (expr \<times> expr) option" where
+  "ensure_pi K \<Gamma> F \<equiv> (case F of
       ForallE A B \<Rightarrow> Some (A, B)
-    | _ \<Rightarrow> (case w_full W F of
-        Some (ForallE A B) \<Rightarrow> if k_isort K \<Gamma> F \<noteq> None then Some (A, B) else None
-      | _ \<Rightarrow> None))"
+    | _ \<Rightarrow> (case k_isort K \<Gamma> F of
+        None \<Rightarrow> None
+      | Some l \<Rightarrow> (case k_whnf K \<Gamma> F of
+          Some (ForallE A B) \<Rightarrow> Some (A, B)
+        | _ \<Rightarrow> None)))"
 
 text \<open>\<open>e\<close> has type \<open>A\<close>.\<close>
 definition check_expr :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
@@ -201,19 +212,22 @@ definition check_expr :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Right
     | Some A' \<Rightarrow> A' = A \<or>
         (k_isort K \<Gamma> A' \<noteq> None \<and> k_infer K \<Gamma> A \<noteq> None \<and> k_defeq K \<Gamma> A' A))"
 
-definition infer_proj ::
-  "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> expr \<Rightarrow> expr option" where
-  "infer_proj C W K \<Gamma> S i s \<equiv> (case c_struct C S of
+text \<open>The type is an application of the constant \<open>S\<close>.\<close>
+definition is_app_of :: "name \<Rightarrow> expr \<Rightarrow> bool" where
+  "is_app_of S T \<equiv> (case fst (strip_app T) of Const c us \<Rightarrow> c = S | _ \<Rightarrow> False)"
+
+definition infer_proj :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> expr \<Rightarrow> expr option" where
+  "infer_proj C K \<Gamma> S i s \<equiv> (case c_struct C S of
       None \<Rightarrow> None
     | Some (ctor, np, nf) \<Rightarrow> (case c_const C ctor of
         None \<Rightarrow> None
       | Some (ps, cty) \<Rightarrow> (case k_infer K \<Gamma> s of
           None \<Rightarrow> None
-        | Some T0' \<Rightarrow> (case w_full W T0' of
-            None \<Rightarrow> None
-          | Some T0 \<Rightarrow>
-              if T0 \<noteq> T0' \<and> k_isort K \<Gamma> T0' = None then None
-              else (case strip_app T0 of
+        | Some T0' \<Rightarrow>
+            (case (if is_app_of S T0' then Some T0'
+                   else (case k_isort K \<Gamma> T0' of None \<Rightarrow> None | Some l \<Rightarrow> k_whnf K \<Gamma> T0')) of
+              None \<Rightarrow> None
+            | Some T0 \<Rightarrow> (case strip_app T0 of
                 (Const c us, as) \<Rightarrow>
                   if c = S \<and> length us = length ps \<and> length as = np \<and> i < nf then
                     (case k_isort K \<Gamma> T0 of
@@ -230,6 +244,7 @@ definition infer_proj ::
                   else None
               | _ \<Rightarrow> None)))))"
 
+text \<open>The whnf functions are not used here; the argument keeps the steps uniform.\<close>
 definition infer_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr option" where
   "infer_step C W K \<Gamma> e \<equiv> (case e of
       BVar i \<Rightarrow> None
@@ -240,7 +255,7 @@ definition infer_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
         | None \<Rightarrow> None)
     | App f a \<Rightarrow> (case k_infer K \<Gamma> f of
           None \<Rightarrow> None
-        | Some F \<Rightarrow> (case ensure_pi W K \<Gamma> F of
+        | Some F \<Rightarrow> (case ensure_pi K \<Gamma> F of
             None \<Rightarrow> None
           | Some (A, B) \<Rightarrow> if check_expr K \<Gamma> a A then Some (inst0 B a) else None))
     | Lam A b \<Rightarrow> (case k_isort K \<Gamma> A of
@@ -263,12 +278,76 @@ definition infer_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
     | Lit l \<Rightarrow> (case l of
           literal.Nat n \<Rightarrow> Some (Const ''Nat'' [])
         | literal.String s \<Rightarrow> Some (Const ''String'' []))
-    | Proj S i s \<Rightarrow> infer_proj C W K \<Gamma> S i s)"
+    | Proj S i s \<Rightarrow> infer_proj C K \<Gamma> S i s)"
 
 definition isort_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> level option" where
   "isort_step C W K \<Gamma> T \<equiv> (case k_infer K \<Gamma> T of
       None \<Rightarrow> None
-    | Some \<tau> \<Rightarrow> ensure_sort W K \<Gamma> \<tau>)"
+    | Some \<tau> \<Rightarrow> ensure_sort K \<Gamma> \<tau>)"
+
+subsection \<open>Normalisation that uses typing\<close>
+
+text \<open>
+  The K-rule. A recursor \<open>r\<close> listed in \<open>c_krec\<close> belongs to a proposition \<open>I\<close> whose only
+  constructor \<open>k\<close> has no fields. If the major premise \<open>mj\<close> has a type \<open>I ps is\<close> and the
+  constructor applied to \<open>ps\<close> has that type too, then the two are proofs of the same
+  proposition and \<open>mj\<close> may be replaced by the constructor application. The table is only a
+  hint: everything needed is checked here.
+\<close>
+definition major_K :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> name \<Rightarrow> expr \<Rightarrow> expr option" where
+  "major_K C K \<Gamma> r mj \<equiv> (case c_krec C r of
+      None \<Rightarrow> None
+    | Some (I, k, np) \<Rightarrow> (case k_infer K \<Gamma> mj of
+        None \<Rightarrow> None
+      | Some T \<Rightarrow> (case k_isort K \<Gamma> T of
+          None \<Rightarrow> None
+        | Some l \<Rightarrow> (case k_whnf K \<Gamma> T of
+            None \<Rightarrow> None
+          | Some T' \<Rightarrow> (case strip_app T' of
+              (Const I' ls, targs) \<Rightarrow>
+                (let new = mkApps (Const k ls) (take np targs) in
+                 if I' = I \<and> new \<noteq> mj \<and> equivL_dec l level.Zero \<and> check_expr K \<Gamma> new T'
+                 then Some new else None)
+            | _ \<Rightarrow> None)))))"
+
+text \<open>
+  A term that \<open>w_full\<close> left stuck on the major premise of a recursor or on the argument of a
+  projection. For a recursor with the K-rule, apply that rule to the major premise; otherwise
+  normalise the subterm with typing.
+
+  The outer \<open>None\<close> means that a function called here gave no answer, \<open>Some None\<close> that there is
+  nothing to do. They are kept apart so that more fuel can only turn a missing answer into an
+  answer and never changes one.
+\<close>
+definition unstick_step :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr option option" where
+  "unstick_step C K \<Gamma> e \<equiv> (case e of
+      Proj S i s \<Rightarrow> (case k_whnf K \<Gamma> s of
+          None \<Rightarrow> None
+        | Some s' \<Rightarrow> Some (if s' \<noteq> s then Some (Proj S i s') else None))
+    | _ \<Rightarrow> (case strip_app e of
+        (Const r us, as) \<Rightarrow> (case c_strict C r of
+            Some m \<Rightarrow>
+              if m < length as then
+                (case c_krec C r of
+                  Some kr \<Rightarrow> (case major_K C K \<Gamma> r (as ! m) of
+                      Some new \<Rightarrow> Some (Some (mkApps (Const r us) (as[m := new])))
+                    | None \<Rightarrow> None)
+                | None \<Rightarrow> (case k_whnf K \<Gamma> (as ! m) of
+                    None \<Rightarrow> None
+                  | Some mj \<Rightarrow>
+                      Some (if mj \<noteq> as ! m then Some (mkApps (Const r us) (as[m := mj]))
+                            else None)))
+              else Some None
+          | None \<Rightarrow> Some None)
+      | _ \<Rightarrow> Some None))"
+
+definition whnf_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr option" where
+  "whnf_step C W K \<Gamma> e \<equiv> (case w_full W e of
+      None \<Rightarrow> None
+    | Some e1 \<Rightarrow> (case unstick_step C K \<Gamma> e1 of
+        None \<Rightarrow> None
+      | Some None \<Rightarrow> Some e1
+      | Some (Some e2) \<Rightarrow> k_whnf K \<Gamma> e2))"
 
 subsection \<open>Definitional equality\<close>
 
@@ -292,12 +371,38 @@ definition spine_eq :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightar
      list_all2 (k_defeq K \<Gamma>) as bs))"
 
 text \<open>\<open>e\<close> against a lambda, by eta-expanding \<open>e\<close>.\<close>
-definition eta_eq :: "whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
-  "eta_eq W K \<Gamma> e lam \<equiv> (case k_infer K \<Gamma> e of
+definition eta_eq :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
+  "eta_eq K \<Gamma> e lam \<equiv> (case k_infer K \<Gamma> e of
       None \<Rightarrow> False
-    | Some F \<Rightarrow> (case ensure_pi W K \<Gamma> F of
+    | Some F \<Rightarrow> (case ensure_pi K \<Gamma> F of
         None \<Rightarrow> False
       | Some (A, B) \<Rightarrow> k_defeq K \<Gamma> (Lam A (App e (BVar 0))) lam))"
+
+text \<open>
+  Eta for structures: \<open>t\<close>, whose type is the structure \<open>S\<close>, equals the constructor of \<open>S\<close>
+  applied to the projections of \<open>t\<close>. So \<open>t\<close> equals a constructor application \<open>s\<close> if that
+  expansion does; and if \<open>S\<close> has no fields, \<open>t\<close> equals every \<open>s\<close> of the same type. The
+  expansion is compared with \<open>s\<close> argument by argument (\<open>spine_eq\<close>) and not with the general
+  test, which would try this rule on the same pair again.
+\<close>
+definition eta_struct :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
+  "eta_struct C K \<Gamma> t s \<equiv> (case k_infer K \<Gamma> t of
+      None \<Rightarrow> False
+    | Some T' \<Rightarrow> (case k_isort K \<Gamma> T' of
+        None \<Rightarrow> False
+      | Some l \<Rightarrow> (case k_whnf K \<Gamma> T' of
+          None \<Rightarrow> False
+        | Some T \<Rightarrow> (case strip_app T of
+            (Const S us, as) \<Rightarrow> (case c_struct C S of
+                Some (ctor, np, nf) \<Rightarrow>
+                  (let ex = mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i t) [0..<nf]) in
+                   length as = np \<and> check_expr K \<Gamma> ex T \<and>
+                   (if nf = 0 then check_expr K \<Gamma> s T
+                    else (case fst (strip_app s) of
+                        Const k vs \<Rightarrow> k = ctor \<and> spine_eq K \<Gamma> ex s
+                      | _ \<Rightarrow> False)))
+              | None \<Rightarrow> False)
+          | _ \<Rightarrow> False))))"
 
 text \<open>A literal against a constructor application, through the literal's constructor form.\<close>
 definition lit_eq :: "chk_funs \<Rightarrow> lctx \<Rightarrow> literal \<Rightarrow> expr \<Rightarrow> bool" where
@@ -327,20 +432,20 @@ definition same_shape :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Right
     | App f x \<Rightarrow> (case b of App g y \<Rightarrow> spine_eq K \<Gamma> a b | _ \<Rightarrow> False)
     | _ \<Rightarrow> False)"
 
-definition structural :: "whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
-  "structural W K \<Gamma> a b \<equiv>
+definition structural :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
+  "structural C K \<Gamma> a b \<equiv>
      (case a of
         Lam A t \<Rightarrow> (case b of
             Lam A' t' \<Rightarrow> binder_eq False K \<Gamma> A t A' t'
-          | _ \<Rightarrow> eta_eq W K \<Gamma> b a)
+          | _ \<Rightarrow> eta_eq K \<Gamma> b a)
       | Lit l \<Rightarrow> (case b of
-            Lam A' t' \<Rightarrow> eta_eq W K \<Gamma> a b
+            Lam A' t' \<Rightarrow> eta_eq K \<Gamma> a b
           | Lit l' \<Rightarrow> False
           | _ \<Rightarrow> lit_eq K \<Gamma> l b)
       | _ \<Rightarrow> (case b of
-            Lam A' t' \<Rightarrow> eta_eq W K \<Gamma> a b
+            Lam A' t' \<Rightarrow> eta_eq K \<Gamma> a b
           | Lit l \<Rightarrow> lit_eq K \<Gamma> l a
-          | _ \<Rightarrow> same_shape K \<Gamma> a b))"
+          | _ \<Rightarrow> same_shape K \<Gamma> a b \<or> eta_struct C K \<Gamma> a b \<or> eta_struct C K \<Gamma> b a))"
 
 text \<open>Two proofs of the same proposition.\<close>
 definition proof_irrel :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
@@ -355,10 +460,11 @@ definition proof_irrel :: "chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Righ
 text \<open>
   Both sides are in weak head normal form except for unfolding definitions. The definition of
   greater height is unfolded first; for the same definition on both sides the arguments are
-  compared before unfolding.
+  compared before unfolding. If nothing unfolds and the terms differ in structure, a side that
+  is stuck may still make progress with typing (\<open>unstick_step\<close>).
 \<close>
-definition lazy_delta :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
-  "lazy_delta C W K \<Gamma> a b \<equiv> a = b \<or>
+definition lazy_delta :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
+  "lazy_delta C K \<Gamma> a b \<equiv> a = b \<or>
      (let left = (case unfold_def C a of Some a' \<Rightarrow> k_defeq K \<Gamma> a' b | None \<Rightarrow> False);
           right = (case unfold_def C b of Some b' \<Rightarrow> k_defeq K \<Gamma> a b' | None \<Rightarrow> False);
           both = (case unfold_def C a of
@@ -368,7 +474,11 @@ definition lazy_delta :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
                   | None \<Rightarrow> False)
       in case delta_height C a of
            None \<Rightarrow> (case delta_height C b of
-               None \<Rightarrow> structural W K \<Gamma> a b
+               None \<Rightarrow> structural C K \<Gamma> a b \<or>
+                 (case unstick_step C K \<Gamma> a of
+                    Some (Some a') \<Rightarrow> k_defeq K \<Gamma> a' b | _ \<Rightarrow> False) \<or>
+                 (case unstick_step C K \<Gamma> b of
+                    Some (Some b') \<Rightarrow> k_defeq K \<Gamma> a b' | _ \<Rightarrow> False)
              | Some j \<Rightarrow> right)
          | Some i \<Rightarrow> (case delta_height C b of
                None \<Rightarrow> left
@@ -385,13 +495,15 @@ definition defeq_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
       None \<Rightarrow> False
     | Some a1 \<Rightarrow> (case w_core W b of
         None \<Rightarrow> False
-      | Some b1 \<Rightarrow> lazy_delta C W K \<Gamma> a1 b1))"
+      | Some b1 \<Rightarrow> lazy_delta C K \<Gamma> a1 b1))"
 
 primrec chk_fuel :: "nat \<Rightarrow> cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs" where
-  "chk_fuel 0 C W = \<lparr>k_infer = \<lambda>_ _. None, k_isort = \<lambda>_ _. None, k_defeq = \<lambda>_ _ _. False\<rparr>"
+  "chk_fuel 0 C W = \<lparr>k_infer = \<lambda>_ _. None, k_isort = \<lambda>_ _. None, k_defeq = \<lambda>_ _ _. False,
+     k_whnf = \<lambda>_ _. None\<rparr>"
 | "chk_fuel (Suc n) C W =
      (let K = chk_fuel n C W in
-      \<lparr>k_infer = infer_step C W K, k_isort = isort_step C W K, k_defeq = defeq_step C W K\<rparr>)"
+      \<lparr>k_infer = infer_step C W K, k_isort = isort_step C W K, k_defeq = defeq_step C W K,
+       k_whnf = whnf_step C W K\<rparr>)"
 
 section \<open>Checking declarations\<close>
 
@@ -418,6 +530,8 @@ definition chk_sound :: "env \<Rightarrow> chk_funs \<Rightarrow> bool" where
      (\<forall>\<Gamma> e \<tau>. k_infer K \<Gamma> e = Some \<tau> \<longrightarrow> E;map_of \<Gamma> \<turnstile> e : \<tau>) \<and>
      (\<forall>\<Gamma> T u. k_isort K \<Gamma> T = Some u \<longrightarrow> E;map_of \<Gamma> \<turnstile> T : Sort u) \<and>
      (\<forall>\<Gamma> a b \<tau>a \<tau>b. k_defeq K \<Gamma> a b \<longrightarrow> E;map_of \<Gamma> \<turnstile> a : \<tau>a \<longrightarrow> E;map_of \<Gamma> \<turnstile> b : \<tau>b \<longrightarrow>
-        E;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a)"
+        E;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a) \<and>
+     (\<forall>\<Gamma> e e' \<tau>. k_whnf K \<Gamma> e = Some e' \<longrightarrow> E;map_of \<Gamma> \<turnstile> e : \<tau> \<longrightarrow>
+        E;map_of \<Gamma> \<turnstile> e \<equiv> e' : \<tau>)"
 
 end

@@ -55,9 +55,10 @@ datatype memo_tabs = Memo_Tabs
   (t_infer: "(lctx \<times> expr, expr option) memo_tab")
   (t_isort: "(lctx \<times> expr, level option) memo_tab")
   (t_defeq: "(lctx \<times> expr \<times> expr, bool) memo_tab")
+  (t_whnf: "(lctx \<times> expr, expr option) memo_tab")
 
 definition new_tabs :: "unit \<Rightarrow> memo_tabs" where
-  "new_tabs u = Memo_Tabs Memo_Tab Memo_Tab Memo_Tab Memo_Tab Memo_Tab"
+  "new_tabs u = Memo_Tabs Memo_Tab Memo_Tab Memo_Tab Memo_Tab Memo_Tab Memo_Tab"
 
 code_printing
   code_module Memo \<rightharpoonup> (SML) \<open>
@@ -124,17 +125,21 @@ definition k_isort_m :: "memo_tabs \<Rightarrow> cenv \<Rightarrow> lctx \<Right
 definition k_defeq_m :: "memo_tabs \<Rightarrow> cenv \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
   "k_defeq_m T C = k_defeq_lim C"
 
+definition k_whnf_m :: "memo_tabs \<Rightarrow> cenv \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr option" where
+  "k_whnf_m T C = k_whnf_lim C"
+
 definition W_m :: "memo_tabs \<Rightarrow> cenv \<Rightarrow> whnf_funs" where
   "W_m T C = \<lparr>w_core = w_core_m T C, w_full = w_full_m T C\<rparr>"
 
 definition K_m :: "memo_tabs \<Rightarrow> cenv \<Rightarrow> chk_funs" where
-  "K_m T C = \<lparr>k_infer = k_infer_m T C, k_isort = k_isort_m T C, k_defeq = k_defeq_m T C\<rparr>"
+  "K_m T C = \<lparr>k_infer = k_infer_m T C, k_isort = k_isort_m T C, k_defeq = k_defeq_m T C,
+     k_whnf = k_whnf_m T C\<rparr>"
 
 lemma W_m_eq: "W_m T C = W_lim C"
   by (simp add: W_m_def W_lim_def w_core_m_def w_full_m_def)
 
 lemma K_m_eq: "K_m T C = K_lim C"
-  by (simp add: K_m_def K_lim_def k_infer_m_def k_isort_m_def k_defeq_m_def)
+  by (simp add: K_m_def K_lim_def k_infer_m_def k_isort_m_def k_defeq_m_def k_whnf_m_def)
 
 lemma w_core_m_code [code]:
   "w_core_m T C e = memo (t_core T) (hash_expr e) (w_core_step C (W_m T C)) e"
@@ -158,6 +163,11 @@ lemma k_defeq_m_code [code]:
   "k_defeq_m T C \<Gamma> a b = memo (t_defeq T) (hash_ctx \<Gamma> + hash_expr a * 3 + hash_expr b)
      (\<lambda>(\<Gamma>, a, b). defeq_step C (W_m T C) (K_m T C) \<Gamma> a b) (\<Gamma>, a, b)"
   by (simp add: memo_def k_defeq_m_def W_m_eq K_m_eq k_defeq_lim_unfold)
+
+lemma k_whnf_m_code [code]:
+  "k_whnf_m T C \<Gamma> e = memo (t_whnf T) (hash_ctx \<Gamma> + hash_expr e)
+     (\<lambda>(\<Gamma>, e). whnf_step C (W_m T C) (K_m T C) \<Gamma> e) (\<Gamma>, e)"
+  by (simp add: memo_def k_whnf_m_def W_m_eq K_m_eq k_whnf_lim_unfold)
 
 text \<open>Each check starts with fresh tables.\<close>
 

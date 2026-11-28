@@ -36,6 +36,9 @@ lemma chk_le_isort: "chk_le K K' \<Longrightarrow> k_isort K \<Gamma> e = Some r
 lemma chk_le_defeq: "chk_le K K' \<Longrightarrow> k_defeq K \<Gamma> a b \<Longrightarrow> k_defeq K' \<Gamma> a b"
   by (auto simp: chk_le_def)
 
+lemma chk_le_whnf: "chk_le K K' \<Longrightarrow> k_whnf K \<Gamma> e = Some r \<Longrightarrow> k_whnf K' \<Gamma> e = Some r"
+  unfolding chk_le_def le_opt_def by (metis option.distinct(1))
+
 lemma whnf_leI:
   "(\<And>e r. w_core W e = Some r \<Longrightarrow> w_core W' e = Some r) \<Longrightarrow>
    (\<And>e r. w_full W e = Some r \<Longrightarrow> w_full W' e = Some r) \<Longrightarrow> whnf_le W W'"
@@ -44,7 +47,8 @@ lemma whnf_leI:
 lemma chk_leI:
   "(\<And>\<Gamma> e r. k_infer K \<Gamma> e = Some r \<Longrightarrow> k_infer K' \<Gamma> e = Some r) \<Longrightarrow>
    (\<And>\<Gamma> e r. k_isort K \<Gamma> e = Some r \<Longrightarrow> k_isort K' \<Gamma> e = Some r) \<Longrightarrow>
-   (\<And>\<Gamma> a b. k_defeq K \<Gamma> a b \<Longrightarrow> k_defeq K' \<Gamma> a b) \<Longrightarrow> chk_le K K'"
+   (\<And>\<Gamma> a b. k_defeq K \<Gamma> a b \<Longrightarrow> k_defeq K' \<Gamma> a b) \<Longrightarrow>
+   (\<And>\<Gamma> e r. k_whnf K \<Gamma> e = Some r \<Longrightarrow> k_whnf K' \<Gamma> e = Some r) \<Longrightarrow> chk_le K K'"
   by (auto simp: chk_le_def intro: le_optI)
 
 lemma whnf_le_refl [simp]: "whnf_le W W"
@@ -57,7 +61,7 @@ lemma chk_le_refl [simp]: "chk_le K K"
   by (simp add: chk_le_def)
 
 lemma chk_le_trans: "chk_le K K' \<Longrightarrow> chk_le K' K'' \<Longrightarrow> chk_le K K''"
-  by (auto intro!: chk_leI dest: chk_le_infer chk_le_isort chk_le_defeq)
+  by (rule chk_leI) (blast dest: chk_le_infer chk_le_isort chk_le_defeq chk_le_whnf)+
 
 section \<open>Normalisation\<close>
 
@@ -65,11 +69,40 @@ lemma case_not_lam:
   "\<not> (\<exists>A b. e = Lam A b) \<Longrightarrow> (case e of Lam A b \<Rightarrow> X A b | _ \<Rightarrow> Y) = Y"
   by (cases e) auto
 
+text \<open>What \<open>iota_step\<close> does once the major premise is normalised; this does not depend on fuel.\<close>
+definition iota_tail :: "cenv \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> expr list \<Rightarrow> nat \<Rightarrow> expr \<Rightarrow> expr option" where
+  "iota_tail C c us as m mj \<equiv>
+     (let mj' = (case mj of Lit l \<Rightarrow> lit_unfold l | _ \<Rightarrow> mj) in
+      (case strip_app mj' of 
+        (Const k cus, cargs) \<Rightarrow> (case c_rule C (c, k) of
+            Some (ps, n, lhs, rhs, ni, nc) \<Rightarrow>
+              let vars = rev (take (m - ni) as @ drop nc cargs) 
+                           @ drop (m - ni) (take m as) @ take nc cargs;
+                  us' = us @ cus
+              in if length us' = length ps \<and> length vars = n \<and>
+                    inst_rule ps us' vars lhs = mkApps (Const c us) (as[m := mj'])
+                 then Some (inst_rule ps us' vars rhs) else None
+          | None \<Rightarrow> None)
+      | _ \<Rightarrow> None))"
+
+lemma iota_step_alt:
+  "iota_step C nrm t = (case strip_app t of
+      (Const c us, as) \<Rightarrow> (case c_strict C c of
+          Some m \<Rightarrow> 
+            if length as = Suc m then
+              (case nrm (as ! m) of 
+                None \<Rightarrow> None
+              | Some mj \<Rightarrow> Some (iota_tail C c us as m mj))
+            else Some None
+        | None \<Rightarrow> Some None)
+    | _ \<Rightarrow> Some None)"
+  unfolding iota_step_def iota_tail_def ..
+
 lemma iota_step_mono:
   assumes "\<And>e r. nrm e = Some r \<Longrightarrow> nrm' e = Some r"
     and "iota_step C nrm t = Some x"
   shows "iota_step C nrm' t = Some x"
-  using assms(2) unfolding iota_step_def
+  using assms(2) unfolding iota_step_alt
   by (auto split: prod.splits expr.splits option.splits if_splits dest!: assms(1))
 
 lemma w_core_step_mono':
@@ -153,25 +186,35 @@ lemma w_full_step_mono:
 section \<open>Inference\<close>
 
 lemma ensure_sort_mono':
-  assumes "whnf_le W W'" "chk_le K K'" "ensure_sort W K \<Gamma> \<tau> = Some u"
-  shows "ensure_sort W' K' \<Gamma> \<tau> = Some u"
-  using assms(3) unfolding ensure_sort_def
+  assumes "chk_le K K'" "ensure_sort K \<Gamma> \<tau> = Some u"
+  shows "ensure_sort K' \<Gamma> \<tau> = Some u"
+  using assms(2) unfolding ensure_sort_def
   by (auto split: expr.splits option.splits if_splits
-      dest!: whnf_le_full[OF assms(1)] chk_le_isort[OF assms(2)])
+      dest!: chk_le_whnf[OF assms(1)] chk_le_isort[OF assms(1)])
 
 lemma ensure_sort_mono:
-  "whnf_le W W' \<Longrightarrow> chk_le K K' \<Longrightarrow> le_opt (ensure_sort W K \<Gamma> \<tau>) (ensure_sort W' K' \<Gamma> \<tau>)"
+  "chk_le K K' \<Longrightarrow> le_opt (ensure_sort K \<Gamma> \<tau>) (ensure_sort K' \<Gamma> \<tau>)"
   by (rule le_optI) (rule ensure_sort_mono')
 
 lemma ensure_pi_mono':
-  assumes "whnf_le W W'" "chk_le K K'" "ensure_pi W K \<Gamma> F = Some x"
-  shows "ensure_pi W' K' \<Gamma> F = Some x"
-  using assms(3) unfolding ensure_pi_def
-  by (auto split: expr.splits option.splits if_splits
-      dest!: whnf_le_full[OF assms(1)] chk_le_isort[OF assms(2)])
+  assumes "chk_le K K'" "ensure_pi K \<Gamma> F = Some x"
+  shows "ensure_pi K' \<Gamma> F = Some x"
+proof (cases "\<exists>A B. F = ForallE A B")
+  case True
+  with assms(2) show ?thesis by (auto simp: ensure_pi_def)
+next
+  case False
+  then have *: "ensure_pi K \<Gamma> F = (case k_isort K \<Gamma> F of None \<Rightarrow> None
+      | Some l \<Rightarrow> (case k_whnf K \<Gamma> F of Some (ForallE A B) \<Rightarrow> Some (A, B) | _ \<Rightarrow> None))" for K
+    by (cases F) (auto simp: ensure_pi_def)
+  from assms(2) show ?thesis
+    unfolding *
+    by (auto split: option.splits expr.splits
+        dest!: chk_le_whnf[OF assms(1)] chk_le_isort[OF assms(1)])
+qed
 
 lemma ensure_pi_mono:
-  "whnf_le W W' \<Longrightarrow> chk_le K K' \<Longrightarrow> le_opt (ensure_pi W K \<Gamma> F) (ensure_pi W' K' \<Gamma> F)"
+  "chk_le K K' \<Longrightarrow> le_opt (ensure_pi K \<Gamma> F) (ensure_pi K' \<Gamma> F)"
   by (rule le_optI) (rule ensure_pi_mono')
 
 lemma check_expr_mono:
@@ -202,19 +245,29 @@ definition proj_tail ::
         else None
     | _ \<Rightarrow> None)"
 
+text \<open>The type of the projected term, as an application of the structure.\<close>
+definition proj_struct_type :: "chk_funs \<Rightarrow> lctx \<Rightarrow> name \<Rightarrow> expr \<Rightarrow> expr option" where
+  "proj_struct_type K \<Gamma> S T0' \<equiv> (if is_app_of S T0' then Some T0'
+     else (case k_isort K \<Gamma> T0' of None \<Rightarrow> None | Some l \<Rightarrow> k_whnf K \<Gamma> T0'))"
+
 lemma infer_proj_alt:
-  "infer_proj C W K \<Gamma> S i s = (case c_struct C S of
+  "infer_proj C K \<Gamma> S i s = (case c_struct C S of
       None \<Rightarrow> None
     | Some (ctor, np, nf) \<Rightarrow> (case c_const C ctor of
         None \<Rightarrow> None
       | Some (ps, cty) \<Rightarrow> (case k_infer K \<Gamma> s of
           None \<Rightarrow> None
-        | Some T0' \<Rightarrow> (case w_full W T0' of
+        | Some T0' \<Rightarrow> (case proj_struct_type K \<Gamma> S T0' of
             None \<Rightarrow> None
-          | Some T0 \<Rightarrow>
-              if T0 \<noteq> T0' \<and> k_isort K \<Gamma> T0' = None then None
-              else proj_tail K \<Gamma> S i s np nf ps cty T0))))"
-  unfolding infer_proj_def proj_tail_def ..
+          | Some T0 \<Rightarrow> proj_tail K \<Gamma> S i s np nf ps cty T0))))"
+  unfolding infer_proj_def proj_tail_def proj_struct_type_def ..
+
+lemma proj_struct_type_mono:
+  assumes "chk_le K K'" "proj_struct_type K \<Gamma> S T0' = Some T0"
+  shows "proj_struct_type K' \<Gamma> S T0' = Some T0"
+  using assms(2) unfolding proj_struct_type_def
+  by (auto split: option.splits if_splits
+      dest!: chk_le_whnf[OF assms(1)] chk_le_isort[OF assms(1)])
 
 lemma proj_tail_mono:
   assumes "chk_le K K'" "proj_tail K \<Gamma> S i s np nf ps cty T0 = Some \<tau>"
@@ -224,12 +277,12 @@ lemma proj_tail_mono:
       dest!: chk_le_isort[OF assms(1)])
 
 lemma infer_proj_mono':
-  assumes "whnf_le W W'" "chk_le K K'" "infer_proj C W K \<Gamma> S i s = Some \<tau>"
-  shows "infer_proj C W' K' \<Gamma> S i s = Some \<tau>"
-  using assms(3) unfolding infer_proj_alt
-  by (auto split: option.splits prod.splits if_splits
-      dest!: whnf_le_full[OF assms(1)] chk_le_infer[OF assms(2)] chk_le_isort[OF assms(2)]
-        proj_tail_mono[OF assms(2)])
+  assumes "chk_le K K'" "infer_proj C K \<Gamma> S i s = Some \<tau>"
+  shows "infer_proj C K' \<Gamma> S i s = Some \<tau>"
+  using assms(2) unfolding infer_proj_alt
+  by (auto split: option.splits prod.splits
+      dest!: chk_le_infer[OF assms(1)] proj_struct_type_mono[OF assms(1)]
+        proj_tail_mono[OF assms(1)])
 
 lemma infer_step_mono':
   assumes "whnf_le W W'" "chk_le K K'" "infer_step C W K \<Gamma> e = Some \<tau>"
@@ -237,8 +290,8 @@ lemma infer_step_mono':
   using assms(3) unfolding infer_step_def Let_def
   by (auto split: expr.splits option.splits prod.splits if_splits literal.splits
       dest!: chk_le_infer[OF assms(2)] chk_le_isort[OF assms(2)]
-        ensure_pi_mono'[OF assms(1,2)] check_expr_mono[OF assms(2)]
-        infer_proj_mono'[OF assms(1,2)])
+        ensure_pi_mono'[OF assms(2)] check_expr_mono[OF assms(2)]
+        infer_proj_mono'[OF assms(2)])
 
 lemma infer_step_mono:
   "whnf_le W W' \<Longrightarrow> chk_le K K' \<Longrightarrow>
@@ -250,7 +303,7 @@ lemma isort_step_mono':
   shows "isort_step C W' K' \<Gamma> T = Some u"
   using assms(3) unfolding isort_step_def
   by (auto split: option.splits
-      dest!: chk_le_infer[OF assms(2)] ensure_sort_mono'[OF assms(1,2)])
+      dest!: chk_le_infer[OF assms(2)] ensure_sort_mono'[OF assms(2)])
 
 lemma isort_step_mono:
   "whnf_le W W' \<Longrightarrow> chk_le K K' \<Longrightarrow>
@@ -274,11 +327,76 @@ lemma spine_eq_mono:
       elim!: list_all2_mono)
 
 lemma eta_eq_mono:
-  assumes "whnf_le W W'" "chk_le K K'" "eta_eq W K \<Gamma> e lam"
-  shows "eta_eq W' K' \<Gamma> e lam"
-  using assms(3) unfolding eta_eq_def
+  assumes "chk_le K K'" "eta_eq K \<Gamma> e lam"
+  shows "eta_eq K' \<Gamma> e lam"
+  using assms(2) unfolding eta_eq_def
   by (auto split: option.splits prod.splits
-      dest!: chk_le_infer[OF assms(2)] ensure_pi_mono'[OF assms(1,2)] chk_le_defeq[OF assms(2)])
+      dest!: chk_le_infer[OF assms(1)] ensure_pi_mono'[OF assms(1)] chk_le_defeq[OF assms(1)])
+
+text \<open>The part of \<open>eta_struct\<close> after the type has been normalised.\<close>
+definition eta_struct_tail :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
+  "eta_struct_tail C K \<Gamma> t s T \<equiv> (case strip_app T of
+      (Const S us, as) \<Rightarrow> (case c_struct C S of
+          Some (ctor, np, nf) \<Rightarrow>
+            (let ex = mkApps (Const ctor us) (as @ map (\<lambda>i. Proj S i t) [0..<nf]) in
+             length as = np \<and> check_expr K \<Gamma> ex T \<and>
+             (if nf = 0 then check_expr K \<Gamma> s T
+              else (case fst (strip_app s) of
+                  Const k vs \<Rightarrow> k = ctor \<and> spine_eq K \<Gamma> ex s
+                | _ \<Rightarrow> False)))
+        | None \<Rightarrow> False)
+    | _ \<Rightarrow> False)"
+
+lemma eta_struct_alt:
+  "eta_struct C K \<Gamma> t s = (case k_infer K \<Gamma> t of
+      None \<Rightarrow> False
+    | Some T' \<Rightarrow> (case k_isort K \<Gamma> T' of
+        None \<Rightarrow> False
+      | Some l \<Rightarrow> (case k_whnf K \<Gamma> T' of
+          None \<Rightarrow> False
+        | Some T \<Rightarrow> eta_struct_tail C K \<Gamma> t s T)))"
+  unfolding eta_struct_def eta_struct_tail_def ..
+
+lemma eta_struct_tail_mono:
+  assumes "chk_le K K'" "eta_struct_tail C K \<Gamma> t s T"
+  shows "eta_struct_tail C K' \<Gamma> t s T"
+proof (cases "strip_app T")
+  case (Pair h as)
+  show ?thesis
+  proof (cases h)
+    case (Const S us)
+    show ?thesis
+    proof (cases "c_struct C S")
+      case None
+      with assms(2) Pair Const show ?thesis by (simp add: eta_struct_tail_def)
+    next
+      case (Some x)
+      obtain ctor np nf where x: "x = (ctor, np, nf)" by (cases x)
+      from assms(2) Pair Const Some x show ?thesis
+        unfolding eta_struct_tail_def Let_def
+        by (auto split: expr.splits if_splits
+            dest!: check_expr_mono[OF assms(1)] spine_eq_mono[OF assms(1)])
+    qed
+  qed (use assms(2) Pair in \<open>auto simp: eta_struct_tail_def\<close>)
+qed
+
+lemma eta_struct_mono:
+  assumes "chk_le K K'" "eta_struct C K \<Gamma> t s"
+  shows "eta_struct C K' \<Gamma> t s"
+  using assms(2) unfolding eta_struct_alt
+  by (auto split: option.splits
+      dest!: chk_le_infer[OF assms(1)] chk_le_isort[OF assms(1)] chk_le_whnf[OF assms(1)]
+        eta_struct_tail_mono[OF assms(1)])
+
+section \<open>The K-rule and stuck terms\<close>
+
+lemma major_K_mono:
+  assumes "chk_le K K'" "major_K C K \<Gamma> r mj = Some new"
+  shows "major_K C K' \<Gamma> r mj = Some new"
+  using assms(2) unfolding major_K_def Let_def
+  by (auto split: option.splits prod.splits expr.splits if_splits
+      dest!: chk_le_infer[OF assms(1)] chk_le_isort[OF assms(1)] chk_le_whnf[OF assms(1)]
+        check_expr_mono[OF assms(1)])
 
 lemma lit_eq_mono:
   assumes "chk_le K K'" "lit_eq K \<Gamma> l other"
@@ -301,19 +419,86 @@ lemma same_shape_mono:
       dest!: binder_eq_mono[OF assms(1)] spine_eq_mono[OF assms(1)] chk_le_defeq[OF assms(1)])
 
 lemma structural_mono:
-  assumes "whnf_le W W'" "chk_le K K'" "structural W K \<Gamma> a b"
-  shows "structural W' K' \<Gamma> a b"
-  using assms(3) unfolding structural_def
+  assumes "chk_le K K'" "structural C K \<Gamma> a b"
+  shows "structural C K' \<Gamma> a b"
+  using assms(2) unfolding structural_def
   by (auto split: expr.splits
-      dest!: binder_eq_mono[OF assms(2)] eta_eq_mono[OF assms(1,2)] lit_eq_mono[OF assms(2)]
-        same_shape_mono[OF assms(2)])
+      dest!: binder_eq_mono[OF assms(1)] eta_eq_mono[OF assms(1)] lit_eq_mono[OF assms(1)]
+        same_shape_mono[OF assms(1)] eta_struct_mono[OF assms(1)])
+
+text \<open>The part of \<open>unstick_step\<close> for a term that is not a projection.\<close>
+definition unstick_app :: "cenv \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr option option" where
+  "unstick_app C K \<Gamma> e \<equiv> (case strip_app e of
+      (Const r us, as) \<Rightarrow> (case c_strict C r of
+          Some m \<Rightarrow> 
+            if m < length as then
+              (case c_krec C r of
+                Some kr \<Rightarrow> (case major_K C K \<Gamma> r (as ! m) of
+                    Some new \<Rightarrow> Some (Some (mkApps (Const r us) (as[m := new])))
+                  | None \<Rightarrow> None)
+              | None \<Rightarrow> (case k_whnf K \<Gamma> (as ! m) of
+                  None \<Rightarrow> None
+                | Some mj \<Rightarrow> 
+                    Some (if mj \<noteq> as ! m then Some (mkApps (Const r us) (as[m := mj])) 
+                          else None)))
+            else Some None
+        | None \<Rightarrow> Some None)
+    | _ \<Rightarrow> Some None)"
+
+lemma unstick_step_alt:
+  "unstick_step C K \<Gamma> e = (case e of
+      Proj S i s \<Rightarrow> (case k_whnf K \<Gamma> s of
+          None \<Rightarrow> None
+        | Some s' \<Rightarrow> Some (if s' \<noteq> s then Some (Proj S i s') else None))
+    | _ \<Rightarrow> unstick_app C K \<Gamma> e)"
+  unfolding unstick_step_def unstick_app_def by (simp split: expr.splits)
+
+lemma unstick_app_mono:
+  assumes "chk_le K K'" "unstick_app C K \<Gamma> e = Some x"
+  shows "unstick_app C K' \<Gamma> e = Some x"
+  using assms(2) unfolding unstick_app_def
+  by (auto split: prod.splits expr.splits option.splits if_splits
+      dest!: major_K_mono[OF assms(1)] chk_le_whnf[OF assms(1)])
+
+lemma unstick_step_mono:
+  assumes "chk_le K K'" "unstick_step C K \<Gamma> e = Some x"
+  shows "unstick_step C K' \<Gamma> e = Some x"
+  using assms(2) unfolding unstick_step_alt
+  by (auto split: expr.splits option.splits if_splits
+      dest!: unstick_app_mono[OF assms(1)] chk_le_whnf[OF assms(1)])
 
 lemma lazy_delta_mono:
-  assumes "whnf_le W W'" "chk_le K K'" "lazy_delta C W K \<Gamma> a b"
-  shows "lazy_delta C W' K' \<Gamma> a b"
-  using assms(3) unfolding lazy_delta_def Let_def
-  by (auto split: option.splits if_splits
-      dest!: structural_mono[OF assms(1,2)] spine_eq_mono[OF assms(2)] chk_le_defeq[OF assms(2)])
+  assumes le: "chk_le K K'" and ld: "lazy_delta C K \<Gamma> a b"
+  shows "lazy_delta C K' \<Gamma> a b"
+proof -
+  define L where "L K = (case unfold_def C a of Some a' \<Rightarrow> k_defeq K \<Gamma> a' b | None \<Rightarrow> False)" 
+    for K :: chk_funs
+  define R where "R K = (case unfold_def C b of Some b' \<Rightarrow> k_defeq K \<Gamma> a b' | None \<Rightarrow> False)" 
+    for K :: chk_funs
+  define B where "B K = (case unfold_def C a of 
+      Some a' \<Rightarrow> (case unfold_def C b of Some b' \<Rightarrow> k_defeq K \<Gamma> a' b' | None \<Rightarrow> False)
+    | None \<Rightarrow> False)" for K :: chk_funs
+  define U1 where "U1 K = (case unstick_step C K \<Gamma> a of 
+      Some (Some a') \<Rightarrow> k_defeq K \<Gamma> a' b | _ \<Rightarrow> False)" for K :: chk_funs
+  define U2 where "U2 K = (case unstick_step C K \<Gamma> b of 
+      Some (Some b') \<Rightarrow> k_defeq K \<Gamma> a b' | _ \<Rightarrow> False)" for K :: chk_funs
+  have mono: "L K \<Longrightarrow> L K'" "R K \<Longrightarrow> R K'" "B K \<Longrightarrow> B K'" "U1 K \<Longrightarrow> U1 K'" "U2 K \<Longrightarrow> U2 K'"
+    unfolding L_def R_def B_def U1_def U2_def
+    by (auto split: option.splits dest!: chk_le_defeq[OF le] unstick_step_mono[OF le])
+  have eq: "lazy_delta C K \<Gamma> a b = (a = b \<or> (case delta_height C a of
+       None \<Rightarrow> (case delta_height C b of
+           None \<Rightarrow> structural C K \<Gamma> a b \<or> U1 K \<or> U2 K
+         | Some j \<Rightarrow> R K)
+     | Some i \<Rightarrow> (case delta_height C b of
+           None \<Rightarrow> L K
+         | Some j \<Rightarrow> (fst (strip_app a) = fst (strip_app b) \<and> spine_eq K \<Gamma> a b) \<or> 
+             (if j < i then L K else if i < j then R K else B K))))" for K :: chk_funs
+    unfolding lazy_delta_def Let_def L_def R_def B_def U1_def U2_def ..
+  from ld show ?thesis
+    unfolding eq
+    by (auto split: option.splits if_splits 
+        dest: mono structural_mono[OF le] spine_eq_mono[OF le])
+qed
 
 lemma defeq_step_mono:
   assumes "whnf_le W W'" "chk_le K K'" "defeq_step C W K \<Gamma> a b"
@@ -321,7 +506,14 @@ lemma defeq_step_mono:
   using assms(3) unfolding defeq_step_def
   by (auto split: option.splits
       dest!: proof_irrel_mono[OF assms(2)] whnf_le_core[OF assms(1)]
-        lazy_delta_mono[OF assms(1,2)])
+        lazy_delta_mono[OF assms(2)])
+
+lemma whnf_step_mono':
+  assumes "whnf_le W W'" "chk_le K K'" "whnf_step C W K \<Gamma> e = Some r"
+  shows "whnf_step C W' K' \<Gamma> e = Some r"
+  using assms(3) unfolding whnf_step_def
+  by (auto split: option.splits
+      dest!: whnf_le_full[OF assms(1)] unstick_step_mono[OF assms(2)] chk_le_whnf[OF assms(2)])
 
 section \<open>Fuel\<close>
 
@@ -348,6 +540,7 @@ lemma chk_fuel_Suc_sel:
   "k_infer (chk_fuel (Suc n) C W) \<Gamma> e = infer_step C W (chk_fuel n C W) \<Gamma> e"
   "k_isort (chk_fuel (Suc n) C W) \<Gamma> e = isort_step C W (chk_fuel n C W) \<Gamma> e"
   "k_defeq (chk_fuel (Suc n) C W) \<Gamma> a b = defeq_step C W (chk_fuel n C W) \<Gamma> a b"
+  "k_whnf (chk_fuel (Suc n) C W) \<Gamma> e = whnf_step C W (chk_fuel n C W) \<Gamma> e"
   by (simp_all add: Let_def)
 
 lemma chk_fuel_mono_W:
@@ -373,6 +566,11 @@ next
     fix \<Gamma> a b assume "k_defeq (chk_fuel (Suc n) C W) \<Gamma> a b"
     then have "defeq_step C W (chk_fuel n C W) \<Gamma> a b" by (simp only: chk_fuel_Suc_sel)
     from defeq_step_mono[OF W Suc this] show "k_defeq (chk_fuel (Suc n) C W') \<Gamma> a b"
+      by (simp only: chk_fuel_Suc_sel)
+  next
+    fix \<Gamma> e r assume "k_whnf (chk_fuel (Suc n) C W) \<Gamma> e = Some r"
+    then have "whnf_step C W (chk_fuel n C W) \<Gamma> e = Some r" by (simp only: chk_fuel_Suc_sel)
+    from whnf_step_mono'[OF W Suc this] show "k_whnf (chk_fuel (Suc n) C W') \<Gamma> e = Some r"
       by (simp only: chk_fuel_Suc_sel)
   qed
 qed
@@ -402,6 +600,12 @@ next
     then have "defeq_step C W (chk_fuel n C W) \<Gamma> a b" by (simp only: chk_fuel_Suc_sel)
     from defeq_step_mono[OF W Suc this]
     show "k_defeq (chk_fuel (Suc (Suc n)) C W) \<Gamma> a b"
+      by (simp only: chk_fuel_Suc_sel)
+  next
+    fix \<Gamma> e r assume "k_whnf (chk_fuel (Suc n) C W) \<Gamma> e = Some r"
+    then have "whnf_step C W (chk_fuel n C W) \<Gamma> e = Some r" by (simp only: chk_fuel_Suc_sel)
+    from whnf_step_mono'[OF W Suc this]
+    show "k_whnf (chk_fuel (Suc (Suc n)) C W) \<Gamma> e = Some r"
       by (simp only: chk_fuel_Suc_sel)
   qed
 qed
@@ -510,6 +714,17 @@ lemma k_isort_fuel_unique:
   using chk_le_isort[OF checker_mono[of n "max n m" C] assms(1)]
     chk_le_isort[OF checker_mono[of m "max n m" C] assms(2)] by simp
 
+lemma k_whnf_fuel_unique:
+  assumes "k_whnf (checker C n) \<Gamma> e = Some r" "k_whnf (checker C m) \<Gamma> e = Some r'"
+  shows "r = r'"
+  using chk_le_whnf[OF checker_mono[of n "max n m" C] assms(1)]
+    chk_le_whnf[OF checker_mono[of m "max n m" C] assms(2)] by simp
+
+lemma k_whnf_lim_iff: 
+  "k_whnf_lim C \<Gamma> e = Some r \<longleftrightarrow> (\<exists>n. k_whnf (checker C n) \<Gamma> e = Some r)"
+  unfolding k_whnf_lim_def
+  by (rule lim_iff[of "\<lambda>n. k_whnf (checker C n) \<Gamma> e"]) (rule k_whnf_fuel_unique)
+
 lemma w_core_lim_iff: "w_core_lim C e = Some r \<longleftrightarrow> (\<exists>n. w_core (whnf_fuel n C) e = Some r)"
   unfolding w_core_lim_def
   by (rule lim_iff[of "\<lambda>n. w_core (whnf_fuel n C) e"]) (rule w_core_fuel_unique)
@@ -532,7 +747,8 @@ lemma whnf_le_lim: "whnf_le (whnf_fuel n C) (W_lim C)"
   by (rule whnf_leI) (auto simp: W_lim_def w_core_lim_iff w_full_lim_iff)
 
 lemma chk_le_lim: "chk_le (checker C n) (K_lim C)"
-  by (rule chk_leI) (auto simp: K_lim_def k_infer_lim_iff k_isort_lim_iff k_defeq_lim_def)
+  by (rule chk_leI) 
+     (auto simp: K_lim_def k_infer_lim_iff k_isort_lim_iff k_defeq_lim_def k_whnf_lim_iff)
 
 text \<open>The functions called by the step for fuel \<open>n + 1\<close> are below the fuel-free ones.\<close>
 lemma inner_le_lim: "chk_le (chk_fuel n C (whnf_fuel (Suc n) C)) (K_lim C)"
@@ -540,6 +756,22 @@ proof -
   have "chk_le (chk_fuel n C (whnf_fuel (Suc n) C)) (checker C (Suc n))"
     unfolding checker_def by (rule chk_fuel_Suc_le)
   then show ?thesis by (rule chk_le_trans) (rule chk_le_lim)
+qed
+
+section \<open>The normalisation that uses typing\<close>
+
+lemma whnf_step_mono:
+  "whnf_le W W' \<Longrightarrow> chk_le K K' \<Longrightarrow> 
+   le_opt (whnf_step C W K \<Gamma> e) (whnf_step C W' K' \<Gamma> e)"
+  by (rule le_optI) (rule whnf_step_mono')
+
+lemma whnf_at_level:
+  "le_opt (whnf_step C (whnf_fuel n C) (checker C n) \<Gamma> e) (k_whnf (checker C (Suc n)) \<Gamma> e)"
+proof (rule le_optI)
+  fix r assume "whnf_step C (whnf_fuel n C) (checker C n) \<Gamma> e = Some r"
+  from whnf_step_mono'[OF whnf_fuel_Suc_le checker_le_inner this]
+  show "k_whnf (checker C (Suc n)) \<Gamma> e = Some r"
+    by (simp only: checker_def chk_fuel_Suc_sel)
 qed
 
 end

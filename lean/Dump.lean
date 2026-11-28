@@ -131,16 +131,34 @@ partial def visitInduct (v0 : InductiveVal) : M Unit := do
 
 end
 
+/-- A declaration that is not in the environment, such as an ill-typed one for a test. -/
+structure Extra where
+  name : Name
+  levelParams : List Name := []
+  type : Expr
+  value : Expr
+
+/-- Writes the named constants, the extra declarations, and everything they depend on. -/
+def dumpTo (env : Environment) (out : System.FilePath) (names : List Name)
+    (extras : List Extra := []) : IO Unit := do
+  let h ← IO.FS.Handle.mk out .write
+  h.putStrLn "("
+  let act : M Unit := do
+    names.forM visit
+    for x in extras do
+      -- an extra declaration may mention constants that do not exist
+      for e in [x.type, x.value] do
+        (e.getUsedConstants.filter env.contains).forM visit
+      emit s!"(thm {nm x.name} {lps x.levelParams} {← dumpExpr x.type} {← dumpExpr x.value})"
+  let _ ← (act.run (env, h)).run {}
+  h.putStrLn ")"
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | out :: names@(_ :: _) =>
     initSearchPath (← findSysroot)
     let env ← importModules #[{ module := `Init }] {} 0
-    let h ← IO.FS.Handle.mk out .write
-    h.putStrLn "("
-    let act : M Unit := names.forM fun s => visit s.toName
-    let _ ← (act.run (env, h)).run {}
-    h.putStrLn ")"
+    dumpTo env out (names.map String.toName)
     return 0
   | _ =>
     IO.eprintln "usage: lean --run Dump.lean <output file> <constant name>+"

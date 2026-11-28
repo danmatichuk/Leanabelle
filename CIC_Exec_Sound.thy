@@ -15,7 +15,7 @@ next
   from assms Suc show ?case
     unfolding chk_fuel.simps Let_def
     by (subst chk_sound_def) 
-       (auto intro: infer_step_sound isort_step_sound defeq_step_sound)
+       (auto intro: infer_step_sound isort_step_sound defeq_step_sound whnf_step_sound)
 qed
 
 lemma checker_sound: 

@@ -78,6 +78,11 @@ lemma chk_sound_defeq:
    E;map_of \<Gamma> \<turnstile> a \<equiv> b : \<tau>a"
   unfolding chk_sound_def by blast
 
+lemma chk_sound_whnf:
+  "chk_sound E K \<Longrightarrow> k_whnf K \<Gamma> e = Some e' \<Longrightarrow> E;map_of \<Gamma> \<turnstile> e : \<tau> \<Longrightarrow>
+   E;map_of \<Gamma> \<turnstile> e \<equiv> e' : \<tau>"
+  unfolding chk_sound_def by blast
+
 lemma whnf_sound_full: "whnf_sound E W \<Longrightarrow> w_full W e = Some e' \<Longrightarrow> steps E e e'"
   by (simp add: whnf_sound_def)
 
@@ -87,44 +92,43 @@ lemma whnf_sound_core: "whnf_sound E W \<Longrightarrow> w_core W e = Some e' \<
 section \<open>Types as sorts and function types\<close>
 
 lemma ensure_sort_sound:
-  "well_behaved E \<Longrightarrow> whnf_sound E W \<Longrightarrow> chk_sound E K \<Longrightarrow> ensure_sort W K \<Gamma> \<tau> = Some u \<Longrightarrow>
+  "well_behaved E \<Longrightarrow> chk_sound E K \<Longrightarrow> ensure_sort K \<Gamma> \<tau> = Some u \<Longrightarrow>
    E;map_of \<Gamma> \<turnstile> e : \<tau> \<Longrightarrow> E;map_of \<Gamma> \<turnstile> e : Sort u"
 proof -
-  assume wb: "well_behaved E" and W: "whnf_sound E W" and K: "chk_sound E K"
-    and ens: "ensure_sort W K \<Gamma> \<tau> = Some u" and ty: "E;map_of \<Gamma> \<turnstile> e : \<tau>"
+  assume wb: "well_behaved E" and K: "chk_sound E K"
+    and ens: "ensure_sort K \<Gamma> \<tau> = Some u" and ty: "E;map_of \<Gamma> \<turnstile> e : \<tau>"
   show ?thesis
   proof (cases "\<exists>u'. \<tau> = Sort u'")
     case True
     with ens ty show ?thesis by (auto simp: ensure_sort_def)
   next
     case False
-    with ens have "w_full W \<tau> = Some (Sort u) \<and> k_isort K \<Gamma> \<tau> \<noteq> None"
-      by (auto simp: ensure_sort_def split: expr.splits option.splits if_splits)
-    then obtain v where w: "w_full W \<tau> = Some (Sort u)" and s: "k_isort K \<Gamma> \<tau> = Some v"
-      by auto
-    from T_conv_steps[OF wb ty chk_sound_isort[OF K s] whnf_sound_full[OF W w]]
-    show ?thesis .
+    with ens obtain v where s: "k_isort K \<Gamma> \<tau> = Some v" and w: "k_whnf K \<Gamma> \<tau> = Some (Sort u)"
+      by (auto simp: ensure_sort_def split: expr.splits option.splits)
+    from chk_sound_whnf[OF K w chk_sound_isort[OF K s]]
+    have "E;map_of \<Gamma> \<turnstile> \<tau> \<equiv> Sort u : Sort v" .
+    from typed_defeq.conv[OF ty this] show ?thesis .
   qed
 qed
 
 lemma ensure_pi_sound:
-  "well_behaved E \<Longrightarrow> whnf_sound E W \<Longrightarrow> chk_sound E K \<Longrightarrow> ensure_pi W K \<Gamma> F = Some (A, B) \<Longrightarrow>
+  "well_behaved E \<Longrightarrow> chk_sound E K \<Longrightarrow> ensure_pi K \<Gamma> F = Some (A, B) \<Longrightarrow>
    E;map_of \<Gamma> \<turnstile> f : F \<Longrightarrow> E;map_of \<Gamma> \<turnstile> f : ForallE A B"
 proof -
-  assume wb: "well_behaved E" and W: "whnf_sound E W" and K: "chk_sound E K"
-    and ens: "ensure_pi W K \<Gamma> F = Some (A, B)" and ty: "E;map_of \<Gamma> \<turnstile> f : F"
+  assume wb: "well_behaved E" and K: "chk_sound E K"
+    and ens: "ensure_pi K \<Gamma> F = Some (A, B)" and ty: "E;map_of \<Gamma> \<turnstile> f : F"
   show ?thesis
   proof (cases "\<exists>A' B'. F = ForallE A' B'")
     case True
     with ens ty show ?thesis by (auto simp: ensure_pi_def)
   next
     case False
-    with ens have "w_full W F = Some (ForallE A B) \<and> k_isort K \<Gamma> F \<noteq> None"
-      by (auto simp: ensure_pi_def split: expr.splits option.splits if_splits)
-    then obtain v where w: "w_full W F = Some (ForallE A B)" and s: "k_isort K \<Gamma> F = Some v"
-      by auto
-    from T_conv_steps[OF wb ty chk_sound_isort[OF K s] whnf_sound_full[OF W w]]
-    show ?thesis .
+    with ens obtain v where s: "k_isort K \<Gamma> F = Some v"
+      and w: "k_whnf K \<Gamma> F = Some (ForallE A B)"
+      by (auto simp: ensure_pi_def split: expr.splits option.splits)
+    from chk_sound_whnf[OF K w chk_sound_isort[OF K s]]
+    have "E;map_of \<Gamma> \<turnstile> F \<equiv> ForallE A B : Sort v" .
+    from typed_defeq.conv[OF ty this] show ?thesis .
   qed
 qed
 
@@ -154,23 +158,25 @@ qed
 section \<open>Projections\<close>
 
 lemma infer_proj_sound:
-  "well_behaved (env_of C) \<Longrightarrow> whnf_sound (env_of C) W \<Longrightarrow> chk_sound (env_of C) K \<Longrightarrow>
-   infer_proj C W K \<Gamma> S i s = Some \<tau> \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> Proj S i s : \<tau>"
+  "well_behaved (env_of C) \<Longrightarrow> chk_sound (env_of C) K \<Longrightarrow>
+   infer_proj C K \<Gamma> S i s = Some \<tau> \<Longrightarrow> env_of C;map_of \<Gamma> \<turnstile> Proj S i s : \<tau>"
 proof -
   let ?E = "env_of C"
-  assume wb: "well_behaved ?E" and W: "whnf_sound ?E W" and K: "chk_sound ?E K"
-    and h: "infer_proj C W K \<Gamma> S i s = Some \<tau>"
+  assume wb: "well_behaved ?E" and K: "chk_sound ?E K"
+    and h: "infer_proj C K \<Gamma> S i s = Some \<tau>"
   from h obtain ctor np nf where cs: "c_struct C S = Some (ctor, np, nf)"
     by (auto simp: infer_proj_def split: option.splits)
   from h cs obtain ps cty where cc: "c_const C ctor = Some (ps, cty)"
     by (auto simp: infer_proj_def split: option.splits)
   from h cs cc obtain T0' where i1: "k_infer K \<Gamma> s = Some T0'"
     by (auto simp: infer_proj_def split: option.splits)
-  from h cs cc i1 obtain T0 where w: "w_full W T0' = Some T0"
+  from h cs cc i1 obtain T0 where w:
+    "(if is_app_of S T0' then Some T0'
+      else (case k_isort K \<Gamma> T0' of None \<Rightarrow> None | Some l \<Rightarrow> k_whnf K \<Gamma> T0')) = Some T0"
     by (auto simp: infer_proj_def split: option.splits)
-  from h cs cc i1 w have chg: "T0 = T0' \<or> k_isort K \<Gamma> T0' \<noteq> None"
-    by (auto simp: infer_proj_def split: if_splits)
-  with h cs cc i1 w have h2:
+  from w have chg: "T0 = T0' \<or> (\<exists>v. k_isort K \<Gamma> T0' = Some v \<and> k_whnf K \<Gamma> T0' = Some T0)"
+    by (auto split: if_splits option.splits)
+  from h cs cc i1 w have h2:
     "(case strip_app T0 of
         (Const c us, as) \<Rightarrow>
           if c = S \<and> length us = length ps \<and> length as = np \<and> i < nf then
@@ -187,7 +193,7 @@ proof -
                     | None \<Rightarrow> None)))
           else None
       | _ \<Rightarrow> None) = Some \<tau>"
-    by (auto simp: infer_proj_def split: if_splits)
+    by (simp add: infer_proj_def)
   obtain hd as where sa: "strip_app T0 = (hd, as)" by (cases "strip_app T0")
   from h2 sa obtain us where hd: "hd = Const S us"
     and len: "length us = length ps" "length as = np" "i < nf"
@@ -211,10 +217,12 @@ proof -
     assume "T0 = T0'"
     with ty0' show ?thesis by simp
   next
-    assume "k_isort K \<Gamma> T0' \<noteq> None"
-    then obtain v where s: "k_isort K \<Gamma> T0' = Some v" by auto
-    from T_conv_steps[OF wb ty0' chk_sound_isort[OF K s] whnf_sound_full[OF W w]]
-    show ?thesis .
+    assume "\<exists>v. k_isort K \<Gamma> T0' = Some v \<and> k_whnf K \<Gamma> T0' = Some T0"
+    then obtain v where s: "k_isort K \<Gamma> T0' = Some v" and n: "k_whnf K \<Gamma> T0' = Some T0"
+      by auto
+    from chk_sound_whnf[OF K n chk_sound_isort[OF K s]]
+    have "?E;map_of \<Gamma> \<turnstile> T0' \<equiv> T0 : Sort v" .
+    from typed_defeq.conv[OF ty0' this] show ?thesis .
   qed
   have T0: "mkApps (Const S us) as = T0"
     using strip_app_mkApps[OF sa] hd by simp
@@ -264,10 +272,10 @@ proof -
     case (App f a)
     with h obtain F where i: "k_infer K \<Gamma> f = Some F"
       by (auto simp: infer_step_def split: option.splits)
-    from h App i obtain A B where ep: "ensure_pi W K \<Gamma> F = Some (A, B)"
+    from h App i obtain A B where ep: "ensure_pi K \<Gamma> F = Some (A, B)"
       and ck: "check_expr K \<Gamma> a A" and t: "inst0 B a = \<tau>"
       by (auto simp: infer_step_def split: option.splits if_splits)
-    from T_app[OF ensure_pi_sound[OF wb W K ep chk_sound_infer[OF K i]]
+    from T_app[OF ensure_pi_sound[OF wb K ep chk_sound_infer[OF K i]]
         check_expr_sound[OF wb K ck] t] App
     show ?thesis by simp
   next
@@ -311,8 +319,8 @@ proof -
       by (cases l) (auto simp: infer_step_def T_lit_nat T_lit_str)
   next
     case (Proj S i s)
-    with h have "infer_proj C W K \<Gamma> S i s = Some \<tau>" by (simp add: infer_step_def)
-    from infer_proj_sound[OF wb W K this] Proj show ?thesis by simp
+    with h have "infer_proj C K \<Gamma> S i s = Some \<tau>" by (simp add: infer_step_def)
+    from infer_proj_sound[OF wb K this] Proj show ?thesis by simp
   qed
 qed
 
@@ -323,9 +331,9 @@ proof -
   let ?E = "env_of C"
   assume wb: "well_behaved ?E" and W: "whnf_sound ?E W" and K: "chk_sound ?E K"
     and h: "isort_step C W K \<Gamma> T = Some u"
-  from h obtain \<tau> where i: "k_infer K \<Gamma> T = Some \<tau>" and e: "ensure_sort W K \<Gamma> \<tau> = Some u"
+  from h obtain \<tau> where i: "k_infer K \<Gamma> T = Some \<tau>" and e: "ensure_sort K \<Gamma> \<tau> = Some u"
     by (auto simp: isort_step_def split: option.splits)
-  from ensure_sort_sound[OF wb W K e chk_sound_infer[OF K i]] show ?thesis .
+  from ensure_sort_sound[OF wb K e chk_sound_infer[OF K i]] show ?thesis .
 qed
 
 end

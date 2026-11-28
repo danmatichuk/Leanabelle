@@ -312,7 +312,7 @@ fun import b path lthy =
         HOLogic.mk_tuple [mk_names ps, mk_nat n, lhs, rhs, mk_nat ni, mk_nat nc])) rules rule_tms
     val struct_entries = cs |> map_filter (fn c: const =>
       (case #kind c of
-        Ind {nparams, nindices = 0, ctors = [ctor], ...} =>
+        Ind {nparams, nindices = 0, ctors = [ctor], is_rec = false} =>
           (case Option.map #kind (Symtab.lookup tab ctor) of
             SOME (Ctor {nfields, ...}) =>
               SOME (mk_name (#name c),
@@ -327,15 +327,28 @@ fun import b path lthy =
       | ("Quot.ind", Quot) => SOME (mk_name "Quot.ind", mk_nat 4)
       | _ => NONE))
 
+    (*recursors with the K-rule: inductive type, its constructor, number of parameters*)
+    val krec_entries = cs |> map_filter (fn c: const =>
+      (case #kind c of
+        Rec {nparams, k = true, rules = [(ctor, 0)], ...} =>
+          (case Option.map #kind (Symtab.lookup tab ctor) of
+            SOME (Ctor {induct, ...}) =>
+              SOME (mk_name (#name c),
+                HOLogic.mk_tuple [mk_name induct, mk_name ctor, mk_nat nparams])
+          | _ => NONE)
+      | _ => NONE))
+
     val mk_cenv =
-      \<^term>\<open>\<lambda>a b c d e. \<lparr>c_const = a, c_defn = b, c_rule = c, c_struct = d, c_strict = e\<rparr>\<close>
+      \<^term>\<open>\<lambda>a b c d e f.
+        \<lparr>c_const = a, c_defn = b, c_rule = c, c_struct = d, c_strict = e, c_krec = f\<rparr>\<close>
     val env_rhs =
       Term.betapplys (mk_cenv,
         [mk_map_of nameT constT const_entries,
          mk_map_of nameT defnT defn_entries,
          mk_map_of (HOLogic.mk_prodT (nameT, nameT)) ruleT rule_entries,
          mk_map_of nameT structT struct_entries,
-         mk_map_of nameT natT strict_entries])
+         mk_map_of nameT natT strict_entries,
+         mk_map_of nameT (HOLogic.mk_tupleT [nameT, nameT, natT]) krec_entries])
     val (env_tm, pending4) = define "" env_rhs pending3
 
     (*the declarations to check: name, type, value*)

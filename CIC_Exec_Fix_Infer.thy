@@ -133,8 +133,13 @@ next
   with False show ?thesis by (simp add: evto_def K_lim_def)
 qed
 
+lemma evto_whnf: "evto (\<lambda>n. k_whnf (checker C n) \<Gamma> e) (k_whnf (K_lim C) \<Gamma> e)"
+  using evto_lim_opt[where f = "\<lambda>n. k_whnf (checker C n) \<Gamma> e" and L = "k_whnf_lim C \<Gamma> e"]
+    k_whnf_lim_iff[of C \<Gamma> e] checker_mono[of _ _ C]
+  by (simp add: K_lim_def chk_le_def)
+
 lemmas evto_intros =
-  evto_const evto_core evto_full evto_infer evto_isort evto_defeq
+  evto_const evto_core evto_full evto_infer evto_isort evto_defeq evto_whnf
   evto_case_option evto_case_prod evto_case_expr evto_if evto_conj evto_disj evto_not evto_eq
 
 section \<open>The steps\<close>
@@ -153,11 +158,11 @@ lemma evto_w_full_step:
   unfolding w_full_step_def by (intro evto_intros)
 
 lemma evto_ensure_sort:
-  "evto (\<lambda>n. ensure_sort (whnf_fuel n C) (checker C n) \<Gamma> \<tau>) (ensure_sort (W_lim C) (K_lim C) \<Gamma> \<tau>)"
+  "evto (\<lambda>n. ensure_sort (checker C n) \<Gamma> \<tau>) (ensure_sort (K_lim C) \<Gamma> \<tau>)"
   unfolding ensure_sort_def by (intro evto_intros)
 
 lemma evto_ensure_pi:
-  "evto (\<lambda>n. ensure_pi (whnf_fuel n C) (checker C n) \<Gamma> F) (ensure_pi (W_lim C) (K_lim C) \<Gamma> F)"
+  "evto (\<lambda>n. ensure_pi (checker C n) \<Gamma> F) (ensure_pi (K_lim C) \<Gamma> F)"
   unfolding ensure_pi_def by (intro evto_intros)
 
 lemma evto_check_expr:
@@ -165,8 +170,7 @@ lemma evto_check_expr:
   unfolding check_expr_def by (intro evto_intros)
 
 lemma evto_infer_proj:
-  "evto (\<lambda>n. infer_proj C (whnf_fuel n C) (checker C n) \<Gamma> S i s)
-     (infer_proj C (W_lim C) (K_lim C) \<Gamma> S i s)"
+  "evto (\<lambda>n. infer_proj C (checker C n) \<Gamma> S i s) (infer_proj C (K_lim C) \<Gamma> S i s)"
   unfolding infer_proj_def by (intro evto_intros)
 
 lemma evto_infer_step:
@@ -179,6 +183,19 @@ lemma evto_isort_step:
   "evto (\<lambda>n. isort_step C (whnf_fuel n C) (checker C n) \<Gamma> T)
      (isort_step C (W_lim C) (K_lim C) \<Gamma> T)"
   unfolding isort_step_def by (intro evto_intros evto_ensure_sort)
+
+lemma evto_major_K:
+  "evto (\<lambda>n. major_K C (checker C n) \<Gamma> r mj) (major_K C (K_lim C) \<Gamma> r mj)"
+  unfolding major_K_def Let_def by (intro evto_intros evto_check_expr)
+
+lemma evto_unstick_step:
+  "evto (\<lambda>n. unstick_step C (checker C n) \<Gamma> e) (unstick_step C (K_lim C) \<Gamma> e)"
+  unfolding unstick_step_def by (intro evto_intros evto_major_K)
+
+lemma evto_whnf_step:
+  "evto (\<lambda>n. whnf_step C (whnf_fuel n C) (checker C n) \<Gamma> e)
+     (whnf_step C (W_lim C) (K_lim C) \<Gamma> e)"
+  unfolding whnf_step_def by (intro evto_intros evto_unstick_step)
 
 section \<open>The equations\<close>
 
@@ -291,5 +308,45 @@ lemma check_expr_lim_fuel:
   "check_expr (K_lim C) \<Gamma> e A \<Longrightarrow> \<exists>n. check_expr (checker C n) \<Gamma> e A"
   using evto_check_expr[of C \<Gamma> e A]
   unfolding evto_def eventually_sequentially by auto
+
+theorem k_whnf_lim_unfold: "k_whnf_lim C \<Gamma> e = whnf_step C (W_lim C) (K_lim C) \<Gamma> e"
+proof -
+  let ?step = "whnf_step C (W_lim C) (K_lim C) \<Gamma> e"
+  have "evto (\<lambda>n. k_whnf (checker C (Suc n)) \<Gamma> e) (k_whnf (K_lim C) \<Gamma> e)"
+    by (rule evto_Suc[OF evto_whnf])
+  with evto_whnf_step[of C \<Gamma> e]
+  have "evto (\<lambda>n::nat. le_opt ?step (k_whnf (K_lim C) \<Gamma> e)) True"
+    unfolding evto_def
+  proof eventually_elim
+    case (elim n)
+    with whnf_at_level[of C n \<Gamma> e] show ?case by simp
+  qed
+  from evtoD[OF this] have le: "le_opt ?step (k_whnf_lim C \<Gamma> e)"
+    by (simp add: K_lim_def)
+  have ge: "?step = Some r" if "k_whnf_lim C \<Gamma> e = Some r" for r
+  proof -
+    from that obtain n where n: "k_whnf (checker C n) \<Gamma> e = Some r"
+      using k_whnf_lim_iff by blast
+    show ?thesis
+    proof (cases n)
+      case 0
+      with n show ?thesis by (simp add: checker_def)
+    next
+      case (Suc m)
+      with n have "whnf_step C (whnf_fuel (Suc m) C) (chk_fuel m C (whnf_fuel (Suc m) C)) \<Gamma> e = Some r"
+        by (simp add: checker_def Let_def)
+      with whnf_step_mono[OF whnf_le_lim inner_le_lim, of C "Suc m" C m C \<Gamma> e] show ?thesis
+        by (simp add: le_opt_def)
+    qed
+  qed
+  show ?thesis
+  proof (cases "k_whnf_lim C \<Gamma> e")
+    case None
+    with le show ?thesis by (auto simp: le_opt_def)
+  next
+    case (Some r)
+    with ge show ?thesis by simp
+  qed
+qed
 
 end

@@ -13,14 +13,23 @@ local_setup \<open>Lean_Exec.import \<^binding>\<open>Init1\<close> (Path.explod
 
 ML \<open>Lean_Exec.compile \<^context> "Init1"\<close>
 
-text \<open>
-  Every evaluation is limited to a few seconds. All declarations check except \<open>eq_of_heq\<close>,
-  which needs the K-rule that the checker does not have yet.
-\<close>
+text \<open>Every evaluation is limited to a few seconds. All declarations check.\<close>
 
 ML \<open>
   val failed = Lean_Exec.check \<^context> {seconds = 10, verbose = false} "Init1";
-  val _ = \<^assert> (failed = ["eq_of_heq"]);
+  val _ = \<^assert> (null failed);
+\<close>
+
+text \<open>They also check in order, each against the declarations before it only.\<close>
+
+ML \<open>
+  val start = Timing.start ();
+  val result =
+    Timeout.apply (Time.fromSeconds 120) (fn () =>
+      Code_Evaluation.dynamic_value_strict \<^context> \<^term>\<open>check_groups Init1 {} Init1_groups\<close>) ();
+  val _ = writeln ("in order: " ^ Syntax.string_of_term \<^context> result ^ " (" ^
+    Timing.message (Timing.result start) ^ ")");
+  val _ = \<^assert> (result aconv \<^term>\<open>True\<close>);
 \<close>
 
 end

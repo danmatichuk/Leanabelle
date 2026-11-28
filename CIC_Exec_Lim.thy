@@ -28,11 +28,16 @@ definition k_isort_lim :: "cenv \<Rightarrow> lctx \<Rightarrow> expr \<Rightarr
 definition k_defeq_lim :: "cenv \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
   "k_defeq_lim C \<Gamma> a b \<equiv> \<exists>n. k_defeq (checker C n) \<Gamma> a b"
 
+definition k_whnf_lim :: "cenv \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr option" where
+  "k_whnf_lim C \<Gamma> e \<equiv> (if \<exists>n r. k_whnf (checker C n) \<Gamma> e = Some r
+     then Some (SOME r. \<exists>n. k_whnf (checker C n) \<Gamma> e = Some r) else None)"
+
 definition W_lim :: "cenv \<Rightarrow> whnf_funs" where
   "W_lim C \<equiv> \<lparr>w_core = w_core_lim C, w_full = w_full_lim C\<rparr>"
 
 definition K_lim :: "cenv \<Rightarrow> chk_funs" where
-  "K_lim C \<equiv> \<lparr>k_infer = k_infer_lim C, k_isort = k_isort_lim C, k_defeq = k_defeq_lim C\<rparr>"
+  "K_lim C \<equiv> \<lparr>k_infer = k_infer_lim C, k_isort = k_isort_lim C, k_defeq = k_defeq_lim C,
+     k_whnf = k_whnf_lim C\<rparr>"
 
 text \<open>Checking declarations without fuel.\<close>
 
@@ -54,6 +59,7 @@ definition chk_le :: "chk_funs \<Rightarrow> chk_funs \<Rightarrow> bool" where
   "chk_le K K' \<equiv> \<forall>\<Gamma>.
      (\<forall>e. le_opt (k_infer K \<Gamma> e) (k_infer K' \<Gamma> e)) \<and>
      (\<forall>e. le_opt (k_isort K \<Gamma> e) (k_isort K' \<Gamma> e)) \<and>
-     (\<forall>a b. k_defeq K \<Gamma> a b \<longrightarrow> k_defeq K' \<Gamma> a b)"
+     (\<forall>a b. k_defeq K \<Gamma> a b \<longrightarrow> k_defeq K' \<Gamma> a b) \<and>
+     (\<forall>e. le_opt (k_whnf K \<Gamma> e) (k_whnf K' \<Gamma> e))"
 
 end

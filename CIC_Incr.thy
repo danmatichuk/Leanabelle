@@ -31,7 +31,8 @@ definition restrict_cenv :: "name set \<Rightarrow> cenv \<Rightarrow> cenv" whe
      c_defn = (\<lambda>c. if c \<in> S then c_defn C c else None),
      c_rule = (\<lambda>(r, k). if r \<in> S then c_rule C (r, k) else None),
      c_struct = (\<lambda>c. if c \<in> S then c_struct C c else None),
-     c_strict = (\<lambda>c. if c \<in> S then c_strict C c else None)\<rparr>"
+     c_strict = (\<lambda>c. if c \<in> S then c_strict C c else None),
+     c_krec = (\<lambda>c. if c \<in> S then c_krec C c else None)\<rparr>"
 
 lemma restrict_cenv_le: "env_le (env_of (restrict_cenv S C)) (env_of C)"
   unfolding env_le_def env_of_def restrict_cenv_def map_le_def
