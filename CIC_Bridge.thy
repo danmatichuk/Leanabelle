@@ -195,6 +195,21 @@ lemma tyemb_prop: "tyemb (sortV 0) ebool"
 lemma PRP_emb: "EMB v (sortV 0) ebool b \<Longrightarrow> PRP v b"
   by (simp add: EMB_def PRP_def ebool_def sortV_def)
 
+text \<open>An equation between propositions.\<close>
+lemma PRP_eq_prop:
+  assumes "PRP P p" "PRP Q q"
+  shows "PRP (aapp (aapp (aapp (eqV (Suc 0)) (sortV 0)) P) Q) (p = q)"
+proof -
+  from assms have P: "P \<in> elts (sortV 0)" and Q: "Q \<in> elts (sortV 0)"
+    and p: "p = (P \<noteq> 0)" and q: "q = (Q \<noteq> 0)" by (auto simp: PRP_def sortV_def)
+  have "(P = Q) = ((P \<noteq> 0) = (Q \<noteq> 0))" using P Q by (auto simp: sortV_def Props_def)
+  then show ?thesis
+    using P Q by (simp add: PRP_def eqV_app[OF sortV_in_Suc] p q)
+qed
+
+lemma prop_sort: "sortV 0 \<in> elts (sortV (Suc 0))"
+  by (rule sortV_in_Suc)
+
 text \<open>The sorts of the types that have counterparts.\<close>
 lemma omega_sort: "\<omega> \<in> elts (sortV (Suc 0))"
   by (simp add: sortV_def U_omega)

@@ -312,6 +312,36 @@ proof (intro HOL.ext)
   fix n m show "t n m = (n < m)" using assms(1)[of n m] assms(2)[of n m] assms(3) by auto
 qed
 
+lemma nat_pow_char:
+  fixes w :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. w n 0 = Suc 0" "\<And>n m. w n (Suc m) = g (w n m) n" "g = (*)"
+  shows "w = (^)"
+proof (intro HOL.ext)
+  fix n m show "w n m = n ^ m" by (induction m) (simp_all add: assms)
+qed
+
+lemma nat_min_char:
+  fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n m. l n m \<Longrightarrow> f n m = n" "\<And>n m. l m n \<Longrightarrow> f n m = m" "l = (\<le>)"
+  shows "f = min"
+proof (intro HOL.ext)
+  fix n m show "f n m = min n m"
+    using assms(1)[of n m] assms(2)[of m n] assms(3) by (cases "n \<le> m") auto
+qed
+
+lemma nat_max_char:
+  fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n m. l m n \<Longrightarrow> f n m = n" "\<And>n m. l n m \<Longrightarrow> f n m = m" "l = (\<le>)"
+  shows "f = max"
+proof (intro HOL.ext)
+  fix n m show "f n m = max n m"
+    using assms(1)[of m n] assms(2)[of n m] assms(3) by (cases "n \<le> m") auto
+qed
+
+text \<open>Divisibility is restated on the Lean side as \<open>\<exists>c. b = a * c\<close>.\<close>
+lemma nat_dvd_fold [lean_ops]: "(\<exists>c. b = a * c) = (a dvd b)" for a b :: nat
+  by (simp add: dvd_def)
+
 ML_file \<open>lean_setup.ML\<close>
 
 end

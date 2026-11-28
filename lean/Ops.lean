@@ -18,6 +18,9 @@ def npred (n : Nat) : Nat := Nat.pred n
 def nsub (n m : Nat) : Nat := n - m
 def nle (n m : Nat) : Prop := n ≤ m
 def nlt (n m : Nat) : Prop := n < m
+def npow (n m : Nat) : Nat := n ^ m
+def nmin (n m : Nat) : Nat := min n m
+def nmax (n m : Nat) : Nat := max n m
 
 theorem nadd_zero (n : Nat) : nadd n Nat.zero = n := rfl
 theorem nadd_succ (n m : Nat) : nadd n (Nat.succ m) = Nat.succ (nadd n m) := rfl
@@ -39,5 +42,14 @@ theorem nle_succ (n m : Nat) : nle n (Nat.succ m) → nle n m ∨ n = Nat.succ m
 
 theorem nlt_dest (n m : Nat) : nlt n m → nle (Nat.succ n) m := id
 theorem nlt_intro (n m : Nat) : nle (Nat.succ n) m → nlt n m := id
+
+theorem npow_zero (n : Nat) : npow n Nat.zero = Nat.succ Nat.zero := rfl
+theorem npow_succ (n m : Nat) : npow n (Nat.succ m) = nmul (npow n m) n := rfl
+
+theorem nmin_left (n m : Nat) : nle n m → nmin n m = n := Nat.min_eq_left
+theorem nmin_right (n m : Nat) : nle m n → nmin n m = m := Nat.min_eq_right
+
+theorem nmax_left (n m : Nat) : nle m n → nmax n m = n := Nat.max_eq_left
+theorem nmax_right (n m : Nat) : nle n m → nmax n m = m := Nat.max_eq_right
 
 end Port

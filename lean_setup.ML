@@ -51,7 +51,10 @@ val operations =
    ("npred", ["npred_zero", "npred_succ"], @{thm nat_pred_char}, ["p"], []),
    ("nsub", ["nsub_zero", "nsub_succ"], @{thm nat_sub_char}, ["s", "p"], ["npred"]),
    ("nle", ["nle_refl", "nle_step", "nle_zero", "nle_succ"], @{thm nat_le_char}, ["l"], []),
-   ("nlt", ["nlt_dest", "nlt_intro"], @{thm nat_lt_char}, ["t", "l"], ["nle"])];
+   ("nlt", ["nlt_dest", "nlt_intro"], @{thm nat_lt_char}, ["t", "l"], ["nle"]),
+   ("npow", ["npow_zero", "npow_succ"], @{thm nat_pow_char}, ["w", "g"], ["nmul"]),
+   ("nmin", ["nmin_left", "nmin_right"], @{thm nat_min_char}, ["f", "l"], ["nle"]),
+   ("nmax", ["nmax_left", "nmax_right"], @{thm nat_max_char}, ["f", "l"], ["nle"])];
 
 fun port_operations inv const_names b lthy =
   let

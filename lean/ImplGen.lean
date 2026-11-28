@@ -5,7 +5,7 @@ Generating implementations (see `Impl.lean`) and exporting.
 with the implementations.
 
 A theorem among the `cᵢ` whose statement uses the operations of `Nat` through type classes
-(`n + m`, `n ≤ m`, numerals, also `¬` and `≠`) is restated with the plain constants of `Ops.lean`,
+(`n + m`, `n ≤ m`, `n ^ m`, `min`, `max`, `∣`, numerals, also `¬` and `≠`) is restated with the plain constants of `Ops.lean`,
 as a theorem `Port.cᵢ` proved by `cᵢ`; the theorems that determine those constants are written
 too.
 
@@ -303,6 +303,24 @@ def wrapType (e : Expr) : MetaM Expr :=
       return bin ``Port.nmul a[4]! a[5]!
     if e.isAppOfArity ``HSub.hSub 6 && nat a[0]! && nat a[1]! then
       return bin ``Port.nsub a[4]! a[5]!
+    if e.isAppOfArity ``HPow.hPow 6 && nat a[0]! && nat a[1]! then
+      return bin ``Port.npow a[4]! a[5]!
+    if e.isAppOfArity ``Min.min 4 && nat a[0]! then return bin ``Port.nmin a[2]! a[3]!
+    if e.isAppOfArity ``Max.max 4 && nat a[0]! then return bin ``Port.nmax a[2]! a[3]!
+    if e.isAppOfArity ``Nat.add 2 then return bin ``Port.nadd a[0]! a[1]!
+    if e.isAppOfArity ``Nat.mul 2 then return bin ``Port.nmul a[0]! a[1]!
+    if e.isAppOfArity ``Nat.sub 2 then return bin ``Port.nsub a[0]! a[1]!
+    if e.isAppOfArity ``Nat.pow 2 then return bin ``Port.npow a[0]! a[1]!
+    if e.isAppOfArity ``Nat.le 2 then return bin ``Port.nle a[0]! a[1]!
+    if e.isAppOfArity ``Nat.lt 2 then return bin ``Port.nlt a[0]! a[1]!
+    if e.isAppOfArity ``Nat.pred 1 then return .done (mkApp (mkConst ``Port.npred) a[0]!)
+    -- `a ∣ b` is `∃ c, b = a * c`
+    if e.isAppOfArity ``Dvd.dvd 4 && nat a[0]! then
+      let natT := mkConst ``Nat
+      let p ← withLocalDeclD `c natT fun c => do
+        let eq := mkApp3 (mkConst ``Eq [Level.one]) natT a[3]! (mkApp2 (mkConst ``Port.nmul) a[2]! c)
+        mkLambdaFVars #[c] eq
+      return .done (mkApp2 (mkConst ``Exists [Level.one]) natT p)
     if e.isAppOfArity ``LE.le 4 && nat a[0]! then return bin ``Port.nle a[2]! a[3]!
     if e.isAppOfArity ``LT.lt 4 && nat a[0]! then return bin ``Port.nlt a[2]! a[3]!
     if e.isAppOfArity ``GE.ge 4 && nat a[0]! then return bin ``Port.nle a[3]! a[2]!
@@ -320,7 +338,10 @@ def opLemmas : List (Name × List Name) :=
    (``Port.npred, [``Port.npred_zero, ``Port.npred_succ]),
    (``Port.nsub, [``Port.nsub_zero, ``Port.nsub_succ]),
    (``Port.nle, [``Port.nle_refl, ``Port.nle_step, ``Port.nle_zero, ``Port.nle_succ]),
-   (``Port.nlt, [``Port.nlt_dest, ``Port.nlt_intro])]
+   (``Port.nlt, [``Port.nlt_dest, ``Port.nlt_intro]),
+   (``Port.npow, [``Port.npow_zero, ``Port.npow_succ]),
+   (``Port.nmin, [``Port.nmin_left, ``Port.nmin_right]),
+   (``Port.nmax, [``Port.nmax_left, ``Port.nmax_right])]
 
 /-- A theorem restated for porting, if its statement changes by that: `Port.n`. -/
 def wrapRoot (n : Name) : MetaM Name := do

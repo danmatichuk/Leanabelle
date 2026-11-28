@@ -108,7 +108,8 @@ local_setup \<open>
       (Theorem, "nlt_irrefl", \<^binding>\<open>nlt_irrefl\<close>), (Theorem, "nlt_trans", \<^binding>\<open>nlt_trans\<close>),
       (Theorem, "nle_of_lt", \<^binding>\<open>nle_of_lt\<close>), (Theorem, "nlt_or_ge", \<^binding>\<open>nlt_or_ge\<close>),
       (Theorem, "nadd_le_add", \<^binding>\<open>nadd_le_add\<close>),
-      (Theorem, "nle_antisymm_iff", \<^binding>\<open>nle_antisymm_iff\<close>)]
+      (Theorem, "nle_antisymm_iff", \<^binding>\<open>nle_antisymm_iff\<close>),
+      (Theorem, "nforall_congr", \<^binding>\<open>nforall_congr\<close>)]
   end
 \<close>
 
@@ -139,5 +140,8 @@ lemmas lean_nat5 =
   nle_antisymm_iff[unfolded nle5_eq]
 
 thm lean_nat5
+
+text \<open>A statement about predicates, with equations between propositions.\<close>
+thm nforall_congr
 
 end

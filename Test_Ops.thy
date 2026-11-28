@@ -40,4 +40,31 @@ lemmas lean_nat6 =
 
 thm lean_nat6
 
+section \<open>Powers, minimum and maximum, divisibility, predecessor\<close>
+
+text \<open>\<open>export/natlib7.sexp\<close>, written by \<open>lean/NatLib7.lean\<close>.\<close>
+
+local_setup \<open>Lean_Setup.setup \<^binding>\<open>N7\<close> "export/natlib7.sexp"\<close>
+
+local_setup \<open>
+  let open Lean_Port in
+    port @{thm N7_inv}
+     [(Theorem, "Nat.pow_succ", \<^binding>\<open>pow_succ\<close>),
+      (Theorem, "Nat.pow_le_pow_left", \<^binding>\<open>pow_le_pow_left\<close>),
+      (Theorem, "Nat.min_comm", \<^binding>\<open>min_comm\<close>),
+      (Theorem, "Nat.le_max_left", \<^binding>\<open>le_max_left\<close>),
+      (Theorem, "Nat.dvd_refl", \<^binding>\<open>dvd_refl\<close>),
+      (Theorem, "Nat.dvd_trans", \<^binding>\<open>dvd_trans\<close>),
+      (Theorem, "Nat.dvd_mul_right", \<^binding>\<open>dvd_mul_right\<close>),
+      (Theorem, "Nat.pred_le", \<^binding>\<open>pred_le\<close>),
+      (Theorem, "Nat.sub_le", \<^binding>\<open>sub_le\<close>),
+      (Theorem, "Nat.pow_zero", \<^binding>\<open>pow_zero\<close>)]
+  end
+\<close>
+
+lemmas lean_nat7 =
+  pow_succ pow_le_pow_left min_comm le_max_left dvd_refl dvd_trans dvd_mul_right pred_le sub_le pow_zero
+
+thm lean_nat7
+
 end
