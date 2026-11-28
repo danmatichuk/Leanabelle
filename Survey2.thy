@@ -4,7 +4,7 @@ begin
 
 text \<open>
   A broad test, not part of the session: \<open>export/survey2.sexp\<close>, written by \<open>lean/Survey2.lean\<close>,
-  holds the first 150 theorems of \<open>Init.Data.Nat.Basic\<close> with what they depend on. This theory only
+  holds the first 150 theorems of \<open>Init.Data.Nat.Basic\<close> with what they depend on. The theory only
   reports which items check, which fail, and which cannot be placed because something they
   depend on is not available. Nothing is proved here; \<open>propext\<close> is declared without its proof.
 \<close>

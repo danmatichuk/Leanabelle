@@ -5,7 +5,7 @@ they depend on, to see what the Isabelle side accepts.
   LEAN_PATH=. lean Survey2.lean      (writes ../export/survey2.sexp)
 -/
 import Dump
-import Impl
+import ImplGen
 open Lean Elab Command
 
 elab "#dump_survey2" : command => do
@@ -17,6 +17,7 @@ elab "#dump_survey2" : command => do
     then acc.push n else acc
   let names := (names.qsort (fun a b => a.toString < b.toString)).toList.take 150
   logInfo m!"{names.length} theorems, from {names.head!} to {names.getLast!}"
-  dumpTo env "../export/survey2.sexp" (implRoots ++ names)
+  let all ← liftTermElabM <| ImplGen.prepare names
+  dumpTo (← getEnv) "../export/survey2.sexp" all
 
 #dump_survey2

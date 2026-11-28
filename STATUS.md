@@ -98,13 +98,16 @@ result.
 `Survey2.thy` (not part of the session; from `lean/Survey2.lean`) takes the first 150 theorems of
 `Init.Data.Nat.Basic` in alphabetical order, with everything they depend on: 591 items.
 
-- 574 check.
-- 12 are structures in `Prop` (type classes such as `Std.Antisymm`, `Subsingleton`, `NeZero`,
-  `LawfulBEq`), which are not supported: a structure must not live in `Prop` unless it has no
-  fields. What depends on them does check once they are declared.
-- 5 need quotients: `funext` (through `Quot.sound`) and four that use it.
+- At first 574 checked; 12 were structures in `Prop` (type classes such as `Std.Antisymm`,
+  `Subsingleton`, `NeZero`, `LawfulBEq`), which the model does not support directly.
+- These are now implemented like the other propositions, and the implementations are generated:
+  `lean/ImplGen.lean` produces, for a structure in `Prop` whose fields are proofs, the type,
+  constructor, projection functions, `rec` and `casesOn`. With that, 639 of 639 placed items
+  check (15 s).
+- 5 items cannot be placed because they need quotients: `funext` (through `Quot.sound`) and four
+  that use it.
 
-So the two gaps for this part of the library are structures in `Prop` and quotients.
+So the remaining gap for this part of the library is `funext`.
 
 A technical note: ML code that is generated statically (`@{code ...}`) for an environment of
 this size fails without a message; evaluation that generates code dynamically works.
@@ -137,6 +140,9 @@ No specific target has been named yet, so the order follows what Lean's `Nat` li
 
 Done from the previous plan: the remaining connectives, structure recursors, projections of
 structures in `Prop`, bridge rules for the connectives, and `Nat.le` with the order theorems.
+
+0. **`funext`**: it holds in the model (functions are extensional there), so it can be added
+   like `propext`, as an axiom with a proof, instead of going through quotients.
 
 1. **Generate the encodings of inductive predicates**
    - The encoding of `Nat.le` and `Nat.le.below` follows a fixed recipe. A Lean metaprogram
