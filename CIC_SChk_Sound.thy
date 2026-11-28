@@ -129,6 +129,12 @@ locale smodel =
      length us = length ps \<Longrightarrow> length as = np + nf \<Longrightarrow> i < nf \<Longrightarrow>
      sem_spine M \<sigma> \<rho> (tInstL ps us cty) as \<Longrightarrow>
      m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i))"
+  and struct_eta_ok:
+    "s_struct C S = Some (ctor, np, nf) \<Longrightarrow> s_const C ctor = Some (ps, cty) \<Longrightarrow>
+     length us = length ps \<Longrightarrow> length as = np \<Longrightarrow> length us' = length ps \<Longrightarrow> length as' = np \<Longrightarrow>
+     x \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as)) \<Longrightarrow>
+     y \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us') as')) \<Longrightarrow>
+     (\<And>i. i < nf \<Longrightarrow> m_proj M S i x = m_proj M S i y) \<Longrightarrow> x = y"
 
 section \<open>What a sound answer is\<close>
 
@@ -731,6 +737,86 @@ next
   qed
 qed
 
+lemma s_struct_head_sound:
+  assumes r: "s_struct_head C k \<Gamma> e = Some (PTm h)" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  obtains S us as ctor np nf ps cty where "tview h = VConst S us"
+    "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
+    "length us = length ps" "length as = np"
+    "sem M \<sigma> \<rho> e \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))"
+proof -
+  from r obtain T0 T as S us ctor np nf ps cty where T0: "k (RInfer \<Gamma> e) = Some (PTm T0)"
+    and T: "k (RWhnf True \<Gamma> T0) = Some (PTm T)" and sp: "tspine T = (h, as)"
+    and h: "tview h = VConst S us" and st: "s_struct C S = Some (ctor, np, nf)"
+    and ct: "s_const C ctor = Some (ps, cty)" and len: "length us = length ps" "length as = np"
+    by (auto simp: s_struct_head_def elim!: bindT_E
+        split: prod.splits view.splits option.splits if_splits)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] have "T = tApps (tConst S us) as" by simp
+  with K_infer[OF T0 c] K_whnf[OF T c]
+  have "sem M \<sigma> \<rho> e \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))" by simp
+  with h st ct len show ?thesis by (rule that)
+qed
+
+lemma s_projs_sound:
+  "s_projs k \<Gamma> S a b n = yes \<Longrightarrow> ctxs M \<sigma> \<rho> \<Gamma> \<Longrightarrow> i < n \<Longrightarrow>
+   m_proj M S i (sem M \<sigma> \<rho> a) = m_proj M S i (sem M \<sigma> \<rho> b)"
+proof (induction n)
+  case (Suc n)
+  from andB_yes[OF Suc.prems(1)[unfolded s_projs.simps]]
+  have 1: "k (RDefeq \<Gamma> (tProj S n a) (tProj S n b)) = yes" and 2: "s_projs k \<Gamma> S a b n = yes"
+    by simp_all
+  show ?case
+  proof (cases "i = n")
+    case True
+    with K_defeq[OF 1 Suc.prems(2)] show ?thesis by simp
+  next
+    case False
+    with Suc.prems(3) have "i < n" by simp
+    from Suc.IH[OF 2 Suc.prems(2) this] show ?thesis .
+  qed
+qed simp
+
+lemma s_struct_eta_sound:
+  assumes r: "s_struct_eta C k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+proof -
+  from r obtain h where ha: "s_struct_head C k \<Gamma> a = Some (PTm h)"
+    and r1: "(case tview h of
+        VConst S us \<Rightarrow> (case s_struct C S of
+            Some (ctor, np, nf) \<Rightarrow>
+              if nf = 0 \<or> is_app_of ctor (np + nf) a \<or> is_app_of ctor (np + nf) b then
+                bindT (s_struct_head C k \<Gamma> b) (\<lambda>h'. case tview h' of
+                   VConst S' us' \<Rightarrow> if S' = S then s_projs k \<Gamma> S a b nf else no
+                 | _ \<Rightarrow> no)
+              else no
+          | None \<Rightarrow> no)
+      | _ \<Rightarrow> no) = yes"
+    unfolding s_struct_eta_def by (elim bindT_E) simp_all
+  from s_struct_head_sound[OF ha c] obtain S us as ctor np nf ps cty where
+    h: "tview h = VConst S us" and st: "s_struct C S = Some (ctor, np, nf)"
+    and ct: "s_const C ctor = Some (ps, cty)" and len: "length us = length ps" "length as = np"
+    and ma: "sem M \<sigma> \<rho> a \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))"
+    by metis
+  from r1 h st have r2: "bindT (s_struct_head C k \<Gamma> b) (\<lambda>h'. case tview h' of
+       VConst S' us' \<Rightarrow> if S' = S then s_projs k \<Gamma> S a b nf else no | _ \<Rightarrow> no) = yes"
+    by (simp split: if_splits)
+  then obtain h' where hb: "s_struct_head C k \<Gamma> b = Some (PTm h')"
+    and r3: "(case tview h' of
+       VConst S' us' \<Rightarrow> if S' = S then s_projs k \<Gamma> S a b nf else no | _ \<Rightarrow> no) = yes"
+    by (elim bindT_E) simp_all
+  from s_struct_head_sound[OF hb c] obtain S' us' as' ctor' np' nf' ps' cty' where
+    h': "tview h' = VConst S' us'" and st': "s_struct C S' = Some (ctor', np', nf')"
+    and ct': "s_const C ctor' = Some (ps', cty')"
+    and len': "length us' = length ps'" "length as' = np'"
+    and mb: "sem M \<sigma> \<rho> b \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S' us') as'))"
+    by metis
+  from r3 h' have S: "S' = S" and pr: "s_projs k \<Gamma> S a b nf = yes"
+    by (simp_all split: if_splits)
+  from S st st' ct ct' have eq: "ctor' = ctor" "np' = np" "nf' = nf" "ps' = ps" by simp_all
+  show ?thesis
+    using st ct len len'[unfolded eq] ma mb[unfolded S]
+    by (rule struct_eta_ok) (rule s_projs_sound[OF pr c])
+qed
+
 lemma s_lazy_sound:
   assumes r: "s_lazy C k \<Gamma> a b = yes" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
@@ -738,6 +824,7 @@ proof (cases "a = b")
   case False
   with r consider
       (str) "s_structural k \<Gamma> a b = yes"
+    | (eta) "s_struct_eta C k \<Gamma> a b = yes"
     | (shape) "s_shape k \<Gamma> a b = yes"
     | (right) b' where "tunfold C b = Some b'" "k (RDefeq \<Gamma> a b') = yes"
     | (left) a' where "tunfold C a = Some a'" "k (RDefeq \<Gamma> a' b) = yes"
@@ -749,6 +836,9 @@ proof (cases "a = b")
   proof cases
     case str
     from s_structural_sound[OF this c] show ?thesis .
+  next
+    case eta
+    from s_struct_eta_sound[OF this c] show ?thesis .
   next
     case shape
     from s_shape_sound[OF this c] show ?thesis .

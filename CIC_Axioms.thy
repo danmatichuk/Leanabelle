@@ -58,4 +58,8 @@ proof (rule Props_proof)
   qed
 qed
 
+text \<open>\<open>False\<close> as \<open>\<forall>p : Prop, p\<close>: it is the proposition that does not hold.\<close>
+lemma falseV_PRP: "PRP (aPi Props (\<lambda>p. p)) False"
+  by (auto simp: PRP_def aPi_nonempty)
+
 end

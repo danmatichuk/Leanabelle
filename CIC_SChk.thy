@@ -352,6 +352,50 @@ definition s_structural :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow
         | _ \<Rightarrow> s_shape k \<Gamma> a b))"
 
 text \<open>
+  Structure eta. If the type of \<open>e\<close> is a structure applied to its parameters, the head of that
+  type.
+\<close>
+definition s_struct_head :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_struct_head C k \<Gamma> e =
+     bindT (k (RInfer \<Gamma> e)) (\<lambda>T0. bindT (k (RWhnf True \<Gamma> T0)) (\<lambda>T.
+       (case tspine T of (h, as) \<Rightarrow> (case tview h of
+          VConst S us \<Rightarrow> (case s_struct C S of
+              Some (ctor, np, nf) \<Rightarrow> (case s_const C ctor of
+                  Some (ps, cty) \<Rightarrow>
+                    if length us = length ps \<and> length as = np then Some (PTm h) else failed
+                | None \<Rightarrow> failed)
+            | None \<Rightarrow> failed)
+        | _ \<Rightarrow> failed))))"
+
+text \<open>The first \<open>n\<close> projections of \<open>a\<close> and \<open>b\<close> agree.\<close>
+primrec s_projs :: "chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> nat \<Rightarrow> resp option" where
+  "s_projs k \<Gamma> S a b 0 = yes"
+| "s_projs k \<Gamma> S a b (Suc n) =
+     andB (k (RDefeq \<Gamma> (tProj S n a) (tProj S n b))) (\<lambda>_. s_projs k \<Gamma> S a b n)"
+
+definition is_app_of :: "name \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> bool" where
+  "is_app_of c n t = (case tspine t of (h, as) \<Rightarrow>
+     length as = n \<and> (case tview h of VConst c' us \<Rightarrow> c' = c | _ \<Rightarrow> False))"
+
+text \<open>
+  Two terms of the same structure type are equal if their projections are. As in the kernel,
+  this is tried only if one of them is a constructor application, or the structure has no
+  fields.
+\<close>
+definition s_struct_eta :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_struct_eta C k \<Gamma> a b =
+     bindT (s_struct_head C k \<Gamma> a) (\<lambda>h. case tview h of
+        VConst S us \<Rightarrow> (case s_struct C S of
+            Some (ctor, np, nf) \<Rightarrow>
+              if nf = 0 \<or> is_app_of ctor (np + nf) a \<or> is_app_of ctor (np + nf) b then
+                bindT (s_struct_head C k \<Gamma> b) (\<lambda>h'. case tview h' of
+                   VConst S' us' \<Rightarrow> if S' = S then s_projs k \<Gamma> S a b nf else no
+                 | _ \<Rightarrow> no)
+              else no
+          | None \<Rightarrow> no)
+      | _ \<Rightarrow> no)"
+
+text \<open>
   Both sides are in weak head normal form except for unfolding definitions. The definition of
   greater height is unfolded first; for the same definition on both sides the arguments are
   compared before unfolding.
@@ -361,7 +405,7 @@ definition s_lazy :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm
      (if a = b then yes else
       (case theight C a of
         None \<Rightarrow> (case theight C b of
-            None \<Rightarrow> s_structural k \<Gamma> a b
+            None \<Rightarrow> orB (s_structural k \<Gamma> a b) (\<lambda>_. s_struct_eta C k \<Gamma> a b)
           | Some j \<Rightarrow> (case tunfold C b of Some b' \<Rightarrow> k (RDefeq \<Gamma> a b') | None \<Rightarrow> no))
       | Some i \<Rightarrow> (case theight C b of
             None \<Rightarrow> (case tunfold C a of Some a' \<Rightarrow> k (RDefeq \<Gamma> a' b) | None \<Rightarrow> no)
@@ -453,6 +497,21 @@ lemma s_shape_mono [partial_function_mono]: "mono_option (\<lambda>k. s_shape k 
 
 lemma s_structural_mono [partial_function_mono]: "mono_option (\<lambda>k. s_structural k \<Gamma> a b)"
   unfolding s_structural_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_struct_head_mono [partial_function_mono]: "mono_option (\<lambda>k. s_struct_head C k \<Gamma> e)"
+  unfolding s_struct_head_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_projs_mono [partial_function_mono]: "mono_option (\<lambda>k. s_projs k \<Gamma> S a b n)"
+proof (induction n)
+  case 0
+  show ?case by (simp add: partial_function_mono)
+next
+  case (Suc n)
+  show ?case unfolding s_projs.simps by (intro partial_function_mono Suc)
+qed
+
+lemma s_struct_eta_mono [partial_function_mono]: "mono_option (\<lambda>k. s_struct_eta C k \<Gamma> a b)"
+  unfolding s_struct_eta_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_lazy_mono [partial_function_mono]: "mono_option (\<lambda>k. s_lazy C k \<Gamma> a b)"
   unfolding s_lazy_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)

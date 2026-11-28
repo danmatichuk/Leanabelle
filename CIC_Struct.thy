@@ -121,6 +121,30 @@ proof (induction fs arbitrary: e stk)
   then show ?case by (cases e) auto
 qed simp
 
+text \<open>Tuples with the same components are equal.\<close>
+lemma tuple_ext:
+  "v \<in> elts (structE M \<sigma> \<rho> e stk n) \<Longrightarrow> w \<in> elts (structE M' \<sigma>' \<rho>' e' stk' n) \<Longrightarrow>
+   (\<And>i. i < n \<Longrightarrow> projV i v = projV i w) \<Longrightarrow> v = w"
+proof (induction n arbitrary: v w e stk e' stk')
+  case 0
+  then show ?case by simp
+next
+  case (Suc n)
+  from Suc.prems(1) obtain A B where e: "e = ForallE A B" by (cases e) auto
+  from Suc.prems(2) obtain A' B' where e': "e' = ForallE A' B'" by (cases e') auto
+  from Suc.prems(1) e obtain x v' where v: "v = vpair x v'"
+    and v': "v' \<in> elts (structE M \<sigma> \<rho> B (x # stk) n)" by auto
+  from Suc.prems(2) e' obtain y w' where w: "w = vpair y w'"
+    and w': "w' \<in> elts (structE M' \<sigma>' \<rho>' B' (y # stk') n)" by auto
+  from Suc.prems(3)[of 0] have "x = y" by (simp add: v w)
+  moreover have "v' = w'"
+  proof (rule Suc.IH[OF v' w'])
+    fix i assume "i < n"
+    with Suc.prems(3)[of "Suc i"] show "projV i v' = projV i w'" by (simp add: v w)
+  qed
+  ultimately show ?case by (simp add: v w)
+qed
+
 text \<open>The earlier fields of a tuple, as the list of bound variables for the type of a later one.\<close>
 definition pstk :: "nat \<Rightarrow> V \<Rightarrow> V list" where
   "pstk i v = rev (map (\<lambda>j. projV j v) [0..<i])"
@@ -470,6 +494,26 @@ next
     by (simp add: sem_tApps)
   with las i show "m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i))"
     by (simp add: pr projV_tupV)
+next
+  fix S ctor np nf ps cty as as' v w \<sigma> \<rho> and us us' :: "level list"
+  assume st: "s_struct C S = Some (ctor, np, nf)" and ct: "s_const C ctor = Some (ps, cty)"
+    and len: "length us = length ps" and las: "length as = np"
+    and len': "length us' = length ps" and las': "length as' = np"
+    and v: "v \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))"
+    and w: "w \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us') as'))"
+    and p: "\<forall>i < nf. m_proj M S i v = m_proj M S i w"
+  from ok have pr: "\<And>S i v. m_proj M S i v = projV i v" by (simp add: structs_ok_def)
+  from v have ne: "foldl aapp (m_const M S (map (evalL \<sigma>) us)) (map (sem M \<sigma> \<rho>) as) \<noteq> 0"
+    by (auto simp: sem_tApps)
+  from w have ne': "foldl aapp (m_const M S (map (evalL \<sigma>) us')) (map (sem M \<sigma> \<rho>) as') \<noteq> 0"
+    by (auto simp: sem_tApps)
+  from structs_okD(2)[OF ok st ct len _ ne, of \<rho>] las v
+  have 1: "v \<in> elts (structE M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> (skip (Rep_tm cty) np)
+      (rev (map (sem M \<sigma> \<rho>) as)) nf)" by (simp add: sem_tApps)
+  from structs_okD(2)[OF ok st ct len' _ ne', of \<rho>] las' w
+  have 2: "w \<in> elts (structE M (\<lambda>p. evalL \<sigma> (inst_params ps us' p)) \<rho> (skip (Rep_tm cty) np)
+      (rev (map (sem M \<sigma> \<rho>) as')) nf)" by (simp add: sem_tApps)
+  from 1 2 show "v = w" by (rule tuple_ext) (use p pr in simp)
 qed
 
 end

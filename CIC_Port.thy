@@ -107,6 +107,8 @@ text \<open>
     \<open>Impl.c\<close> for a constant \<open>c\<close>, with the prefix removed from the constants in it (this is how
     inductive types other than \<open>Nat\<close>, \<open>Eq\<close> and structures come in: their constants are
     implemented on the Lean side, and the implementation is checked against Lean's types here);
+  \<^item> a declaration \<open>Impl.c\<close> itself is dropped if there is a constant \<open>c\<close>; otherwise it is an
+    auxiliary declaration that Lean made, and is kept under the name without the prefix;
   \<^item> a structure is kept, with its constructor;
   \<^item> the rest is dropped: \<open>Nat\<close> and \<open>Eq\<close> are in the base, recursors of structures are not
     modelled, and axioms are added separately.
@@ -131,9 +133,11 @@ definition unimpl :: "name \<Rightarrow> name" where
 
 definition item_of :: "cenv \<Rightarrow> (name \<rightharpoonup> expr) \<Rightarrow> decl \<Rightarrow> item option" where
   "item_of C bodies d = (case d of (nm, ty, v) \<Rightarrow>
-     if is_impl nm then None
+     if is_impl nm \<and> c_const C (unimpl nm) \<noteq> None then None
      else (case v of
-        Some _ \<Rightarrow> Some (Def (ddecl_of C d))
+        Some v \<Rightarrow> Some (Def (unimpl nm, (case c_const C nm of Some (ps, _) \<Rightarrow> ps | None \<Rightarrow> []),
+          the_tm (rename_consts unimpl ty), the_tm (rename_consts unimpl v),
+          map_option (\<lambda>(ps, v, h). h) (c_defn C nm)))
       | None \<Rightarrow> (case (bodies (''Impl.'' @ nm), c_const C nm) of
           (Some body, Some (ps, _)) \<Rightarrow>
             Some (Def (nm, ps, the_tm ty, the_tm (rename_consts unimpl body),
@@ -152,6 +156,32 @@ definition items_from :: "cenv \<Rightarrow> decl list \<Rightarrow> decl list \
 
 definition items_of :: "cenv \<Rightarrow> decl list \<Rightarrow> item list" where
   "items_of C ds = items_from C ds ds"
+
+text \<open>
+  Ordering items by dependency: implementations may use constants that the export lists later.
+  The result is the items that can be added on top of the constants \<open>D\<close>, in a possible order,
+  and the rest (for example, what depends on an axiom that is not in \<open>D\<close>).
+\<close>
+fun item_names :: "item \<Rightarrow> name list" where
+  "item_names (Def (c, _)) = [c]"
+| "item_names (Struct (S, ctor, _)) = [S, ctor]"
+
+fun item_deps :: "item \<Rightarrow> name list" where
+  "item_deps (Def (c, ps, ty, v, h)) = tconsts ty @ tconsts v"
+| "item_deps (Struct (S, ctor, ps, tyS, cty, np, nf)) = tconsts tyS @ filter (\<lambda>x. x \<noteq> S) (tconsts cty)"
+
+fun sort_items :: "nat \<Rightarrow> name list \<Rightarrow> item list \<Rightarrow> item list \<times> item list" where
+  "sort_items fuel D pend =
+     (case partition (\<lambda>i. list_all (\<lambda>c. c \<in> list.set D) (item_deps i)) pend of
+        (ready, rest) \<Rightarrow>
+          if ready = [] \<or> fuel = 0 then ([], pend)
+          else (case sort_items (fuel - 1) (concat (map item_names ready) @ D) rest of
+                  (others, left) \<Rightarrow> (ready @ others, left)))"
+
+declare sort_items.simps [simp del]
+
+definition base_name_list :: "name list" where
+  "base_name_list = [''Nat'', ''Nat.zero'', ''Nat.succ'', ''Nat.rec'', ''Eq'', ''Eq.refl'', ''Eq.rec'']"
 
 text \<open>An axiom of the importer.\<close>
 definition adecl_of :: "cenv \<Rightarrow> decl list \<Rightarrow> name \<Rightarrow> adecl" where

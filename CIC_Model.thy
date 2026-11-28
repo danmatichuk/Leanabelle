@@ -478,7 +478,13 @@ definition projs_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
         s_struct C S = Some (ctor, np, nf) \<longrightarrow> s_const C ctor = Some (ps, cty) \<longrightarrow>
         length us = length ps \<longrightarrow> length as = np + nf \<longrightarrow> i < nf \<longrightarrow>
         sem_spine M \<sigma> \<rho> (tInstL ps us cty) as \<longrightarrow>
-        m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i)))"
+        m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i))) \<and>
+     (\<forall>S ctor np nf ps cty us as us' as' v w \<sigma> \<rho>.
+        s_struct C S = Some (ctor, np, nf) \<longrightarrow> s_const C ctor = Some (ps, cty) \<longrightarrow>
+        length us = length ps \<longrightarrow> length as = np \<longrightarrow> length us' = length ps \<longrightarrow> length as' = np \<longrightarrow>
+        v \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as)) \<longrightarrow>
+        w \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us') as')) \<longrightarrow>
+        (\<forall>i < nf. m_proj M S i v = m_proj M S i w) \<longrightarrow> v = w)"
 
 theorem smodel_base:
   assumes bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and pr: "projs_ok M C"
@@ -524,19 +530,28 @@ next
   show "sem M \<sigma> \<rho> (tApps (tConst ''Eq.rec'' us) as) = sem M \<sigma> \<rho> (as ! 3)" .
 next
   fix S ctor np nf ps cty as i T s \<tau> \<sigma> \<rho> and us :: "level list"
-  assume "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
+  assume a: "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
     "length us = length ps" "length as = np" "i < nf"
     "tforalls as (tInstL ps us cty) = Some T" "tproj_type S s 0 i T = Some \<tau>"
     "sem M \<sigma> \<rho> s \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))"
-  with pr show "m_proj M S i (sem M \<sigma> \<rho> s) \<in> elts (sem M \<sigma> \<rho> \<tau>)"
-    unfolding projs_ok_def by blast
+  from pr[unfolded projs_ok_def, THEN conjunct1, rule_format, OF a]
+  show "m_proj M S i (sem M \<sigma> \<rho> s) \<in> elts (sem M \<sigma> \<rho> \<tau>)" .
 next
   fix S ctor np nf ps cty as i \<sigma> \<rho> and us :: "level list"
   assume a: "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
     "length us = length ps" "length as = np + nf" "i < nf"
     "sem_spine M \<sigma> \<rho> (tInstL ps us cty) as"
-  from pr[unfolded projs_ok_def, THEN conjunct2, rule_format, OF a]
+  from pr[unfolded projs_ok_def, THEN conjunct2, THEN conjunct1, rule_format, OF a]
   show "m_proj M S i (sem M \<sigma> \<rho> (tApps (tConst ctor us) as)) = sem M \<sigma> \<rho> (as ! (np + i))" .
+next
+  fix S ctor np nf ps cty as as' v w \<sigma> \<rho> and us us' :: "level list"
+  assume a: "s_struct C S = Some (ctor, np, nf)" "s_const C ctor = Some (ps, cty)"
+    "length us = length ps" "length as = np" "length us' = length ps" "length as' = np"
+    "v \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us) as))"
+    "w \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us') as'))"
+    and p: "\<And>i. i < nf \<Longrightarrow> m_proj M S i v = m_proj M S i w"
+  from pr[unfolded projs_ok_def, THEN conjunct2, THEN conjunct2, rule_format, OF a p]
+  show "v = w" .
 qed
 
 end

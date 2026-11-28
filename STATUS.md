@@ -45,11 +45,21 @@ result.
     cone of 97 items (checked in 0.8 s once compiled; about 9 s with compilation).
   - `Test_NatLib2.thy` (from `lean/NatLib2.lean`): `Nat.mul_assoc` and `Nat.add_sub_cancel`,
     whose proofs use `True`, `Iff` and the axiom `propext`.
-- **Inductive types by implementation**: a non-recursive inductive type is not modelled as such.
-  Its constants are implemented by ordinary definitions on the Lean side, in the namespace
-  `Impl` (for example `Impl.True := ∀ p : Prop, p → p`), and each implementation is checked here
-  against the type that Lean gives to the constant. So far: `True`, `Iff` (type and
-  constructor).
+  - `Test_NatLib3.thy` (from `lean/NatLib3.lean`): `Nat.succ_ne_zero`, as
+    `Suc n = 0 ==> False`. Its proof uses `False.rec` and `Bool.rec`.
+- **Inductive types by implementation** (`lean/Impl.lean`): a non-recursive inductive type is
+  not modelled as such. Its constants are implemented by ordinary definitions on the Lean side,
+  in the namespace `Impl`, and each implementation is checked here against the type that Lean
+  gives to the constant. Nothing about them is trusted: a wrong implementation fails the check.
+  - Propositions by their impredicative encodings: `True`, `False`, `Iff` (for example
+    `Impl.True := ∀ p : Prop, p → p`).
+  - Large elimination (`False.rec`) by a cast along an equation between types.
+  - `Bool` as the numbers below two, with `Bool.rec` by `Nat.rec`.
+  - The items of an export are sorted by dependency (`sort_items`), since implementations use
+    constants that the export lists later.
+- **Structure eta** in the semantic checker (`s_struct_eta`), proved sound: two terms of a
+  structure type are equal if their projections are, when one is a constructor application or
+  the structure has no fields. `Bool.rec` above needs it.
 - **Axioms** (`inv_ax` in `CIC_Struct_Ext.thy`, `CIC_Axioms.thy`): an axiom is added in a step of
   its own, with a HOL proof that its statement holds in the model. Done for `propext`.
 - **Survey** (`lean/Survey.lean`): what a few more `Nat` theorems depend on. `Nat.mul_assoc`,
@@ -66,9 +76,8 @@ result.
 
 ### What does not work yet
 
-- Inductive types other than `Nat`, `Eq` and structures: `Prod` and friends are structures and
-  work, but `List`, `Option`, `Or`, `Exists`, `False`, `Decidable` and so on are not modelled.
-  Structures in `Prop` with fields (`And`, `Iff`) are not modelled either.
+- Inductive types other than `Nat`, `Eq`, structures, and those implemented in `lean/Impl.lean`:
+  `List`, `Option`, `Or`, `Exists`, `And`, `Decidable`, `Nat.le` and so on.
 - Recursors of structures (`PProd.rec` and so on) are dropped from the environment; a
   declaration that uses one is rejected.
 - Statements have to be put in terms of constants whose types have HOL counterparts. A statement
@@ -82,12 +91,12 @@ result.
 ## Plan
 
 1. **More inductive types by implementation**
-   - `False` with `False.rec` (large elimination) and a sum type (`PSum` with its recursor) need
-     to be in the hand-written base; with them, `Bool`, `Or`, `Decidable`, `Option`-like types
-     and their recursors can be implemented on the Lean side.
-   - Recursors of structures and of `True`, `And`, `Iff` can be implemented with projections if
-     the checker gets structure eta; projections of structures in `Prop` need separate care.
-   - Target: `Nat.succ_ne_zero` (needs `False`, `False.rec`, `Bool`, `Bool.rec`).
+   - `Or`, `Exists`, `And` (type, constructors, recursors); `Decidable`, `Option`, `Sum` and
+     similar as subtypes or pairs over `Bool`, in the way `Bool` sits over `Nat`.
+   - Recursors of structures (`PProd.rec` and so on) by projections, now that the checker has
+     structure eta. Projections of structures in `Prop` (`And.left`, `Iff.mp`) need separate
+     care: the checker and the model know projections only for modelled structures.
+   - Recursive types (`List`) cannot be implemented this way without an encoding over `Nat`.
    - `Nat.le`: modelled by hand as the one recursive family, or avoided by wrapping statements
      with a characterisation.
 
