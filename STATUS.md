@@ -123,6 +123,12 @@ result.
   characters spelled out one by one. It is imported where evaluation happens (`CIC_Level`,
   `CIC_Run`). The importer escapes other bytes of a Lean name. This cut the test session from
   3:25 to 2:06.
+- **Sharing in imported environments** (`share` in `Base/lean_exec_import.ML`): an export is a
+  graph, but as HOL terms every expression was repeated at each occurrence (about 6.5 times the
+  size). Now an expression that occurs more than once and has at least `lean_share_min`
+  constructors (default 8; `declare [[lean_share_min = n]]`, 0 for none) gets a constant of its
+  own. On `natlib6`, import + setup + one `port` call: 44 s without sharing, 30 s at 2 or 8,
+  38 s at 32 (one run each). The test session went from 2:06 to 1:19.
 - **Sessions** (`ROOT`): the theories are in four directories, one session each, so that a
   change rebuilds only what lies above it.
   - `Base/` (`CIC_Base`, image, about 50 s): type theory, both checkers with their soundness
@@ -130,7 +136,7 @@ result.
   - `Model/` (`CIC_Model`, image, about 10 s): the model of an environment, built step by step.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
-  - `Tests/` (`CIC_Tests`, about 2 min): the exported environments, checked and ported.
+  - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of
     another session is imported by its qualified name (`CIC_Port.CIC_Axioms`), and tests refer

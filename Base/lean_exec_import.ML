@@ -255,6 +255,81 @@ fun get ctxt name =
   | NONE => error ("Lean_Exec: unknown environment " ^ quote name));
 
 
+(* sharing *)
+
+(*An export is a graph: an expression that occurs several times is written once. As a HOL term
+  it would be repeated at every occurrence, and so would it be in generated code. Instead, an
+  expression that occurs more than once and has at least lean_share_min constructors gets a
+  constant of its own, and the occurrences refer to that. A definition has a cost too, hence
+  the bound; 0 turns sharing off.*)
+
+val share_min = Attrib.setup_config_int \<^binding>\<open>lean_share_min\<close> (K 8)
+
+fun is_node t =
+  (case strip_comb t of
+    (Const (_, T), args) => body_type T = exprT andalso length args = length (binder_types T)
+  | _ => false)
+
+(*how often each expression occurs, and how many constructors it has*)
+fun count_nodes t (tab: (int * int) Termtab.table) =
+  if is_node t then
+    (case Termtab.lookup tab t of
+      SOME (n, size) => Termtab.update (t, (n + 1, size)) tab
+    | NONE =>
+        let
+          val args = filter is_node (snd (strip_comb t))
+          val tab' = fold count_nodes args tab
+          val size = fold (fn a => fn k => k + #2 (the (Termtab.lookup tab' a))) args 1
+        in Termtab.update (t, (1, size)) tab' end)
+  else
+    (case t of
+      f $ x => tab |> count_nodes f |> count_nodes x
+    | Abs (_, _, b) => count_nodes b tab
+    | _ => tab)
+
+(*pending: definitions as (binding, type, right-hand side); mk_const: a new constant for the
+  k-th shared expression. Returns the definitions for the shared expressions followed by the
+  given ones, with the shared expressions replaced.*)
+fun share min mk_const (pending: (binding * typ * term) list) =
+  if min <= 0 then pending
+  else
+    let
+      val counts = fold (count_nodes o #3) pending Termtab.empty
+      fun shared t =
+        (case Termtab.lookup counts t of
+          SOME (n, size) => n >= 2 andalso size >= min
+        | NONE => false)
+      fun build t (st as (memo, defs)) =
+        if is_node t then
+          (case Termtab.lookup memo t of
+            SOME c => (c, st)
+          | NONE =>
+              let
+                val (h, args) = strip_comb t
+                val (args', (memo', defs')) = fold_map build args st
+                val t' = list_comb (h, args')
+              in
+                if shared t then
+                  let val (b', c) = mk_const (length defs')
+                  in (c, (Termtab.update (t, c) memo', (b', exprT, t') :: defs')) end
+                else (t', (memo', defs'))
+              end)
+        else
+          (case t of
+            f $ x =>
+              let
+                val (f', st') = build f st
+                val (x', st'') = build x st'
+              in (f' $ x', st'') end
+          | Abs (a, T, b) => let val (b', st') = build b st in (Abs (a, T, b'), st') end
+          | _ => (t, st))
+      val (pending', (_, defs)) =
+        fold_map (fn (b', T, rhs) => fn st =>
+          let val (rhs', st') = build rhs st in ((b', T, rhs'), st') end)
+          pending (Termtab.empty, [])
+    in rev defs @ pending' end
+
+
 (* import *)
 
 val abbrev_height = 1000000000
@@ -404,7 +479,12 @@ fun import b path lthy =
     val env: env = {name = name, term = env_tm, decls = decls_tm, consts = cs}
   in
     lthy
-    |> Local_Theory.background_theory (define_all (rev pending6))
+    |> Local_Theory.background_theory (define_all
+        (share (Config.get lthy share_min)
+          (fn k =>
+            let val b' = Binding.suffix_name ("_e" ^ string_of_int k) b
+            in (b', Const (Sign.full_name thy0 b', exprT)) end)
+          (rev pending6)))
     |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
       (fn phi => Data.map (Symtab.update (name,
         {name = name, term = Morphism.term phi env_tm, decls = Morphism.term phi decls_tm,
