@@ -1,5 +1,5 @@
 theory CIC_Verified
-  imports CIC_Run CIC_Exec_Sound
+  imports CIC_Run
 begin
 
 text \<open>
@@ -9,17 +9,19 @@ text \<open>
 
 theorem failed_decls_sound:
   assumes wb: "well_behaved (env_of C)"
-    and ok: "failed_decls C ds n = []"
+    and ok: "failed_decls C ds = []"
     and mem: "(nm, ty, v) \<in> set ds"
   shows "\<exists>u. env_of C;Map.empty \<turnstile> ty : Sort u"
     and "v = Some val \<Longrightarrow> env_of C;Map.empty \<turnstile> val : ty"
 proof -
-  from ok mem have "check_type C n ty" 
-    and "case v of None \<Rightarrow> True | Some val \<Rightarrow> check_value C n val ty"
+  from ok mem have "decl_ok C (nm, ty, v)"
     by (auto simp: failed_decls_def filter_empty_conv)
+  then have "check_type_lim C ty"
+    and "case v of None \<Rightarrow> True | Some val \<Rightarrow> check_value_lim C val ty"
+    by (auto simp: decl_ok_def)
   with wb show "\<exists>u. env_of C;Map.empty \<turnstile> ty : Sort u"
     and "v = Some val \<Longrightarrow> env_of C;Map.empty \<turnstile> val : ty"
-    by (auto intro: check_type_sound check_value_sound)
+    by (auto intro: check_type_lim_sound check_value_lim_sound)
 qed
 
 end

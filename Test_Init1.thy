@@ -1,5 +1,5 @@
 theory Test_Init1
-  imports CIC_Verified
+  imports CIC_Incr
 begin
 
 text \<open>
@@ -14,14 +14,13 @@ local_setup \<open>Lean_Exec.import \<^binding>\<open>Init1\<close> (Path.explod
 ML \<open>Lean_Exec.compile \<^context> "Init1"\<close>
 
 text \<open>
-  Every evaluation is limited to a few seconds. With this limit 179 of the 185 declarations
-  check. \<open>Nat.succ_add._f\<close>, \<open>Nat.add_comm._f\<close> and \<open>List.append_assoc\<close> need 7 to 10 seconds;
-  \<open>Nat.succ_mul\<close> and \<open>List.length_append\<close> do not finish within 60 seconds; \<open>eq_of_heq\<close> is
-  rejected (the checker has no K-rule yet).
+  Every evaluation is limited to a few seconds. All declarations check except \<open>eq_of_heq\<close>,
+  which needs the K-rule that the checker does not have yet.
 \<close>
 
 ML \<open>
-  val failed = Lean_Exec.check \<^context> {seconds = 5, fuels = [100]} "Init1";
+  val failed = Lean_Exec.check \<^context> {seconds = 10, verbose = false} "Init1";
+  val _ = \<^assert> (failed = ["eq_of_heq"]);
 \<close>
 
 end

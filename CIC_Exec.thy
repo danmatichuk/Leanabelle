@@ -368,7 +368,7 @@ definition lazy_delta :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
                   | None \<Rightarrow> False)
       in case delta_height C a of
            None \<Rightarrow> (case delta_height C b of
-               None \<Rightarrow> structural W K \<Gamma> a b \<or> proof_irrel K \<Gamma> a b
+               None \<Rightarrow> structural W K \<Gamma> a b
              | Some j \<Rightarrow> right)
          | Some i \<Rightarrow> (case delta_height C b of
                None \<Rightarrow> left
@@ -376,8 +376,12 @@ definition lazy_delta :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<
                  (fst (strip_app a) = fst (strip_app b) \<and> spine_eq K \<Gamma> a b) \<or>
                  (if j < i then left else if i < j then right else both)))"
 
+text \<open>
+  Proof irrelevance comes first: once two terms are known to be proofs of the same proposition,
+  the terms themselves are not looked at.
+\<close>
 definition defeq_step :: "cenv \<Rightarrow> whnf_funs \<Rightarrow> chk_funs \<Rightarrow> lctx \<Rightarrow> expr \<Rightarrow> expr \<Rightarrow> bool" where
-  "defeq_step C W K \<Gamma> a b \<equiv> a = b \<or> (case w_core W a of
+  "defeq_step C W K \<Gamma> a b \<equiv> a = b \<or> proof_irrel K \<Gamma> a b \<or> (case w_core W a of
       None \<Rightarrow> False
     | Some a1 \<Rightarrow> (case w_core W b of
         None \<Rightarrow> False

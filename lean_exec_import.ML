@@ -22,11 +22,11 @@ sig
   type env = {name: string, term: term, decls: term, consts: const list}
   val import: binding -> Path.T -> local_theory -> local_theory
   val get: Proof.context -> string -> env
-  val register: string -> (int -> int -> bool) * (int -> int -> bool) -> unit
+  val register: string -> (int -> bool) * (int -> bool) -> unit
   val compile: Proof.context -> string -> unit
   datatype result = Ok | Failed of string | Timeout
-  val check_decl: {seconds: int} -> string -> int -> int -> result * Time.time
-  val check: Proof.context -> {seconds: int, fuels: int list} -> string -> string list
+  val check_decl: {seconds: int} -> string -> int -> result * Time.time
+  val check: Proof.context -> {seconds: int, verbose: bool} -> string -> string list
 end;
 
 structure Lean_Exec : LEAN_EXEC =
@@ -331,10 +331,38 @@ fun import b path lthy =
 
     (*the declarations to check: name, type, value*)
     val declT = HOLogic.mk_tupleT [nameT, exprT, Type (\<^type_name>\<open>option\<close>, [exprT])]
-    val decls_rhs =
-      HOLogic.mk_list declT (map2 (fn (c: const, ty) => fn v =>
-        HOLogic.mk_tuple [mk_name (#name c), ty, mk_option exprT v]) (cs ~~ tys) vals)
-    val (decls_tm, lthy5) = define "_decls" decls_rhs lthy4
+    val decl_tms =
+      map2 (fn (c: const, ty) => fn v =>
+        HOLogic.mk_tuple [mk_name (#name c), ty, mk_option exprT v]) (cs ~~ tys) vals
+    val (decls_tm, lthy4a) = define "_decls" (HOLogic.mk_list declT decl_tms) lthy4
+
+    (*the same declarations in groups, for checking in order: an inductive type with its
+      constructors and recursors, or the quotient constants, form one group whose members may
+      refer to each other; anything else is a group of its own*)
+    datatype phase = Types | Rest | Quots | Single
+    fun phase_of (c: const) =
+      (case #kind c of
+        Ind _ => Types
+      | Ctor _ => Rest
+      | Rec _ => Rest
+      | Quot => Quots
+      | _ => Single)
+    fun add_decl (c, d) [] = [(phase_of c, [d])]
+      | add_decl (c, d) ((ph, ds) :: groups) =
+          (case (ph, phase_of c) of
+            (Types, Types) => (Types, d :: ds) :: groups
+          | (Types, Rest) => (Rest, d :: ds) :: groups
+          | (Rest, Rest) => (Rest, d :: ds) :: groups
+          | (Quots, Quots) => (Quots, d :: ds) :: groups
+          | (_, ph') => (ph', [d]) :: (ph, ds) :: groups)
+    val groups = rev (fold add_decl (cs ~~ decl_tms) [])
+    val groupT = HOLogic.mk_prodT (HOLogic.boolT, HOLogic.listT declT)
+    val groups_rhs =
+      HOLogic.mk_list groupT (groups |> map (fn (ph, ds) =>
+        HOLogic.mk_prod
+          (if ph = Single then \<^Const>\<open>False\<close> else \<^Const>\<open>True\<close>,
+           HOLogic.mk_list declT (rev ds))))
+    val (_, lthy5) = define "_groups" groups_rhs lthy4a
 
     (*entry points for the generated code*)
     val (_, lthy6) = lthy5
@@ -354,7 +382,7 @@ fun import b path lthy =
 
 val compiled =
   Synchronized.var "Lean_Exec.compiled"
-    (Symtab.empty: ((int -> int -> bool) * (int -> int -> bool)) Symtab.table)
+    (Symtab.empty: ((int -> bool) * (int -> bool)) Symtab.table)
 
 fun register name fs = Synchronized.change compiled (Symtab.update (name, fs))
 
@@ -376,41 +404,42 @@ fun compiled_env name =
     SOME fs => fs
   | NONE => error ("Lean_Exec: environment " ^ quote name ^ " has not been compiled"))
 
-(*declaration number k with the given fuel; never runs longer than the time limit*)
-fun check_decl {seconds} name fuel k =
+(*declaration number k; never runs longer than the time limit*)
+fun check_decl {seconds} name k =
   let
     val (type_ok, value_ok) = compiled_env name
     val start = Timing.start ()
     val res =
       (Timeout.apply (Time.fromSeconds seconds) (fn () =>
-        if not (type_ok fuel k) then Failed "type"
-        else if not (value_ok fuel k) then Failed "value"
+        if not (type_ok k) then Failed "type"
+        else if not (value_ok k) then Failed "value"
         else Ok) ())
       handle Timeout.TIMEOUT _ => Timeout
   in (res, #elapsed (Timing.result start)) end
 
-(*all declarations in order, raising the fuel for those that fail; returns the failures*)
-fun check ctxt {seconds, fuels} name =
+(*all declarations in order; prints the failures, the slow ones (or all of them if verbose)
+  and a summary; returns the failures*)
+fun check ctxt {seconds, verbose} name =
   let
     val {consts, ...} = get ctxt name
-    fun try_fuels _ [] last = last
-      | try_fuels k (fuel :: rest) _ =
-          (case check_decl {seconds = seconds} name fuel k of
-            (Ok, t) => (Ok, t, fuel)
-          | (Timeout, t) => (Timeout, t, fuel)
-          | (res, t) => try_fuels k rest (res, t, fuel))
+    val start = Timing.start ()
     fun one (k, c: const) =
       let
-        val (res, t, fuel) = try_fuels k fuels (Failed "no fuel given", Time.zeroTime, 0)
+        val (res, t) = check_decl {seconds = seconds} name k
         val what =
           (case res of
             Ok => "ok"
           | Failed part => "FAILED (" ^ part ^ ")"
           | Timeout => "TIMEOUT")
         val _ =
-          writeln (#name c ^ ": " ^ what ^ ", fuel " ^ string_of_int fuel ^ ", " ^
-            Time.toString t ^ "s")
+          if verbose orelse res <> Ok orelse t >= Time.fromMilliseconds 100
+          then writeln (#name c ^ ": " ^ what ^ ", " ^ Time.toString t ^ "s") else ()
       in (case res of Ok => NONE | _ => SOME (#name c)) end
-  in map_filter one (map_index I consts) end
+    val failed = map_filter one (map_index I consts)
+    val _ =
+      writeln (string_of_int (length consts - length failed) ^ " of " ^
+        string_of_int (length consts) ^ " declarations check (" ^
+        Time.toString (#elapsed (Timing.result start)) ^ "s)")
+  in failed end
 
 end;

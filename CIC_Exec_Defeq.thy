@@ -362,7 +362,7 @@ proof -
     | (left) a' where "unfold_def C a = Some a'" "k_defeq K \<Gamma> a' b"
     | (right) b' where "unfold_def C b = Some b'" "k_defeq K \<Gamma> a b'"
     | (both) a' b' where "unfold_def C a = Some a'" "unfold_def C b = Some b'" "k_defeq K \<Gamma> a' b'"
-    | (struct) "structural W K \<Gamma> a b" | (irrel) "proof_irrel K \<Gamma> a b"
+    | (struct) "structural W K \<Gamma> a b"
     | (spine) "spine_eq K \<Gamma> a b"
     using lz unfolding lazy_delta_def Let_def by (auto split: option.splits if_splits)
   then show ?thesis
@@ -383,9 +383,6 @@ proof -
     case struct
     from structural_sound[OF this ta tb] show ?thesis .
   next
-    case irrel
-    from proof_irrel_sound[OF this ta tb] show ?thesis .
-  next
     case spine
     from spine_eq_sound[OF this ta tb] show ?thesis .
   qed
@@ -400,14 +397,21 @@ proof (cases "a = b")
   with ta show ?thesis by (auto intro: D_refl)
 next
   case False
-  with ds obtain a1 b1 where a1: "w_core W a = Some a1" and b1: "w_core W b = Some b1"
-    and lz: "lazy_delta C W K \<Gamma> a1 b1"
-    by (auto simp: defeq_step_def split: option.splits)
-  from W a1 b1 have sa: "steps (env_of C) a a1" and sb: "steps (env_of C) b b1"
-    by (auto simp: whnf_sound_def)
-  from lazy_delta_sound[OF lz T_steps[OF wb ta sa] T_steps[OF wb tb sb]]
-  have "env_of C;map_of \<Gamma> \<turnstile> a1 \<equiv> b1 : \<tau>a" .
-  from D_wrap[OF wb ta tb sa sb this] show ?thesis .
+  show ?thesis
+  proof (cases "proof_irrel K \<Gamma> a b")
+    case True
+    from proof_irrel_sound[OF this ta tb] show ?thesis .
+  next
+    case irrel: False
+    with \<open>a \<noteq> b\<close> ds obtain a1 b1 where a1: "w_core W a = Some a1" and b1: "w_core W b = Some b1"
+      and lz: "lazy_delta C W K \<Gamma> a1 b1"
+      by (auto simp: defeq_step_def split: option.splits)
+    from W a1 b1 have sa: "steps (env_of C) a a1" and sb: "steps (env_of C) b b1"
+      by (auto simp: whnf_sound_def)
+    from lazy_delta_sound[OF lz T_steps[OF wb ta sa] T_steps[OF wb tb sb]]
+    have "env_of C;map_of \<Gamma> \<turnstile> a1 \<equiv> b1 : \<tau>a" .
+    from D_wrap[OF wb ta tb sa sb this] show ?thesis .
+  qed
 qed
 
 end
