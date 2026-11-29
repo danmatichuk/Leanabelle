@@ -51,6 +51,52 @@ lemma wenv_acc:
      senv_of_wenv (foldl wenv_ext W (acc_wires a b c d))"
   using wenv_exts[of W E "acc_wires a b c d"] by (simp add: acc_wires_def ext_acc_def)
 
+text \<open>
+  For finding out why a declaration is not accepted (\<open>Lean_Module.diagnose\<close>): the path to a
+  subterm that has no type while its own subterms have one, with a bound on the depth. A
+  binder is entered as the checker does it. Nothing is proved about this.
+\<close>
+definition diag_self :: "senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> nat list option" where
+  "diag_self C \<Gamma> t = (case schk C (RInfer \<Gamma> t) of Some (PTm T) \<Rightarrow> None | _ \<Rightarrow> Some [])"
+
+fun diag :: "nat \<Rightarrow> senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> nat list option" where
+  "diag 0 C \<Gamma> t = None"
+| "diag (Suc n) C \<Gamma> t = (case tview t of
+      VApp f a \<Rightarrow> (case diag n C \<Gamma> f of
+          Some p \<Rightarrow> Some (0 # p)
+        | None \<Rightarrow> (case diag n C \<Gamma> a of Some p \<Rightarrow> Some (1 # p) | None \<Rightarrow> diag_self C \<Gamma> t))
+    | VLam A b \<Rightarrow> (case diag n C \<Gamma> A of
+          Some p \<Rightarrow> Some (0 # p)
+        | None \<Rightarrow>
+            (case diag n C ((tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)), A) # \<Gamma>)
+                (bopen b (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))))) of
+              Some p \<Rightarrow> Some (1 # p)
+            | None \<Rightarrow> diag_self C \<Gamma> t))
+    | VPi A b \<Rightarrow> (case diag n C \<Gamma> A of
+          Some p \<Rightarrow> Some (0 # p)
+        | None \<Rightarrow>
+            (case diag n C ((tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)), A) # \<Gamma>)
+                (bopen b (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))))) of
+              Some p \<Rightarrow> Some (1 # p)
+            | None \<Rightarrow> diag_self C \<Gamma> t))
+    | VLet A v b nd \<Rightarrow> (case diag n C \<Gamma> A of
+          Some p \<Rightarrow> Some (0 # p)
+        | None \<Rightarrow> (case diag n C \<Gamma> v of
+            Some p \<Rightarrow> Some (1 # p)
+          | None \<Rightarrow> (case diag n C \<Gamma> (bopen b v) of
+              Some p \<Rightarrow> Some (2 # p)
+            | None \<Rightarrow> diag_self C \<Gamma> t)))
+    | VProj S i s \<Rightarrow> (case diag n C \<Gamma> s of
+          Some p \<Rightarrow> Some (0 # p)
+        | None \<Rightarrow> diag_self C \<Gamma> t)
+    | _ \<Rightarrow> diag_self C \<Gamma> t)"
+
+text \<open>Whether a closed term has a type, and whether that is the given one.\<close>
+definition diag_top :: "senv \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> bool \<times> bool" where
+  "diag_top C v ty = (case schk C (RInfer [] v) of
+      Some (PTm T) \<Rightarrow> (True, T = ty \<or> schk C (RDefeq [] T ty) = yes)
+    | _ \<Rightarrow> (False, False))"
+
 ML_file \<open>lean_module.ML\<close>
 
 end

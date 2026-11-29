@@ -91,6 +91,7 @@ sig
   val skip_proofs: bool Config.T
   val load: binding -> string -> local_theory -> local_theory
   val load_plan: binding -> string -> string -> local_theory -> local_theory
+  val diagnose: string -> string -> int -> Proof.context -> unit
 end;
 
 structure Lean_Module: LEAN_MODULE =
@@ -1167,6 +1168,70 @@ fun gen_load plan b path lthy0 =
           {env = Morphism.term phi (#env chain), model = Morphism.term phi (#model chain),
            inv = Morphism.thm phi (#inv chain), wenv = Morphism.term phi (#wenv chain),
            weq = Morphism.thm phi (#weq chain)}))
+  end;
+
+(*Why a declaration of a module file is not accepted in the current chain: a smallest
+  subterm of its value that has no type, printed to the given depth; or whether the value has
+  a type at all and whether that is the stated one.*)
+fun diagnose path cname depth ctxt =
+  let
+    val {env, ...} = current ctxt;
+    val master = Resources.master_directory (Proof_Context.theory_of ctxt);
+    val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
+    val (ty, v) =
+      (case find_first (fn c => cand_name c = cname) cands of
+        SOME (CThm (_, _, ty, v)) => (ty, v)
+      | SOME (CDef (_, _, ty, v, _)) => (ty, v)
+      | _ => error ("no definition or theorem " ^ quote cname));
+    fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
+    fun num t = (HOLogic.dest_nat t handle TERM _ => snd (HOLogic.dest_number t));
+    fun show d t =
+      if d <= 0 then "_" else
+      (case t of
+        \<^Const_>\<open>BVar for n\<close> => "#" ^ string_of_int (num n)
+      | \<^Const_>\<open>FVar for n\<close> => "?" ^ string_of_int (num n)
+      | \<^Const_>\<open>Sort for _\<close> => "Sort"
+      | \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> => HOLogic.dest_literal l
+      | \<^Const_>\<open>App for f a\<close> => "(" ^ show d f ^ " " ^ show (d - 1) a ^ ")"
+      | \<^Const_>\<open>Lam for A b\<close> => "(fun " ^ show (d - 1) A ^ " => " ^ show (d - 1) b ^ ")"
+      | \<^Const_>\<open>ForallE for A b\<close> => "(Pi " ^ show (d - 1) A ^ ", " ^ show (d - 1) b ^ ")"
+      | \<^Const_>\<open>LetE for A v b _\<close> =>
+          "(let " ^ show (d - 1) A ^ " := " ^ show (d - 1) v ^ "; " ^ show (d - 1) b ^ ")"
+      | \<^Const_>\<open>Lit for _\<close> => "<literal>"
+      | \<^Const_>\<open>Proj for _ i s\<close> => show d s ^ "." ^ string_of_int (num i)
+      | _ => "<?>");
+    fun walk [] t = t
+      | walk (i :: p) t =
+          (case (i, t) of
+            (0, \<^Const_>\<open>App for f _\<close>) => walk p f
+          | (1, \<^Const_>\<open>App for _ a\<close>) => walk p a
+          | (0, \<^Const_>\<open>Lam for A _\<close>) => walk p A
+          | (1, \<^Const_>\<open>Lam for _ b\<close>) => walk p b
+          | (0, \<^Const_>\<open>ForallE for A _\<close>) => walk p A
+          | (1, \<^Const_>\<open>ForallE for _ b\<close>) => walk p b
+          | (0, \<^Const_>\<open>LetE for A _ _ _\<close>) => walk p A
+          | (1, \<^Const_>\<open>LetE for _ v _ _\<close>) => walk p v
+          | (2, \<^Const_>\<open>LetE for _ _ b _\<close>) => walk p b
+          | (0, \<^Const_>\<open>Proj for _ _ s\<close>) => walk p s
+          | _ => t);
+    val res =
+      Code_Evaluation.dynamic_value_strict ctxt
+        \<^Const>\<open>diag for \<open>HOLogic.mk_number \<^Type>\<open>nat\<close> 100000\<close> env \<^Const>\<open>Nil \<^typ>\<open>fvarId \<times> tm\<close>\<close> \<open>tm v\<close>\<close>;
+  in
+    (case res of
+      \<^Const_>\<open>Some _ for p\<close> =>
+        let val path = map num (HOLogic.dest_list p) in
+          writeln (cname ^ ": no type for the subterm at " ^ commas (map string_of_int path) ^
+            "\n" ^ show depth (walk path v))
+        end
+    | _ =>
+        let
+          val top =
+            Code_Evaluation.dynamic_value_strict ctxt \<^Const>\<open>diag_top for env \<open>tm v\<close> \<open>tm ty\<close>\<close>;
+        in
+          writeln (cname ^ ": every subterm has a type; (value has a type, it is the stated one) = " ^
+            Syntax.string_of_term ctxt top)
+        end)
   end;
 
 fun load b path = gen_load NONE b path;
