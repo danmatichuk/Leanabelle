@@ -350,6 +350,12 @@ result.
     takes about 12 s, spent on character literals (`Char.ofNat n`, whose projections check
     the arguments of `Char.mk` each time, as the semantic checker caches nothing). The chain:
     6,314 declarations, nothing lost, 6:02 in full mode.
+  - Answers of the semantic checker are cached in the generated code (`CIC_SRun.thy`): each
+    call of `schk` from outside makes a fresh hash table that grows, and its recursive calls
+    share it; logically `schk_m T C = schk C`, and the code equations follow from the
+    recursive equation of `schk`. The chain: 6,314 declarations in 5:14 (`Lean_Init`).
+    `Char.toUpper._proof_1`, more than 14 s before, now checks: `Char.Basic` keeps all 30,
+    searched in 2.7 s.
   - Left out of `GetElem` and elsewhere, by cause: `_sparseCasesOn` helpers need
     `Nat.land`/`Nat.shiftRight` on literals, which unfold through well-founded recursion
     (`Nat.bitwise`); `LawfulGetElem` and everything with default tactic arguments needs
