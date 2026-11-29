@@ -137,6 +137,20 @@ _private.Init.Prelude.0.Nat.succ_le_succ.match_1_7
 Nat.succ_le_succ
 Nat.lt_of_le_of_lt
 Nat.le_antisymm
+ImplAux.DPair
+PULift
+PULift.rec
+List
+List.nil
+List.cons
+List.rec
+List.below
+List.brecOn.go
+List.brecOn
+List.casesOn
+instDecidableEqList.match_1
+List.length._f
+List.length
 UInt32.size
 Fin
 Fin.rec
@@ -162,6 +176,8 @@ UInt32
 UInt32.rec
 BitVec.ofNatLT
 UInt32.ofNatLT
+ImplAux.Iota.List.cons
+ImplAux.Iota.List.nil
 ImplAux.NatOp.add_zero
 ImplAux.NatOp.add_succ
 ImplAux.NatOp.mul_zero
@@ -172,3 +188,5 @@ ImplAux.NatOp.sub_zero
 ImplAux.NatOp.sub_succ
 ImplAux.NatOp.pow_zero
 ImplAux.NatOp.pow_succ
+rule:ImplAux.Iota.List.cons
+rule:ImplAux.Iota.List.nil

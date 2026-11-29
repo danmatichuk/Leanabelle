@@ -84,12 +84,6 @@ DoResultPRBC._sizeOf_inst
 DoResultPRBC.casesOn
 DoResultPRBC.ctorIdx
 DoResultPRBC.ctorElimType
-DoResultPRBC.ctorElim
-DoResultPRBC.break.elim
-DoResultPRBC.pure.elim
-DoResultPRBC.return.elim
-DoResultPRBC.continue.elim
-DoResultPRBC.noConfusionType
 DoResultPRBC.break.inj
 DoResultPRBC.break.injEq
 DoResultPRBC.break.sizeOf_spec

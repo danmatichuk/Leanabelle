@@ -70,3 +70,4 @@ session CIC_Tests in Tests = CIC_Port +
     Test_Module
     Test_Module_Skip
     Test_Sum
+    Test_List

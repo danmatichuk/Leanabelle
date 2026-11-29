@@ -45,3 +45,15 @@ EStateM
 EStateM.Result.casesOn
 EStateM.bind.match_1
 EStateM.bind
+ImplAux.Iota.EStateM.Result.ok
+ImplAux.Iota.Except.error
+ImplAux.Iota.EStateM.Result.error
+ImplAux.Iota.Except.ok
+ImplAux.Iota.Option.some
+ImplAux.Iota.Option.none
+rule:ImplAux.Iota.EStateM.Result.ok
+rule:ImplAux.Iota.Except.error
+rule:ImplAux.Iota.EStateM.Result.error
+rule:ImplAux.Iota.Except.ok
+rule:ImplAux.Iota.Option.some
+rule:ImplAux.Iota.Option.none

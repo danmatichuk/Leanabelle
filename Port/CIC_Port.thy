@@ -17,7 +17,8 @@ definition base_senv :: senv where
        ((Name STR ''Nat.succ''), ([], the_tm succ_ty)), ((Name STR ''Nat.rec''), ([(Name STR ''u'')], the_tm natrec_ty)),
        ((Name STR ''Eq''), ([(Name STR ''u_1'')], the_tm eq_ty)), ((Name STR ''Eq.refl''), ([(Name STR ''u_1'')], the_tm eqrefl_ty)),
        ((Name STR ''Eq.rec''), ([(Name STR ''u''), (Name STR ''u_1'')], the_tm eqrec_ty))],
-     s_defn = Map.empty, s_struct = Map.empty, s_natop = Map.empty\<rparr>"
+     s_defn = Map.empty, s_struct = Map.empty, s_natop = Map.empty,
+     s_rule = Map.empty\<rparr>"
 
 definition base_model :: model where
   "base_model = \<lparr>

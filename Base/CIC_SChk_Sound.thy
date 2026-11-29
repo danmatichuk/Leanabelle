@@ -108,6 +108,8 @@ locale smodel =
     "s_natop C c = Some opn \<Longrightarrow>
      aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
      m_lit M (literal.Nat (nat_op opn m n))"
+  and eq_ok:
+    "w \<in> elts (aapp (aapp (aapp (m_const M (Name STR ''Eq'') [u]) A) a) b) \<Longrightarrow> a = b"
   and nat_rec_zero_ok:
     "s_const C (Name STR ''Nat.rec'') = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
      sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst (Name STR ''Nat.zero'') []] \<Longrightarrow>
@@ -414,6 +416,82 @@ proof -
   qed (use r' in auto)
 qed
 
+text \<open>A value of a type, applied to arguments of the types of its binders.\<close>
+lemma spine_inhabited:
+  "sem_spine M \<sigma> \<rho> T xs \<Longrightarrow> tforalls xs T = Some B \<Longrightarrow> v \<in> elts (sem M \<sigma> \<rho> T) \<Longrightarrow>
+   \<exists>w. w \<in> elts (sem M \<sigma> \<rho> B)"
+proof (induction xs arbitrary: T v)
+  case Nil
+  then show ?case by auto
+next
+  case (Cons a xs)
+  from Cons.prems(1) obtain A Bd where T: "tview T = VPi A Bd"
+    and a: "sem M \<sigma> \<rho> a \<in> elts (sem M \<sigma> \<rho> A)" and sp: "sem_spine M \<sigma> \<rho> (bopen Bd a) xs"
+    by (auto split: view.splits)
+  from Cons.prems(2) T have fo: "tforalls xs (bopen Bd a) = Some B" by simp
+  from Cons.prems(3) tview_eqs(6)[OF T] a
+  have "aapp v (sem M \<sigma> \<rho> a) \<in> elts (sem M \<sigma> \<rho> (bopen Bd a))" by (simp add: aPi_D)
+  from Cons.IH[OF sp fo this] show ?case .
+qed
+
+lemma eq_sides_sound:
+  assumes "eq_sides t = Some (l, r)" "w \<in> elts (sem M \<sigma> \<rho> t)"
+  shows "sem M \<sigma> \<rho> l = sem M \<sigma> \<rho> r"
+proof -
+  from assms(1) obtain h as u where sp: "tspine t = (h, as)"
+    and h: "tview h = VConst (Name STR ''Eq'') [u]" and len: "length as = 3"
+    and l: "l = as ! 1" and r: "r = as ! 2"
+    unfolding eq_sides_def
+    by (auto split: prod.splits view.splits if_splits simp: length_Suc_conv)
+  from len obtain A where as: "as = [A, l, r]" using l r
+    by (auto simp: length_Suc_conv numeral_3_eq_3)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] as have "t = tApps (tConst (Name STR ''Eq'') [u]) [A, l, r]"
+    by simp
+  with assms(2) show ?thesis by (auto simp: sem_tApps dest: eq_ok)
+qed
+
+lemma s_rule_red_sound:
+  assumes r: "s_rule_red C k \<Gamma> c us as = Some (PTm t)" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> t"
+proof -
+  from r obtain n mj cargs np E psE tyE body l
+    where len: "length as = Suc n"
+      and mj: "k (RWhnf True \<Gamma> (as ! n)) = Some (PTm mj)"
+      and E: "s_const C E = Some (psE, tyE)" and lus: "length us = length psE"
+      and sp: "s_spine k \<Gamma> (tInstL psE us tyE) (take n as @ drop np cargs) = yes"
+      and fo: "tforalls (take n as @ drop np cargs) (tInstL psE us tyE) = Some body"
+      and es: "eq_sides body = Some (l, t)"
+      and de: "k (RDefeq \<Gamma> (tApps (tConst c us) (take n as @ [mj])) l) = yes"
+    unfolding s_rule_red_def
+    by (auto split: option.splits prod.splits view.splits if_splits Option.bind_splits
+        elim!: bindT_E)
+  from len have as: "as = take n as @ [as ! n]"
+    by (metis lessI take_Suc_conv_app_nth take_all order_refl)
+  have "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> (tApps (tConst c us) (take n as @ [mj]))"
+    using K_whnf[OF mj cx] by (subst as) (simp add: sem_tApps)
+  also have "\<dots> = sem M \<sigma> \<rho> l" by (rule K_defeq[OF de cx])
+  also have "\<dots> = sem M \<sigma> \<rho> t"
+  proof -
+    from const_ok[OF E lus, of \<sigma> \<rho>]
+    have "m_const M E (map (evalL \<sigma>) us) \<in> elts (sem M \<sigma> \<rho> (tInstL psE us tyE))"
+      by (simp add: sem_tInstL)
+    from spine_inhabited[OF s_spine_sound[OF sp cx] fo this]
+    obtain w where "w \<in> elts (sem M \<sigma> \<rho> body)" by blast
+    from eq_sides_sound[OF es this] show ?thesis .
+  qed
+  finally show ?thesis .
+qed
+
+lemma s_rule_app_sound:
+  assumes r: "s_rule_app C k \<Gamma> e = Some (PTm t)" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> e = sem M \<sigma> \<rho> t"
+proof -
+  from r obtain h as c us where sp: "tspine e = (h, as)" and h: "tview h = VConst c us"
+    and rr: "s_rule_red C k \<Gamma> c us as = Some (PTm t)"
+    unfolding s_rule_app_def by (auto split: prod.splits view.splits)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] s_rule_red_sound[OF rr cx] show ?thesis by simp
+qed
+
 lemma s_iota_sound:
   assumes r: "s_iota C k \<Gamma> t = Some (PTm r)" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> t = sem M \<sigma> \<rho> r"
@@ -423,25 +501,31 @@ proof -
     unfolding s_iota_def
     by (auto split: prod.splits view.splits option.splits if_splits)
   from tspine_eq[OF sp] tview_eqs(3)[OF h] have t: "t = tApps (tConst cn us) as" by simp
-  from r sp h ct len consider
-      (nat) mj where "cn = (Name STR ''Nat.rec'')" "length as = 4"
-        "k (RWhnf True \<Gamma> (as ! 3)) = Some (PTm mj)"
-        "s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]) = Some (PTm r)"
-    | (eq) "cn = (Name STR ''Eq.rec'')" "length as = 6" "s_spine k \<Gamma> (tInstL ps us cty) as = yes"
-        "r = as ! 3"
-    unfolding s_iota_def
-    by (auto split: if_splits Option.bind_splits elim!: bindT_E)
-  then show ?thesis
-  proof cases
-    case nat
-    from s_nat_rec_sound[OF nat(4) _ len c] ct nat(1)
+  show ?thesis
+  proof (cases "cn = (Name STR ''Nat.rec'') \<and> length as = 4")
+    case True
+    with r sp h ct len obtain mj where mj: "k (RWhnf True \<Gamma> (as ! 3)) = Some (PTm mj)"
+      and nr: "s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]) = Some (PTm r)"
+      unfolding s_iota_def by (auto elim!: bindT_E)
+    from s_nat_rec_sound[OF nr _ len c] ct True
     have "sem M \<sigma> \<rho> (tApps (tConst (Name STR ''Nat.rec'') us) (as[3 := lit_ctor mj])) = sem M \<sigma> \<rho> r" by simp
     moreover have "sem M \<sigma> \<rho> (as ! 3) = sem M \<sigma> \<rho> (lit_ctor mj)"
-      using K_whnf[OF nat(3) c] by (simp add: lit_ctor_sem)
-    ultimately show ?thesis using t nat(1,2) by (simp add: sem_tApps_update)
+      using K_whnf[OF mj c] by (simp add: lit_ctor_sem)
+    ultimately show ?thesis using t True by (simp add: sem_tApps_update)
   next
-    case eq
-    from eq_rec_ok[OF _ len eq(2) s_spine_sound[OF eq(3) c]] ct eq(1,4) t show ?thesis by simp
+    case nn: False
+    show ?thesis
+    proof (cases "cn = (Name STR ''Eq.rec'') \<and> length as = 6")
+      case True
+      with r sp h ct len nn have e: "s_spine k \<Gamma> (tInstL ps us cty) as = yes" "r = as ! 3"
+        unfolding s_iota_def by (auto split: Option.bind_splits if_splits)
+      from eq_rec_ok[OF _ len _ s_spine_sound[OF e(1) c]] ct True e(2) t show ?thesis by simp
+    next
+      case False
+      with r sp h ct len nn have False
+        unfolding s_iota_def by (auto split: if_splits)
+      then show ?thesis ..
+    qed
   qed
 qed
 
@@ -536,6 +620,7 @@ lemma s_whnf_sound:
 proof (cases "tview e")
   case (VApp f a)
   from r consider (op) "s_natop_red C k \<Gamma> f a = Some (PTm e')"
+    | (rule) t where "s_rule_app C k \<Gamma> e = Some (PTm t)" "k (RWhnf d \<Gamma> t) = Some (PTm e')"
     | (other) f' where "k (RWhnf d \<Gamma> f) = Some (PTm f')"
       "(case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
@@ -547,6 +632,9 @@ proof (cases "tview e")
   proof cases
     case op
     from s_natop_red_sound[OF op c] tview_eqs(4)[OF VApp] show ?thesis by simp
+  next
+    case (rule t)
+    from s_rule_app_sound[OF rule(1) c] K_whnf[OF rule(2) c] show ?thesis by simp
   next
     case (other f')
     from whnf_app[OF other c] tview_eqs(4)[OF VApp] show ?thesis by simp
@@ -577,7 +665,7 @@ next
   case (VConst cn us)
   from r have "e' = e \<or> (\<exists>ps v h. s_defn C cn = Some (ps, v, h) \<and> length us = length ps \<and>
       k (RWhnf d \<Gamma> (tInstL ps us v)) = Some (PTm e'))"
-    unfolding s_whnf_def VConst by (auto split: if_splits option.splits)
+    unfolding s_whnf_def s_unf_def VConst by (auto split: if_splits option.splits)
   then show ?thesis
   proof
     assume "\<exists>ps v h. s_defn C cn = Some (ps, v, h) \<and> length us = length ps \<and>
@@ -597,7 +685,7 @@ proof -
   then obtain h as cn us ps v hh where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
     and df: "s_defn C cn = Some (ps, v, hh)" and len: "length us = length ps"
     and t': "t' = tApps (tInstL ps us v) as"
-    unfolding tunfold_def by (auto split: prod.splits view.splits option.splits if_splits)
+    unfolding tunfold_def s_unf_def by (auto split: prod.splits view.splits option.splits if_splits)
   from tspine_eq[OF sp] tview_eqs(3)[OF h] have "t = tApps (tConst cn us) as" by simp
   with defn_ok[OF df len, of \<sigma> \<rho>] t' show ?thesis by (simp add: sem_tApps sem_tInstL)
 qed

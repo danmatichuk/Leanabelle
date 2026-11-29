@@ -11,7 +11,8 @@ by hand, and the ones that `ImplGen.lean` generates, here for every structure in
 every inductive predicate of the module, and the recursor of every structure. An implementation is written before the constant it
 stands in for, so that a file lists its declarations in an order in which they can be checked.
 
-  LEAN_PATH=. lean -o Modules.olean Modules.lean      (writes ../export/mod)
+  LEAN_PATH=. lean -o Modules.olean Modules.lean
+  LEAN_PATH=. lean Export.lean                        (writes ../export/mod)
 -/
 import ImplGen
 import Targets
@@ -56,6 +57,12 @@ def generate (ns : Array Name) : MetaM Unit := do
       else if ← ImplGen.isSumType n then
         let env ← getEnv
         try ImplGen.implSumType n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
+      else if ← ImplGen.isLinearRec n then
+        let env ← getEnv
+        try ImplGen.implLinearRec n
         catch e =>
           setEnv env
           IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
@@ -106,10 +113,13 @@ elab_rules : command
       let only := ns.foldl (·.insert ·) impls
       -- the equations for operations on numbers, with the module of the operation
       let eqs := natOpEqs.foldl (init := []) fun acc (c, es) => if own.contains c then acc ++ es else acc
+      -- how the recursors of implemented types compute, with the module of the type
+      let eqs := env.constants.fold (init := eqs) fun acc n _ =>
+        if (`ImplAux.Iota).isPrefixOf n && own.contains (n.replacePrefix `ImplAux.Iota .anonymous)
+        then n :: acc else acc
       let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) (ns.toList ++ eqs) [] (some only)
       writtenImpl := written.foldl (init := writtenImpl) fun acc n =>
         if Modules.isImplName n then acc.insert n else acc
       IO.println s!"{m}: {ns.size} constants"
     IO.FS.writeFile (dir / "modules.txt") ("\n".intercalate (mods.toList.map (·.toString)) ++ "\n")
 
-#port_modules "../export/mod"

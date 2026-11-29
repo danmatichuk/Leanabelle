@@ -29,6 +29,12 @@
     link of its own (inv_natop), and from then on the checker computes it on literals. That
     it is the operation is derived by porting the constant and the equations (natop_emb).
 
+    Rules by equations (s_rule): a theorem ImplAux.Iota.<constructor> of the export
+    (lean/ImplGen.lean) states how the recursor of an implemented type computes at a
+    constructor. After it, a rule with it is recorded, as an entry of its own; the checker
+    then rewrites with the equation, and does not unfold the implementation. These theorems
+    are taken first in their module, like the equations of the operations.
+
     The axiom propext, and funext (which Lean proves from quotients, that the model does not
     have), are added as axioms, each in a link of its own, with the proof that the statement
     holds in the model (CIC_Axioms).
@@ -121,29 +127,72 @@ datatype cand =
   | CThm of string * string list * term * term
   | CAx of string * string list * term
   | CStmt of string * string list * term
-  | COps;   (*the point at which operations on numbers are recorded*)
+  | CRule of string * int * string * int * string * string list
+      (*as ERule; and all the equations of the constant: it is not unfolded once it has a
+        rule, and the equations are proved by unfolding it*)
+  | COps of string list;   (*the point at which operations on numbers are recorded, with the
+                             equations that are there*)
 
 fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CStruct (c, _, _, _, _, _, _)) = c
   | cand_name (CThm (c, _, _, _)) = c
   | cand_name (CAx (c, _, _)) = c
   | cand_name (CStmt (c, _, _)) = c
-  | cand_name COps = "(operations on natural numbers)";
+  | cand_name (CRule (_, _, _, _, E, _)) = "rule:" ^ E
+  | cand_name (COps _) = "(operations on natural numbers)";
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
   | cand_terms (CThm (_, _, ty, v)) = [ty, v]
   | cand_terms (CAx (_, _, ty)) = [ty]
   | cand_terms (CStmt (_, _, ty)) = [ty]
-  | cand_terms COps = [];
+  | cand_terms (CRule _) = []
+  | cand_terms (COps _) = [];
 
 (*what is a link of its own*)
 fun is_axiom (CAx _) = true
-  | is_axiom COps = true
+  | is_axiom (COps _) = true
   | is_axiom _ = false;
+
+(*the names that a candidate refers to apart from those in its terms*)
+fun cand_extra (CRule (R, _, c, _, E, Es)) = [R, c, E] @ Es
+  | cand_extra _ = [];
+
+val iota_prefix = "ImplAux.Iota.";
+
+(*The rule that a theorem of the form  \<forall>xs. R as (c bs) = rhs  gives: R, the number of as, c,
+  and the number of the bs that are not among the xs.*)
+fun rule_of name ty =
+  let
+    fun strip k \<^Const_>\<open>ForallE for _ b\<close> = strip (k + 1) b
+      | strip k t = (k, t);
+    fun spine \<^Const_>\<open>App for f a\<close> acc = spine f (a :: acc)
+      | spine t acc = (t, acc);
+    fun const \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> = try HOLogic.dest_literal l
+      | const _ = NONE;
+    val (nb, body) = strip 0 ty;
+  in
+    (case spine body [] of
+      (eq, [_, lhs, _]) =>
+        (case (const eq, spine lhs []) of
+          (SOME "Eq", (r, args as _ :: _)) =>
+            let val (c, bs) = spine (List.last args) [] in
+              (case (const r, const c) of
+                (SOME R, SOME c') =>
+                  let val n = length args - 1; val np = length bs - (nb - n) in
+                    if np >= 0 then [CRule (R, n, c', np, name, [])] else []
+                  end
+              | _ => [])
+            end
+        | _ => [])
+    | _ => [])
+  end;
 
 val natop_prefix = "ImplAux.NatOp.";
 fun is_natop_eq c = String.isPrefix natop_prefix (cand_name c);
+(*what is taken first in a module*)
+fun is_early (CRule _) = true
+  | is_early c = is_natop_eq c orelse String.isPrefix iota_prefix (cand_name c);
 
 val known_axioms = ["propext", "funext"];
 
@@ -198,7 +247,16 @@ fun candidates (consts: Lean_Exec.const list) =
           | SOME (Lean_Exec.Opaq v) => other v
           | _ => plain name c)
         end;
-  in map_filter cand consts end;
+    val cands = map_filter cand consts;
+    val rules =
+      maps (fn CThm (name, _, ty, _) =>
+          if String.isPrefix iota_prefix name then rule_of name ty else []
+        | _ => []) cands;
+    fun siblings R =
+      map_filter (fn CRule (R', _, _, _, E, _) => if R' = R then SOME E else NONE | _ => NONE) rules;
+  in
+    cands @ map (fn CRule (R, n, c, np, E, _) => CRule (R, n, c, np, E, siblings R) | x => x) rules
+  end;
 
 
 (* order *)
@@ -221,7 +279,7 @@ fun sort_cands cands =
       if Symtab.defined seen (cand_name c) then (seen, acc)
       else
         let
-          val deps = Symtab.keys (fold add_names (cand_terms c) Symtab.empty);
+          val deps = Symtab.keys (fold add_names (cand_terms c) Symtab.empty) @ cand_extra c;
           val (seen', acc') =
             fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I)) deps
               (Symtab.insert_set (cand_name c) seen, acc);
@@ -276,6 +334,9 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
   | entry_tm (CStmt (c, ps, ty)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
+  | entry_tm (CRule (R, n, c, np, E, _)) =
+      \<^Const>\<open>ERule for \<open>Lean_Exec.mk_name R\<close> \<open>nat n\<close> \<open>Lean_Exec.mk_name c\<close> \<open>nat np\<close>
+        \<open>Lean_Exec.mk_name E\<close>\<close>
   | entry_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 fun proof_tm (CThm (_, _, _, v)) = SOME (tm v)
@@ -326,6 +387,8 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
   | wire_tm (CStmt (c, ps, ty)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
+  | wire_tm (CRule (R, n, c, np, E, _)) =
+      \<^Const>\<open>WRule for \<open>lit_of_name R\<close> \<open>int n\<close> \<open>lit_of_name c\<close> \<open>int np\<close> \<open>lit_of_name E\<close>\<close>
   | wire_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 
@@ -359,7 +422,7 @@ fun cand_refs c =
           | NONE => I)
       | add_names (f $ x) = add_names f #> add_names x
       | add_names _ = I;
-  in Symtab.keys (fold add_names (cand_terms c) Symtab.empty) end;
+  in Symtab.keys (fold add_names (cand_terms c) Symtab.empty) @ cand_extra c end;
 
 fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
   | cand_names c = [cand_name c];
@@ -660,8 +723,14 @@ val natops =
 
 (*The operations whose equations are there, as the next links of the chain. The constants and
   equations are ported together, once: an equation of one operation mentions another.*)
-fun commit_natops name (st0 as {chain = {inv = inv0, ...}, count = count0, lthy = lthy0, ...}: state) =
+fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, lthy = lthy0, ...}: state) =
   let
+    (*the operations that have their equations, and what they need*)
+    val natops =
+      fold (fn (e as (_, s, _, lemmas, _, _, deps)) => fn acc =>
+        if forall (fn l => member (op =) eqs (natop_prefix ^ l)) lemmas andalso
+          forall (fn d => exists (fn (_, s', _, _, _, _, _) => s' = d) acc) deps
+        then acc @ [e] else acc) natops [];
     fun pn s = name ^ "_" ^ string_of_int count0 ^ "_" ^ s;
     val specs =
       maps (fn (c, s, _, lemmas, _, _, _) =>
@@ -729,8 +798,8 @@ fun commit_natops name (st0 as {chain = {inv = inv0, ...}, count = count0, lthy 
   end;
 
 (*all of them, or none if that fails*)
-fun try_natops name (st as {lthy, ...}: state) =
-  (case Exn.result (commit_natops name) st of
+fun try_natops name eqs (st as {lthy, ...}: state) =
+  (case Exn.result (commit_natops name eqs) st of
     Exn.Res st' => st'
   | Exn.Exn exn =>
       if Exn.is_interrupt exn then Exn.reraise exn
@@ -742,7 +811,7 @@ fun try_natops name (st as {lthy, ...}: state) =
 fun process name skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
-      | is_ax [COps] = true
+      | is_ax [COps _] = true
       | is_ax _ = false;
     fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
@@ -754,7 +823,7 @@ fun process name skip search seconds batches st =
              {chain = chain, count = count, kept = kept, left = c :: left, lthy = lthy}));
     fun go [] st = st
       | go ([CAx ax] :: rest) st = go rest (axiom ax st)
-      | go ([COps] :: rest) st = go rest (try_natops name st)
+      | go ([COps eqs] :: rest) st = go rest (try_natops name eqs st)
       | go bs st =
           let val (run, rest) = chop_prefix (not o is_ax) bs
           in go rest (commit_batches name skip search seconds run st) end;
@@ -801,13 +870,15 @@ fun gen_load plan b path lthy0 =
       them the operations are recorded*)
     val sorted =
       map_filter (fn (c, n) => if n > limit then NONE else SOME c) sized0
-      |> List.partition is_natop_eq |> (op @) |> sort_cands;
+      |> List.partition is_early |> (op @) |> sort_cands;
     val last_eq = find_index is_natop_eq (rev sorted);
     val sorted' =
       if last_eq < 0 then sorted
       else
         let val k = length sorted - last_eq
-        in take k sorted @ [COps] @ drop k sorted end;
+        in
+          take k sorted @ [COps (map cand_name (filter is_natop_eq sorted))] @ drop k sorted
+        end;
     val sized =
       map (fn c => (c, the_default 0 (Symtab.lookup sizes (cand_name c)))) sorted';
     fun batches [] [] _ = []

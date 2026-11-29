@@ -834,4 +834,35 @@ proof -
   ultimately show ?thesis using bv by (simp add: inv_def)
 qed
 
+section \<open>Rules by equations\<close>
+
+text \<open>
+  Recording a rule (\<open>s_rule\<close>) needs nothing: the checker makes sure of every use. The
+  constant \<open>c\<close> of the rule gets an entry too, if it has none, so that it is not unfolded.
+\<close>
+definition ext_rule :: "senv \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> name \<Rightarrow> senv" where
+  "ext_rule C R n c np E = C\<lparr>s_rule :=
+     (let rs = (case s_rule C R of Some (n', rs) \<Rightarrow> if n' = n then rs else [] | None \<Rightarrow> []);
+          old = (case s_rule C c of Some r \<Rightarrow> r | None \<Rightarrow> (0, []))
+      in (s_rule C)(c \<mapsto> old, R \<mapsto> (n, (c, np, E) # rs)))\<rparr>"
+
+theorem inv_rule:
+  assumes inv: "inv M C"
+  shows "inv M (ext_rule C R n c np E)"
+proof -
+  let ?C = "ext_rule C R n c np E"
+  from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
+    and so: "structs_ok M C" and no: "natops_ok M C"
+    by (simp_all add: inv_def)
+  have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
+    "s_natop ?C = s_natop C"
+    by (simp_all add: ext_rule_def)
+  from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
+  moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
+  moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
+  moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
+  moreover from no have "natops_ok M ?C" by (simp add: natops_ok_def sc)
+  ultimately show ?thesis using bv by (simp add: inv_def)
+qed
+
 end

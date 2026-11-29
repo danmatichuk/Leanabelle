@@ -1,7 +1,10 @@
 _private.Init.Data.Repr.0.Bool.repr.match_1
+Nat.digitChar
 _private.Init.Data.Repr.0.Decidable.repr.match_1
 ReprAtom
 ReprAtom.rec
+Nat.subDigitChar
+Nat.superDigitChar
 _private.Init.Data.Repr.0.Option.repr.match_1
 _private.Init.Data.Repr.0.Prod.repr.match_1
 ReprAtom.casesOn

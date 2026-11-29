@@ -520,6 +520,26 @@ theorem smodel_base:
     and no: "natops_ok M C"
   shows "smodel M C"
 proof
+  fix w u A a b
+  assume "w \<in> elts (aapp (aapp (aapp (m_const M (Name STR ''Eq'') [u]) A) a) b)"
+  with bv have w: "w \<in> elts (aapp (aapp (aapp (eqV u) A) a) b)" by (simp add: base_vals_def)
+  show "a = b"
+  proof (rule ccontr)
+    assume ne: "a \<noteq> b"
+    have "aapp (aapp (aapp (eqV u) A) a) b = 0"
+    proof (cases "A \<in> elts (sortV u) \<and> a \<in> elts A \<and> b \<in> elts A")
+      case True
+      with ne show ?thesis by (simp add: eqV_app)
+    next
+      case False
+      have z: "aapp 0 x = 0" for x :: V by (rule V_equalityI) (auto simp: elts_aapp)
+      from False show ?thesis
+        by (cases "A \<in> elts (sortV u)"; cases "a \<in> elts A")
+          (auto simp: eqV_def aapp_alam_out z)
+    qed
+    with w show False by simp
+  qed
+next
   fix c opn m n
   assume "s_natop C c = Some opn"
   with no show "aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =

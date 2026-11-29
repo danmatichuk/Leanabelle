@@ -58,16 +58,21 @@ qed
 
 section \<open>Entries\<close>
 
-text \<open>What an environment is extended by: a definition or structure, or a theorem's statement.\<close>
-datatype entry = EItem item | EThm adecl
+text \<open>
+  What an environment is extended by: a definition or structure, a theorem's statement, or a
+  rule by an equation (\<open>ext_rule\<close>), which changes nothing in the model.
+\<close>
+datatype entry = EItem item | EThm adecl | ERule name nat name nat name
 
 primrec ext_entry :: "senv \<Rightarrow> entry \<Rightarrow> senv" where
   "ext_entry C (EItem i) = ext_item C i"
 | "ext_entry C (EThm d) = ext_ax C d"
+| "ext_entry C (ERule R n c np E) = ext_rule C R n c np E"
 
 primrec add_entry :: "model \<Rightarrow> entry \<Rightarrow> model" where
   "add_entry M (EItem i) = add_item M i"
 | "add_entry M (EThm d) = add_ax M d"
+| "add_entry M (ERule R n c np E) = M"
 
 text \<open>
   Entries check, one after the other, with the proofs \<open>ps\<close> of the theorems among them, in
@@ -78,6 +83,7 @@ fun ok_entries :: "senv \<Rightarrow> entry list \<Rightarrow> tm list \<Rightar
 | "ok_entries C (EItem i # es) ps = (ok_item C i \<and> ok_entries (ext_item C i) es ps)"
 | "ok_entries C (EThm d # es) (p # ps) = (ok_thm C d p \<and> ok_entries (ext_ax C d) es ps)"
 | "ok_entries C (EThm d # es) [] = False"
+| "ok_entries C (ERule R n c np E # es) ps = ok_entries (ext_rule C R n c np E) es ps"
 
 theorem inv_entries:
   "inv M C \<Longrightarrow> ok_entries C es ps \<Longrightarrow> inv (foldl add_entry M es) (foldl ext_entry C es)"
@@ -89,6 +95,10 @@ next
   case (3 C d es p ps)
   from "3.prems" inv_thm[of M C d p] have "inv (add_ax M d) (ext_ax C d)" by simp
   with "3.IH"[OF this] "3.prems" show ?case by simp
+next
+  case (5 C R n c np E es ps)
+  from "5.prems" inv_rule[of M C R n c np E] have "inv M (ext_rule C R n c np E)" by simp
+  with "5.IH"[OF this] "5.prems" show ?case by simp
 qed simp_all
 
 text \<open>
@@ -102,6 +112,10 @@ fun accepted :: "senv \<Rightarrow> entry list \<Rightarrow> tm list \<Rightarro
 | "accepted C (EThm d # es) (p # ps) =
      (if ok_thm C d p then True # accepted (ext_ax C d) es ps else False # accepted C es ps)"
 | "accepted C (EThm d # es) [] = False # accepted C es []"
+| "accepted C (ERule R n c np E # es) ps =
+     (case s_const C E of
+        Some x \<Rightarrow> True # accepted (ext_rule C R n c np E) es ps
+      | None \<Rightarrow> False # accepted C es ps)"
 
 section \<open>Without proofs\<close>
 
@@ -116,6 +130,7 @@ fun ok_stmts :: "senv \<Rightarrow> entry list \<Rightarrow> bool" where
 | "ok_stmts C (EItem i # es) = (ok_item C i \<and> ok_stmts (ext_item C i) es)"
 | "ok_stmts C (EThm d # es) =
      (ok_ax C d \<and> s_prop_ok C (snd (snd d)) \<and> ok_stmts (ext_ax C d) es)"
+| "ok_stmts C (ERule R n c np E # es) = ok_stmts (ext_rule C R n c np E) es"
 
 fun accepted_stmts :: "senv \<Rightarrow> entry list \<Rightarrow> bool list" where
   "accepted_stmts C [] = []"
@@ -125,6 +140,10 @@ fun accepted_stmts :: "senv \<Rightarrow> entry list \<Rightarrow> bool list" wh
 | "accepted_stmts C (EThm d # es) =
      (if ok_ax C d \<and> s_prop_ok C (snd (snd d)) then True # accepted_stmts (ext_ax C d) es
       else False # accepted_stmts C es)"
+| "accepted_stmts C (ERule R n c np E # es) =
+     (case s_const C E of
+        Some x \<Rightarrow> True # accepted_stmts (ext_rule C R n c np E) es
+      | None \<Rightarrow> False # accepted_stmts C es)"
 
 theorem inv_entries_ex:
   "inv M C \<Longrightarrow> \<exists>ps. ok_entries C es ps \<Longrightarrow>

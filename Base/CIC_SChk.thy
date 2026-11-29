@@ -38,11 +38,23 @@ fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" wher
 | "nat_op OMod m n = m mod n"
 | "nat_op OPow m n = m ^ n"
 
+text \<open>
+  Computation rules by equations (\<open>s_rule\<close>). For a constant \<open>R\<close>, like a recursor that is
+  implemented by a definition: the number \<open>n\<close> of its arguments before the one that is looked
+  at, and for constants \<open>c\<close> that this argument may be an application of (constructors), the
+  number of leading arguments of \<open>c\<close> that are passed over (parameters) and the name of a
+  theorem \<open>\<forall>xs. R xs\<^sub>1 (c \<dots> xs\<^sub>2) = rhs\<close>. The checker rewrites with it after checking the
+  arguments against the statement of the theorem, so that nothing has to be known about what
+  is recorded: a rule that does not fit does not apply. A constant with an entry here is not
+  unfolded (\<open>s_unf\<close>); the constants \<open>c\<close> get an entry without rules for that, so that an
+  application of a constructor stays one.
+\<close>
 record senv =
   s_const :: "name \<rightharpoonup> name list \<times> tm"
   s_defn :: "name \<rightharpoonup> name list \<times> tm \<times> nat"
   s_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
   s_natop :: "name \<rightharpoonup> natop"
+  s_rule :: "name \<rightharpoonup> nat \<times> (name \<times> nat \<times> name) list"
 
 type_synonym tctx = "(fvarId \<times> tm) list"
 
@@ -112,16 +124,23 @@ text \<open>A variable above everything in the context and above the given bound
 definition tfresh :: "tctx \<Rightarrow> nat \<Rightarrow> fvarId" where
   "tfresh \<Gamma> n \<equiv> Suc (fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> n)"
 
+text \<open>
+  The definition of a constant, for unfolding. A constant with rules (\<open>s_rule\<close>) is not unfolded:
+  like a recursor, it computes by its rules only, and is stuck otherwise.
+\<close>
+definition s_unf :: "senv \<Rightarrow> name \<Rightarrow> (name list \<times> tm \<times> nat) option" where
+  "s_unf C c = (case s_rule C c of Some r \<Rightarrow> None | None \<Rightarrow> s_defn C c)"
+
 text \<open>The height of the definition at the head, if it unfolds.\<close>
 definition theight :: "senv \<Rightarrow> tm \<Rightarrow> nat option" where
   "theight C t \<equiv> (case tview (fst (tspine t)) of
-      VConst c us \<Rightarrow> (case s_defn C c of Some (ps, v, h) \<Rightarrow> Some h | None \<Rightarrow> None)
+      VConst c us \<Rightarrow> (case s_unf C c of Some (ps, v, h) \<Rightarrow> Some h | None \<Rightarrow> None)
     | _ \<Rightarrow> None)"
 
 text \<open>Unfolding the definition at the head.\<close>
 definition tunfold :: "senv \<Rightarrow> tm \<Rightarrow> tm option" where
   "tunfold C t \<equiv> (case tspine t of (h, as) \<Rightarrow> (case tview h of
-      VConst c us \<Rightarrow> (case s_defn C c of
+      VConst c us \<Rightarrow> (case s_unf C c of
           Some (ps, v, hh) \<Rightarrow> if length us = length ps then Some (tApps (tInstL ps us v) as) else None
         | None \<Rightarrow> None)
     | _ \<Rightarrow> None))"
@@ -273,6 +292,52 @@ definition s_nat_rec :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> l
         | _ \<Rightarrow> failed)
     | _ \<Rightarrow> failed)"
 
+text \<open>The two sides of an equation.\<close>
+definition eq_sides :: "tm \<Rightarrow> (tm \<times> tm) option" where
+  "eq_sides t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
+      VConst c us \<Rightarrow>
+        if c = (Name STR ''Eq'') \<and> length us = 1 \<and> length as = 3 then Some (as ! 1, as ! 2)
+        else None
+    | _ \<Rightarrow> None))"
+
+text \<open>
+  A constant with rules (\<open>s_rule\<close>) at levels \<open>us\<close>, applied to \<open>as\<close>. The argument that is looked
+  at is normalised; for the theorem of its head, the other arguments and its own (past the
+  parameters) are checked against the binders of the statement; the instance of the left side
+  has to be the term, and the result is the instance of the right side.
+\<close>
+definition s_rule_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> resp option" where
+  "s_rule_red C k \<Gamma> c us as = (case s_rule C c of
+      Some (n, rls) \<Rightarrow>
+        if length as = Suc n \<and> rls \<noteq> [] then
+          bindT (k (RWhnf True \<Gamma> (as ! n))) (\<lambda>mj. (case tspine mj of (h, cargs) \<Rightarrow> (case tview h of
+              VConst cn vs \<Rightarrow> (case map_of rls cn of
+                  Some (np, E) \<Rightarrow> (case s_const C E of
+                      Some (psE, tyE) \<Rightarrow>
+                        if length us = length psE \<and> np \<le> length cargs then
+                          Option.bind (s_spine k \<Gamma> (tInstL psE us tyE) (take n as @ drop np cargs)) (\<lambda>r.
+                            if r = PBool True then
+                              (case tforalls (take n as @ drop np cargs) (tInstL psE us tyE) of
+                                Some body \<Rightarrow> (case eq_sides body of
+                                    Some (l, rr) \<Rightarrow>
+                                      Option.bind (k (RDefeq \<Gamma> (tApps (tConst c us) (take n as @ [mj])) l)) (\<lambda>d.
+                                        if d = PBool True then Some (PTm rr) else failed)
+                                  | None \<Rightarrow> failed)
+                              | None \<Rightarrow> failed)
+                            else failed)
+                        else failed
+                    | None \<Rightarrow> failed)
+                | None \<Rightarrow> failed)
+            | _ \<Rightarrow> failed)))
+        else failed
+    | None \<Rightarrow> failed)"
+
+text \<open>The same for a term, if it is such an application.\<close>
+definition s_rule_app :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_rule_app C k \<Gamma> e = (case tspine e of (h, as) \<Rightarrow> (case tview h of
+      VConst c us \<Rightarrow> s_rule_red C k \<Gamma> c us as
+    | _ \<Rightarrow> failed))"
+
 text \<open>
   A recursor applied to all its arguments. For \<open>Nat.rec\<close> the major premise is normalised first.
   A well-typed application of \<open>Eq.rec\<close> is its minor premise, whatever the proof of the
@@ -311,26 +376,30 @@ definition s_proj_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow
 text \<open>
   Weak head normal form. If \<open>delta\<close>, definitions are unfolded. A step that cannot be justified
   (an argument that does not check) leaves the term as it is. An operation on literals is
-  computed first, also without \<open>delta\<close>: its definition is not unfolded.
+  computed first, and then a rule of the head is tried (\<open>s_rule\<close>), also without \<open>delta\<close>: the
+  definition of the head is not unfolded.
 \<close>
 definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_whnf C k delta \<Gamma> e = (case tview e of
       VApp f a \<Rightarrow> Option.bind (s_natop_red C k \<Gamma> f a) (\<lambda>r0.
         (case r0 of
           PTm t \<Rightarrow> Some (PTm t)
+        | _ \<Rightarrow> Option.bind (s_rule_app C k \<Gamma> e) (\<lambda>r1.
+        (case r1 of
+          PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
         | _ \<Rightarrow> bindT (k (RWhnf delta \<Gamma> f)) (\<lambda>f'.
         (case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
             if r = PBool True then k (RWhnf delta \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
         | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
-            (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))))))
+            (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))))))))
     | VLet A v b nd \<Rightarrow> k (RWhnf delta \<Gamma> (bopen b v))
     | VProj S i s \<Rightarrow> bindT (k (RWhnf True \<Gamma> s)) (\<lambda>s'.
         Option.bind (s_proj_red C k \<Gamma> S i s') (\<lambda>r.
           (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tProj S i s')))))
     | VConst c us \<Rightarrow>
         (if delta then
-           (case s_defn C c of
+           (case s_unf C c of
              Some (ps, v, h) \<Rightarrow>
                if length us = length ps then k (RWhnf delta \<Gamma> (tInstL ps us v)) else Some (PTm e)
            | None \<Rightarrow> Some (PTm e))
@@ -519,6 +588,12 @@ lemma s_sort_mono [partial_function_mono]: "mono_option (\<lambda>k. s_sort k \<
 
 lemma s_nat_rec_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat_rec k \<Gamma> T us as)"
   unfolding s_nat_rec_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_rule_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_rule_red C k \<Gamma> c us as)"
+  unfolding s_rule_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_rule_app_mono [partial_function_mono]: "mono_option (\<lambda>k. s_rule_app C k \<Gamma> e)"
+  unfolding s_rule_app_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_iota_mono [partial_function_mono]: "mono_option (\<lambda>k. s_iota C k \<Gamma> t)"
   unfolding s_iota_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)

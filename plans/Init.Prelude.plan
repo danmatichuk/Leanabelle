@@ -466,10 +466,11 @@ _private.Init.Prelude.0.of_decide_eq_true.match_1_1
 _private.Init.Prelude.0.decide_eq_false.match_1_1
 decide_eq_false
 of_decide_eq_true
+Char.ofNat._proof_1
 Char.recOn
 instLEBitVec
 instLEUInt32
-Char.utf8Size._proof_1
+UInt32.ofNatLT
 instDecidableLeBitVec._proof_1
 UInt32.decLe._proof_1
 UInt32.decLe
@@ -917,7 +918,10 @@ modify
 _private.Init.Prelude.0.Lean.SourceInfo.fromRef.match_1
 Lean.Name.append.match_1
 UInt64.size
+UInt64.ofNatLT
 instInhabitedUInt64._proof_1
+instInhabitedUInt64
+mixHash
 _private.Init.Prelude.0.Lean.Name.hash._proof_2
 Lean.reservedMacroScope
 Lean.firstFrontendMacroScope
@@ -1355,6 +1359,7 @@ UInt16.decEq
 UInt16.ofBitVec._flat_ctor
 UInt16.ofBitVec.noConfusion
 UInt16.size
+UInt16.ofNatLT
 UInt16.recOn
 UInt32.casesOn
 UInt32.ctorIdx
@@ -1394,6 +1399,7 @@ UInt8.decLt
 UInt8.ofBitVec._flat_ctor
 UInt8.ofBitVec.noConfusion
 UInt8.size
+UInt8.ofNatLT
 UInt8.recOn
 ULift
 ULift.rec
@@ -1492,8 +1498,11 @@ instInhabitedForallOfMonad
 instInhabitedRaw
 instInhabitedSort
 instInhabitedUInt16._proof_1
+instInhabitedUInt16
 instInhabitedUInt32._proof_1
+instInhabitedUInt32
 instInhabitedUInt8._proof_1
+instInhabitedUInt8
 instInhabitedULift
 maxOfLe
 instMaxUInt32
@@ -1513,3 +1522,13 @@ modifyGetThe
 modifyThe
 of_decide_eq_false
 of_decide_eq_self_eq_true
+ImplAux.NatOp.add_zero
+ImplAux.NatOp.add_succ
+ImplAux.NatOp.mul_zero
+ImplAux.NatOp.mul_succ
+ImplAux.NatOp.pred_zero
+ImplAux.NatOp.pred_succ
+ImplAux.NatOp.sub_zero
+ImplAux.NatOp.sub_succ
+ImplAux.NatOp.pow_zero
+ImplAux.NatOp.pow_succ

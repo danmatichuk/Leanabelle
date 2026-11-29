@@ -1,6 +1,13 @@
+_private.Init.Meta.Defs.0.Lean.isAlphaAscii
+Lean.isIdFirstAscii
 Lean.isLetterLike
+Lean.isIdFirst
 Lean.isNumericSubscript
 Lean.isSubScriptAlnum
+Lean.isIdRest
+Lean.idEndEscape
+Lean.isIdEndEscape
+Lean.idBeginEscape
 Lean.Internal.hasLLVMBackend
 Lean.Internal.isStage0
 Lean.Meta.ApplyNewGoals
@@ -66,10 +73,13 @@ _private.Init.Meta.Defs.0.Lean.Meta.instReprTransparencyMode.repr.match_1
 Lean.Option.hasQuote.match_1
 _private.Init.Meta.Defs.0.Lean.Syntax.decodeQuotedChar.match_1
 _private.Init.Meta.Defs.0.Lean.Syntax.decodeCharLit.match_1
+Lean.isIdBeginEscape
 _private.Init.Meta.Defs.0.Lean.Syntax.toNat.match_1
 Lean.instQuoteBoolMkStr1.match_1
 Lean.instQuoteProdMkStr1.match_1
 Lean.isGreek
+_private.Init.Meta.Defs.0.Lean.isAlphanumAscii
+Lean.isIdRestAscii
 Lean.version.getIsRelease
 Lean.version.isRelease
 _private.Init.Meta.Defs.0.Lean.version.getMajor

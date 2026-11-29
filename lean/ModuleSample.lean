@@ -36,6 +36,11 @@ elab_rules : command
     let reach := ImplGen.cone env roots
     let eqs := natOpEqs.foldl (init := []) fun acc (c, es) =>
       if own.contains c && reach.contains c then acc ++ es else acc
+    let eqs := env.constants.fold (init := eqs) fun acc n _ =>
+      if (`ImplAux.Iota).isPrefixOf n then
+        let c := n.replacePrefix `ImplAux.Iota .anonymous
+        if own.contains c && reach.contains c then n :: acc else acc
+      else acc
     let written ← dumpToSet env path.getString (roots ++ eqs) [] (some only)
     IO.println s!"{written.size} constants"
 

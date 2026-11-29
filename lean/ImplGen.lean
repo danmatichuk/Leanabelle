@@ -28,6 +28,13 @@ yet:
   constructors. `rec` at a constructor computes to the minor premise by the computation of
   `Nat.rec` and of projections; that `rec` has its type needs eta for the pairs.
 
+* for an inductive type like `List`: not a proposition, no indices, and recursive only in that a
+  constructor may have one argument of the type itself. The type as the pairs `⟨n, v⟩` of a
+  depth `n` and a value `v` of the type `V n`, where `V` is defined by `Nat.rec`: `V 0` is the
+  sum (as above) of the constructors without a recursive argument, and `V (n + 1)` the sum of
+  the others, with `V n` in place of the recursive argument. A list is its length with the
+  tuple of its elements. `rec` is `Nat.rec` on the depth, and then as for a sum.
+
 * for an inductive predicate that eliminates into `Prop` only (no mutual or nested recursion):
   the type as its impredicative encoding, the least predicate closed under the constructors;
   the constructors; and `rec`, which goes through the encoded pair of a proof and the motive at
@@ -166,6 +173,40 @@ def implStructRec (S : Name) : MetaM Unit := do
     mkLambdaFVars xs (mkAppN mk args)
   addDef (implName (mkRecName S)) rc.levelParams rc.type val
 
+/-! How recursors compute -/
+
+def iotaName (ctor : Name) : Name := `ImplAux.Iota ++ ctor
+
+/-- For every constructor `c` of `I` the theorem `ImplAux.Iota.c`: the recursor at `c` is the
+    minor premise, with the recursor at the recursive arguments. It holds by computation. The
+    binders are those of the recursor up to the minor premises, then the fields of `c`: the
+    Isabelle side checks the arguments of a recursor against them when it rewrites with the
+    equation (`s_rule`). -/
+def implIotaEqs (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let np := ind.numParams
+  let nc := ind.ctors.length
+  let rc ← getConstInfo (mkRecName I)
+  let us := rc.levelParams.map mkLevelParam
+  let cus := ind.levelParams.map mkLevelParam
+  for j in [0:nc] do
+    let c := ind.ctors[j]!
+    let ci ← getConstInfo c
+    let (type, value) ← forallBoundedTelescope rc.type (some (np + 1 + nc)) fun pre _ => do
+      let ps := pre.extract 0 np
+      let mins := pre.extract (np + 1) (np + 1 + nc)
+      forallTelescope (← instantiateForall ci.type ps) fun fs _ => do
+        let recAt (t : Expr) := mkAppN (.const rc.name us) (pre.push t)
+        let mut ihs := #[]
+        for f in fs do
+          if (← inferType f).getAppFn.isConstOf I then ihs := ihs.push (recAt f)
+        let lhs := recAt (mkAppN (.const c cus) (ps ++ fs))
+        let rhs := mkAppN mins[j]! (fs ++ ihs)
+        let type ← mkForallFVars (pre ++ fs) (← mkEq lhs rhs)
+        let value ← mkLambdaFVars (pre ++ fs) (← mkEqRefl lhs)
+        return (type, value)
+    addDecl <| .thmDecl { name := iotaName c, levelParams := rc.levelParams, type, value }
+
 /-! Types with several constructors -/
 
 /-- Is `I` an inductive type that is not a proposition, with several constructors or none, no
@@ -292,6 +333,211 @@ def implSumType (I : Name) : MetaM Unit := do
     let snd := Expr.proj ``ImplAux.DPair 1 t
     mkLambdaFVars xs (mkApp (mkApp r fst).headBeta snd)
   addDef (implName recName) rc.levelParams rty rval
+  implIotaEqs I
+
+/-! Types that are recursive in one argument -/
+
+/-- The fields of a constructor at given parameters, with the type `X` in place of the type of
+    a recursive argument (if `X` is given); the binders, and the position of the recursive
+    argument. Later fields must not depend on it. -/
+partial def withFields {α} [Inhabited α] (I : Name) (ctorTy : Expr) (X : Option Expr)
+    (k : Array Expr → Option Nat → MetaM α) : MetaM α :=
+  let rec go (ty : Expr) (fs : Array Expr) (p : Option Nat) : MetaM α := do
+    match ty with
+    | .forallE n d b bi =>
+      let isRec := d.getAppFn.isConstOf I
+      if isRec && p.isSome then throwError "more than one recursive argument"
+      if !isRec && (d.find? (·.isConstOf I)).isSome then
+        throwError "a recursive occurrence that is not an argument"
+      let d' := match isRec, X with
+        | true, some X => X
+        | _, _ => d
+      withLocalDecl n bi d' fun x => do
+        if let some q := p then
+          if d.containsFVar fs[q]!.fvarId! then throwError "a field depends on the recursive argument"
+        go (b.instantiate1 x) (fs.push x) (if isRec then some fs.size else p)
+    | _ => k fs p
+  go ctorTy #[] none
+
+/-- Is `I` such a type? -/
+def isLinearRec (I : Name) : MetaM Bool := do
+  let .inductInfo ind ← getConstInfo I | return false
+  if ind.numIndices != 0 || !ind.isRec || ind.all.length != 1 || ind.isNested || ind.isUnsafe then
+    return false
+  if I == ``Nat then return false    -- there as it is
+  let ok ← forallTelescope ind.type fun ps r => do
+    if !(r.isSort && r.sortLevel!.isNeverZero) then return false
+    try
+      for c in ind.ctors do
+        let ci ← getConstInfo c
+        withFields I (← instantiateForall ci.type ps) none fun _ _ => pure ()
+      return true
+    catch _ => return false
+  return ok
+
+/-- The selector of a sum: `sels[j] = fun n => ` the type of what goes with the number `n + j`,
+    for the summands `Ls` (already lifted to `Sort s`); nothing goes with other numbers. -/
+def sumSels (s : Level) (Ls : Array Expr) : MetaM (Array Expr) := do
+  let nat := mkConst ``Nat
+  let junk := mkApp (.const ``PULift [s, Level.zero]) (mkConst ``False)
+  let mut fns := #[mkLambda `n .default nat junk]
+  for i in [0:Ls.size] do
+    let j := Ls.size - 1 - i
+    let next := fns[0]!
+    let f ← withLocalDeclD `n nat fun n => do
+      let sc ← withLocalDeclD `m nat fun m => withLocalDeclD `ih (mkSort s) fun ih =>
+        mkLambdaFVars #[m, ih] (mkApp next m).headBeta
+      mkLambdaFVars #[n]
+        (mkApp4 (.const ``Nat.rec [Level.succ s]) (mkLambda `n .default nat (mkSort s)) Ls[j]! sc n)
+    fns := #[f] ++ fns
+  return fns
+
+/-- By cases on the number of a sum: `fun n (x : sels[0] n) => _ : goal n x`, from
+    `branch j x : goal j x` for `x : Ls[j]`. -/
+def sumElim (Ls sels : Array Expr) (goal : Expr → Expr → Expr)
+    (branch : Nat → Expr → MetaM Expr) : MetaM Expr := do
+  let nat := mkConst ``Nat
+  let nc := Ls.size
+  let mut r ← withLocalDeclD `n nat fun n =>
+    withLocalDeclD `x (mkApp sels[nc]! n).headBeta fun x => do
+      let mot ← withLocalDeclD `h (mkConst ``False) fun h =>
+        mkLambdaFVars #[h] (goal (succs nc n) x)
+      mkLambdaFVars #[n, x] (← mkAppM ``False.rec #[mot, .proj ``PULift 0 x])
+  for i in [0:nc] do
+    let j := nc - 1 - i
+    let next := r
+    let g ← withLocalDeclD `n nat fun n =>
+      withLocalDeclD `x (mkApp sels[j]! n).headBeta fun x => do
+        mkLambdaFVars #[n] (← mkForallFVars #[x] (goal (succs j n) x))
+    r ← withLocalDeclD `n nat fun n => do
+      let z ← withLocalDeclD `x Ls[j]! fun x => do mkLambdaFVars #[x] (← branch j x)
+      let sc ← withLocalDeclD `m nat fun m => withLocalDeclD `ih (mkApp g m).headBeta fun ih =>
+        mkLambdaFVars #[m, ih] (mkApp next m).headBeta
+      mkLambdaFVars #[n] (← mkAppOptM ``Nat.rec #[some g, some z, some sc, some n])
+  return r
+
+/-- The implementation of a type that is recursive in one argument. -/
+def implLinearRec (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let np := ind.numParams
+  let lvls := ind.levelParams
+  let ctors ← ind.ctors.toArray.mapM getConstInfo
+  let recName := mkRecName I
+  let names : NameSet := ind.ctors.foldl (·.insert ·) (({} : NameSet).insert I |>.insert recName)
+  let imp := toImpl names
+  let nat := mkConst ``Nat
+  let zero := mkConst ``Nat.zero
+  let s ← forallTelescope ind.type fun _ r => return r.sortLevel!
+  let sortS := mkSort s
+  let lift (F : Expr) : MetaM Expr := do return mkApp (.const ``PULift [s, ← getLevel F]) F
+  let up (L x : Expr) : Expr := mkApp2 (.const ``PULift.up L.getAppFn.constLevels!) L.appArg! x
+  let dpair (sel : Expr) := mkApp2 (.const ``ImplAux.DPair [Level.one, s]) nat sel
+  let dmk (sel n x : Expr) := mkApp4 (.const ``ImplAux.DPair.mk [Level.one, s]) nat sel n x
+  -- which constructors have a recursive argument, at which position
+  let recPos ← forallTelescope ind.type fun ps _ =>
+    ctors.mapM fun c => do
+      withFields I (← instantiateForall c.type ps) none fun _ p => pure p
+  let baseIdx := (Array.range ctors.size).filter fun j => recPos[j]!.isNone
+  let recIdx := (Array.range ctors.size).filter fun j => recPos[j]!.isSome
+  -- the summands: for the constructors without a recursive argument, and for the others with X
+  let baseLs (ps : Array Expr) : MetaM (Array Expr) :=
+    baseIdx.mapM fun j => do
+      withFields I (← instantiateForall ctors[j]!.type ps) none fun fs _ => do lift (← tupleTy fs)
+  let recLs (ps : Array Expr) (X : Expr) : MetaM (Array Expr) :=
+    recIdx.mapM fun j => do
+      withFields I (← instantiateForall ctors[j]!.type ps) (some X) fun fs _ => do lift (← tupleTy fs)
+  -- the sum of the constructors with a recursive argument, as a function of X
+  let recSel (ps : Array Expr) (X : Expr) : MetaM Expr := do
+    return (← sumSels s (← recLs ps X))[0]!
+  -- V
+  let mkV (ps : Array Expr) : MetaM Expr := do
+    let selB := (← sumSels s (← baseLs ps))[0]!
+    let sc ← withLocalDeclD `m nat fun m => withLocalDeclD `ih sortS fun ih => do
+      mkLambdaFVars #[m, ih] (dpair (← recSel ps ih))
+    withLocalDeclD `n nat fun n =>
+      mkLambdaFVars #[n]
+        (mkApp4 (.const ``Nat.rec [Level.succ s]) (mkLambda `n .default nat sortS) (dpair selB) sc n)
+  -- the type
+  let tyVal ← forallTelescope ind.type fun ps _ => do
+    mkLambdaFVars ps (dpair (← mkV ps))
+  addDef (implName I) lvls ind.type tyVal
+  -- the constructors
+  for j in [0:ctors.size] do
+    let c := ctors[j]!
+    let .ctorInfo cv := c | throwError "not a constructor: {c.name}"
+    let ty := imp c.type
+    let val ← forallBoundedTelescope ty (some (np + cv.numFields)) fun xs _ => do
+      let ps := xs.extract 0 np
+      let fs := xs.extract np xs.size
+      let V ← mkV ps
+      match recPos[j]! with
+      | none =>
+        let Ls ← baseLs ps
+        let sels ← sumSels s Ls
+        let k := baseIdx.idxOf j
+        let x := up Ls[k]! (← tupleVal fs)
+        mkLambdaFVars xs (dmk V zero (dmk sels[0]! (succs k zero) x))
+      | some p =>
+        let r := fs[p]!
+        let depth := Expr.proj ``ImplAux.DPair 0 r
+        let X := (mkApp V depth).headBeta
+        let Ls ← recLs ps X
+        let sels ← sumSels s Ls
+        let k := recIdx.idxOf j
+        -- the tuple, with the value of the recursive argument in its place
+        let tup ← withFields I (← instantiateForall c.type ps) (some X) fun fs' _ => do
+          let t ← tupleVal fs'
+          return t.replaceFVars fs' (fs.set! p (.proj ``ImplAux.DPair 1 r))
+        let x := up Ls[k]! tup
+        mkLambdaFVars xs (dmk V (mkApp (mkConst ``Nat.succ) depth) (dmk sels[0]! (succs k zero) x))
+    addDef (implName c.name) c.levelParams ty val
+  -- `rec`
+  let rc ← getConstInfo recName
+  let rty := imp rc.type
+  let rval ← forallBoundedTelescope rty (some (np + 1 + ctors.size + 1)) fun xs _ => do
+    let ps := xs.extract 0 np
+    let motive := xs[np]!
+    let mins := xs.extract (np + 1) (np + 1 + ctors.size)
+    let t := xs[np + 1 + ctors.size]!
+    let V ← mkV ps
+    let Lb ← baseLs ps
+    let selsB ← sumSels s Lb
+    -- `fun n => (v : V n) → motive ⟨n, v⟩`
+    let G ← withLocalDeclD `n nat fun n =>
+      withLocalDeclD `v (mkApp V n).headBeta fun v => do
+        mkLambdaFVars #[n] (← mkForallFVars #[v] (mkApp motive (dmk V n v)))
+    -- depth zero
+    let zeroBr ← withLocalDeclD `v (dpair selsB[0]!) fun v => do
+      let e ← sumElim Lb selsB
+        (fun tag x => mkApp motive (dmk V zero (dmk selsB[0]! tag x)))
+        (fun k x => do
+          let .ctorInfo cv := ctors[baseIdx[k]!]! | throwError "not a constructor"
+          return mkAppN mins[baseIdx[k]!]! (tupleProjs cv.numFields (.proj ``PULift 0 x)))
+      mkLambdaFVars #[v]
+        (mkApp2 e (.proj ``ImplAux.DPair 0 v) (.proj ``ImplAux.DPair 1 v)).headBeta
+    -- depth `m + 1`
+    let succBr ← withLocalDeclD `m nat fun m =>
+      withLocalDeclD `ih (mkApp G m).headBeta fun ih => do
+        let X := (mkApp V m).headBeta
+        let Lr ← recLs ps X
+        let selsR ← sumSels s Lr
+        let sm := mkApp (mkConst ``Nat.succ) m
+        withLocalDeclD `v (dpair selsR[0]!) fun v => do
+          let e ← sumElim Lr selsR
+            (fun tag x => mkApp motive (dmk V sm (dmk selsR[0]! tag x)))
+            (fun k x => do
+              let j := recIdx[k]!
+              let .ctorInfo cv := ctors[j]! | throwError "not a constructor"
+              let p := recPos[j]!.get!
+              let flds := tupleProjs cv.numFields (.proj ``PULift 0 x)
+              let tail := flds[p]!
+              return mkApp (mkAppN mins[j]! (flds.set! p (dmk V m tail))) (mkApp ih tail))
+          mkLambdaFVars #[m, ih, v]
+            (mkApp2 e (.proj ``ImplAux.DPair 0 v) (.proj ``ImplAux.DPair 1 v)).headBeta
+    let e ← mkAppOptM ``Nat.rec #[some G, some zeroBr, some succBr, some (.proj ``ImplAux.DPair 0 t)]
+    mkLambdaFVars xs (mkApp e (.proj ``ImplAux.DPair 1 t))
+  addDef (implName recName) rc.levelParams rty rval
+  implIotaEqs I
 
 /-! Inductive predicates -/
 
@@ -556,6 +802,12 @@ def prepare (roots : List Name) : MetaM (List Name) := do
       else if ← isSumType n then
         let env ← getEnv
         try implSumType n
+        catch e =>
+          setEnv env
+          logWarning m!"no implementation generated for {n}: {e.toMessageData}"
+      else if ← isLinearRec n then
+        let env ← getEnv
+        try implLinearRec n
         catch e =>
           setEnv env
           logWarning m!"no implementation generated for {n}: {e.toMessageData}"
