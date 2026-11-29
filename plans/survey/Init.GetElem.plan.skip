@@ -28,6 +28,7 @@ GetElem.mk.noConfusion
 GetElem.recOn
 GetElem?.casesOn
 GetElem?.ctorIdx
+outOfBounds
 GetElem?.noConfusionType
 GetElem?.noConfusion
 GetElem?.mk.noConfusion
@@ -42,3 +43,5 @@ decidableGetElem?.congr_simp
 getElem_congr
 getElem_congr_coll
 getElem_congr_idx
+instGetElem?OfGetElemOfDecidable
+outOfBounds_eq_default

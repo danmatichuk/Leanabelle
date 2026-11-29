@@ -35,6 +35,11 @@
     then rewrites with the equation, and does not unfold the implementation. These theorems
     are taken first in their module, like the equations of the operations.
 
+    Acc, with Acc.intro and Acc.rec, is in the model by itself (CIC_Acc, CIC_Acc_Port): the
+    three declarations and the equation for the recursor (ImplAux.Iota.Acc.intro, whose proof
+    is not checked: the equation holds in the model) are a link of their own (inv_acc), and
+    the equation is then recorded as a rule like the others.
+
     The axiom propext, and funext (which Lean proves from quotients, that the model does not
     have), are added as axioms, each in a link of its own, with the proof that the statement
     holds in the model (CIC_Axioms).
@@ -130,6 +135,7 @@ datatype cand =
   | CThm of string * string list * term * term
   | CAx of string * string list * term
   | CStmt of string * string list * term
+  | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
   | CRule of string * int * string * int * string * string list
       (*as ERule; and all the equations of the constant: it is not unfolded once it has a
         rule, and the equations are proved by unfolding it*)
@@ -141,6 +147,7 @@ fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CThm (c, _, _, _)) = c
   | cand_name (CAx (c, _, _)) = c
   | cand_name (CStmt (c, _, _)) = c
+  | cand_name (CAcc _) = "Acc"
   | cand_name (CRule (_, _, _, _, E, _)) = "rule:" ^ E
   | cand_name (COps _) = "(operations on natural numbers)";
 
@@ -149,12 +156,14 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CThm (_, _, ty, v)) = [ty, v]
   | cand_terms (CAx (_, _, ty)) = [ty]
   | cand_terms (CStmt (_, _, ty)) = [ty]
+  | cand_terms (CAcc (a, b, c, d)) = [a, b, c, d]
   | cand_terms (CRule _) = []
   | cand_terms (COps _) = [];
 
 (*what is a link of its own*)
 fun is_axiom (CAx _) = true
   | is_axiom (COps _) = true
+  | is_axiom (CAcc _) = true
   | is_axiom _ = false;
 
 (*the names that a candidate refers to apart from those in its terms*)
@@ -190,6 +199,13 @@ fun rule_of name ty =
         | _ => [])
     | _ => [])
   end;
+
+val acc_names = ["Acc", "Acc.intro", "Acc.rec", "ImplAux.Iota.Acc.intro"];
+
+(*the names that a candidate declares*)
+fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
+  | cand_names (CAcc _) = acc_names
+  | cand_names c = [cand_name c];
 
 val natop_prefix = "ImplAux.NatOp.";
 fun is_natop_eq c = String.isPrefix natop_prefix (cand_name c);
@@ -250,11 +266,18 @@ fun candidates (consts: Lean_Exec.const list) =
           | SOME (Lean_Exec.Opaq v) => other v
           | _ => plain name c)
         end;
-    val cands = map_filter cand consts;
+    (*Acc: the four declarations together; the equation is not a theorem to check*)
+    val acc =
+      (case map (Option.map #ty o Symtab.lookup tab) acc_names of
+        [SOME a, SOME b, SOME c, SOME d] => [CAcc (a, b, c, d)]
+      | _ => []);
+    val cands0 = map_filter cand consts;
+    val cands =
+      acc @ (if null acc then cands0 else filter_out (fn c => cand_name c = List.last acc_names) cands0);
     val rules =
       maps (fn CThm (name, _, ty, _) =>
           if String.isPrefix iota_prefix name then rule_of name ty else []
-        | _ => []) cands;
+        | _ => []) cands0;
     fun siblings R =
       map_filter (fn CRule (R', _, _, _, E, _) => if R' = R then SOME E else NONE | _ => NONE) rules;
   in
@@ -275,9 +298,7 @@ fun sort_cands cands =
           | NONE => I)
       | add_names (f $ x) = add_names f #> add_names x
       | add_names _ = I;
-    fun own (c as CStruct (name, ctor, _, _, _, _, _)) = [(name, c), (ctor, c)]
-      | own c = [(cand_name c, c)];
-    val tab = Symtab.make (maps own cands);
+    val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands);
     fun visit c (seen, acc) =
       if Symtab.defined seen (cand_name c) then (seen, acc)
       else
@@ -426,9 +447,6 @@ fun cand_refs c =
       | add_names (f $ x) = add_names f #> add_names x
       | add_names _ = I;
   in Symtab.keys (fold add_names (cand_terms c) Symtab.empty) @ cand_extra c end;
-
-fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
-  | cand_names c = [cand_name c];
 
 (*Without proofs: theorems as statements, and only what can be referred to from outside, that
   is the candidates with public names and what their terms (now without proofs) refer to.*)
@@ -810,11 +828,44 @@ fun try_natops name eqs (st as {lthy, ...}: state) =
         (log lthy ("operations on natural numbers are not established here: " ^
            (case exn of ERROR msg => msg | _ => Runtime.exn_message exn)); st));
 
+(*Acc, as the next link of the chain*)
+fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv}, count, kept, left, lthy}: state) =
+  let
+    fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
+    val thy0 = Proof_Context.theory_of lthy;
+    val senvT = \<^typ>\<open>senv\<close>;
+    val modelT = \<^typ>\<open>model\<close>;
+    val env' = Const (Sign.full_name thy0 (Binding.name (nm "env")), senvT);
+    val model' = Const (Sign.full_name thy0 (Binding.name (nm "model")), modelT);
+    val args = map tm [tA, tI, tR, tE];
+    val defs =
+      [(Binding.name (nm "env"), senvT, list_comb (\<^Const>\<open>ext_acc for env\<close>, args)),
+       (Binding.name (nm "model"), modelT, \<^Const>\<open>add_acc for model\<close>)];
+    fun define_all thy =
+      let
+        val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) defs) thy;
+        val (eqs, thy2) = thy1 |> fold_map (fn (b, T, rhs) =>
+          Global_Theory.add_def
+            (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) defs;
+      in (eqs, Code.declare_default_eqns_global [(hd eqs, true)] thy2) end;
+    val (eqs, lthy1) = lthy |> Local_Theory.background_theory_result define_all ||> reinit;
+    val [env_def, model_def] = map (Thm.transfer' lthy1) eqs;
+    val ok =
+      Goal.prove lthy1 [] []
+        (HOLogic.mk_Trueprop (list_comb (\<^Const>\<open>acc_ok for env\<close>, args)))
+        (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
+    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_acc} OF [inv, ok]);
+  in
+    {chain = {env = env', model = model', inv = inv'}, count = count + 1,
+     kept = kept + 1, left = left, lthy = lthy1}: state
+  end;
+
 (*the batches up to an axiom together, then the axiom*)
 fun process name skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
       | is_ax [COps _] = true
+      | is_ax [CAcc _] = true
       | is_ax _ = false;
     fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
@@ -824,7 +875,17 @@ fun process name skip search seconds batches st =
           else
             (log lthy ("axiom " ^ c ^ " cannot be justified here, left out");
              {chain = chain, count = count, kept = kept, left = c :: left, lthy = lthy}));
+    fun acc x (st as {chain, count, kept, left, lthy}: state) =
+      (case Exn.result (commit_acc name x) st of
+        Exn.Res st' => (log lthy "Acc"; st')
+      | Exn.Exn exn =>
+          if Exn.is_interrupt exn then Exn.reraise exn
+          else
+            (log lthy ("Acc is not added: " ^
+               (case exn of ERROR msg => msg | _ => Runtime.exn_message exn));
+             {chain = chain, count = count, kept = kept, left = "Acc" :: left, lthy = lthy}));
     fun go [] st = st
+      | go ([CAcc x] :: rest) st = go rest (acc x st)
       | go ([CAx ax] :: rest) st = go rest (axiom ax st)
       | go ([COps eqs] :: rest) st = go rest (try_natops name eqs st)
       | go bs st =

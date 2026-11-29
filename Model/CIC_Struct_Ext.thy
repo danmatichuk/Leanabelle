@@ -671,12 +671,20 @@ definition ok_ax :: "senv \<Rightarrow> adecl \<Rightarrow> bool" where
   "ok_ax C d = (case d of (c, ps, ty) \<Rightarrow>
      s_const C c = None \<and> list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts ty))"
 
-theorem inv_ax:
+text \<open>
+  A constant with a given value, which lies in the type that is declared for it: for what the
+  model has by itself, like \<open>Acc\<close> (\<open>CIC_Acc\<close>).
+\<close>
+definition add_val :: "model \<Rightarrow> name \<Rightarrow> (nat list \<Rightarrow> V) \<Rightarrow> model" where
+  "add_val M c f = M\<lparr>m_const := (m_const M)(c := f)\<rparr>"
+
+theorem inv_val:
   assumes inv: "inv M C" and ok: "ok_ax C (c, ps, ty)"
-    and holds: "\<And>\<sigma> \<rho>. 0 \<in> elts (sem M \<sigma> \<rho> ty)"
-  shows "inv (add_ax M (c, ps, ty)) (ext_ax C (c, ps, ty))"
+    and val: "\<And>us \<sigma> \<rho>. length us = length ps \<Longrightarrow>
+      f (map (evalL \<sigma>) us) \<in> elts (sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> ty)"
+  shows "inv (add_val M c f) (ext_ax C (c, ps, ty))"
 proof -
-  let ?M = "add_ax M (c, ps, ty)" and ?C = "ext_ax C (c, ps, ty)"
+  let ?M = "add_val M c f" and ?C = "ext_ax C (c, ps, ty)"
   from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
     and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
@@ -685,7 +693,7 @@ proof -
     by (auto simp: ok_ax_def list_all_iff)
   have nb: "c \<notin> base_names" using base_declared[OF be] new by blast
   have mc: "m_const ?M x = m_const M x" if "s_const C x \<noteq> None" for x
-    using that new by (auto simp: add_ax_def)
+    using that new by (auto simp: add_val_def)
   have sc: "s_const ?C x = s_const C x" if "s_const C x \<noteq> None" for x
     using that new by (auto simp: ext_ax_def)
   have sco: "s_const ?C x = Some y \<Longrightarrow> x \<noteq> c \<Longrightarrow> s_const C x = Some y" for x y
@@ -696,13 +704,13 @@ proof -
   have sd: "s_defn ?C = s_defn C" and ss: "s_struct ?C = s_struct C" by (simp_all add: ext_ax_def)
   have same: "sem ?M \<sigma> \<rho> t = sem M \<sigma> \<rho> t"
     if "\<And>x. x \<in> list.set (tconsts t) \<Longrightarrow> s_const C x \<noteq> None" for \<sigma> \<rho> t
-    by (rule sem_cong1) (use that mc in \<open>auto simp: add_ax_def\<close>)
+    by (rule sem_cong1) (use that mc in \<open>auto simp: add_val_def\<close>)
 
   from nb have ne: "c \<noteq> (Name STR ''Nat'')" "c \<noteq> (Name STR ''Nat.zero'')" "c \<noteq> (Name STR ''Nat.succ'')" "c \<noteq> (Name STR ''Nat.rec'')"
       "c \<noteq> (Name STR ''Eq'')" "c \<noteq> (Name STR ''Eq.refl'')" "c \<noteq> (Name STR ''Eq.rec'')"
     by (simp_all add: base_names_def)
   have bv': "base_vals ?M"
-    using bv ne by (simp add: base_vals_def add_ax_def)
+    using bv ne by (simp add: base_vals_def add_val_def)
 
   have ht: "has_type ?C b qs e" if "has_type C b qs e" for b qs e
     using that sc[of b] by (auto simp: has_type_def)
@@ -760,9 +768,9 @@ proof -
     show "m_const ?M x (map (evalL \<sigma>) us) \<in> elts (sem ?M ?\<sigma> \<rho> \<tau>)"
     proof (cases "x = c")
       case True
-      with a scc have eq: "\<tau> = ty" by simp
-      from holds[of ?\<sigma> \<rho>] same[of ty ?\<sigma> \<rho>] cty True eq show ?thesis
-        by (simp add: add_ax_def)
+      with a scc have eq: "\<tau> = ty" "qs = ps" by simp_all
+      from val[of us \<sigma> \<rho>] a(3) same[of ty ?\<sigma> \<rho>] cty True eq show ?thesis
+        by (simp add: add_val_def)
     next
       case False
       from sco[OF a(1) False] have x: "s_const C x = Some (qs, \<tau>)" .
@@ -792,12 +800,21 @@ proof -
   proof (rule structs_ok_agree)
     fix x assume "s_const C x \<noteq> None"
     then show "m_const ?M x = m_const M x" "s_const ?C x = s_const C x" by (rule mc, rule sc)
-  qed (simp_all add: add_ax_def ext_ax_def)
+  qed (simp_all add: add_val_def ext_ax_def)
   have no': "natops_ok ?M ?C"
-    by (rule natops_ok_agree[OF no]) (use new in \<open>auto simp: add_ax_def ext_ax_def\<close>)
+    by (rule natops_ok_agree[OF no]) (use new in \<open>auto simp: add_val_def ext_ax_def\<close>)
   from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
 
 
+qed
+
+theorem inv_ax:
+  assumes inv: "inv M C" and ok: "ok_ax C (c, ps, ty)"
+    and holds: "\<And>\<sigma> \<rho>. 0 \<in> elts (sem M \<sigma> \<rho> ty)"
+  shows "inv (add_ax M (c, ps, ty)) (ext_ax C (c, ps, ty))"
+proof -
+  have "add_ax M (c, ps, ty) = add_val M c (\<lambda>_. 0)" by (simp add: add_ax_def add_val_def)
+  with inv_val[OF inv ok, of "\<lambda>_. 0"] holds show ?thesis by simp
 qed
 
 lemma inv_ax':

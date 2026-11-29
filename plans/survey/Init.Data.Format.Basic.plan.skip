@@ -63,6 +63,7 @@ _private.Init.Data.Format.Basic.0.Std.Format.State.rec
 _private.Init.Data.Format.Basic.0.Std.Format.State.casesOn
 _private.Init.Data.Format.Basic.0.Std.Format.instMonadPrettyFormatStateMState.match_1
 _private.Init.Data.Format.Basic.0.Std.Format.State.column
+_private.Init.Data.Format.Basic.0.Std.Format.instMonadPrettyFormatStateMState
 _private.Init.Data.Format.Basic.0.Std.Format.State.out
 ImplAux.Iota.Std.Format.FlattenBehavior.fill
 ImplAux.Iota.Std.Format.FlattenAllowability.disallow

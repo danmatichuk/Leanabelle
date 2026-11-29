@@ -1,5 +1,5 @@
 theory CIC_Module
-  imports CIC_Axioms CIC_Wire
+  imports CIC_Axioms CIC_Wire CIC_Acc_Port
 begin
 
 text \<open>Lean modules as a chain of environments, each compiled once (\<open>lean_module.ML\<close>).\<close>

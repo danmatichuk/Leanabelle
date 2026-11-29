@@ -200,6 +200,17 @@ theorem pow_succ (n m : Nat) : Nat.pow n (Nat.succ m) = Nat.mul (Nat.pow n m) n 
 
 end ImplAux.NatOp
 
+/-- How `Acc.rec` computes. `Acc` is not implemented: the Isabelle side has it in its model
+    (`Model/CIC_Acc.thy`), where this equation holds; it is taken as a rule there (`s_rule`)
+    without its proof being checked. -/
+theorem ImplAux.Iota.Acc.intro.{u_1, u} {α : Sort u} {r : α → α → Prop}
+    {motive : (a : α) → Acc r a → Sort u_1}
+    (intro : (x : α) → (h : ∀ (y : α), r y x → Acc r y) →
+      ((y : α) → (a : r y x) → motive y (h y a)) → motive x (Acc.intro x h))
+    (x : α) (h : ∀ (y : α), r y x → Acc r y) :
+    @Acc.rec α r motive intro x (Acc.intro x h) =
+      intro x h (fun y a => @Acc.rec α r motive intro y (h y a)) := rfl
+
 /-- The equations, with the constant whose module they are exported with. -/
 def natOpEqs : List (Lean.Name × List Lean.Name) :=
   [(``Nat.add, [``ImplAux.NatOp.add_zero, ``ImplAux.NatOp.add_succ]),

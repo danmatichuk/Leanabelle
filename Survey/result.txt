@@ -1,10 +1,8 @@
-modules 55, declarations 9906, accessible 8096, kept 6217, left out 1879 (causes 61)
+modules 55, declarations 9906, accessible 8096, kept 6381, left out 1715 (causes 37)
 
 class of cause                            causes   blocked   only by
-inductive type: recursive                      4      1538      1329
-over the size limit                            1       246        99
-rejected: def                                 26       220        48
-no result in time                             20        99        45
+inductive type: recursive                      4      1538      1471
+no result in time                             23       146        81
 quot                                           4        49        46
 inductive type: no constructor                 1         9         9
 axiom                                          2         3         1
@@ -12,53 +10,50 @@ rejected: thm                                  1         3         0
 rec of a kept type                             2         0         0
 
 largest causes (declarations blocked; of these, blocked by nothing else)
-  712   697  Lean.ParserDescr                             inductive type: recursive  [Init.Prelude]
-  574   399  Lean.Syntax                                  inductive type: recursive  [Init.Prelude]
-  246    99  Lean.Name.rec                                over the size limit  [Init.Prelude]
-  185   158  Std.Format                                   inductive type: recursive  [Init.Data.Format.Basic]
-  122    31  String.instInhabited                         rejected: def  [Init.Data.String.Bootstrap]
+  712   712  Lean.ParserDescr                             inductive type: recursive  [Init.Prelude]
+  574   518  Lean.Syntax                                  inductive type: recursive  [Init.Prelude]
+  185   166  Std.Format                                   inductive type: recursive  [Init.Data.Format.Basic]
    71    71  Acc                                          inductive type: recursive  [Init.WF]
-   66     0  Lean.identKind                               rejected: def  [Init.Prelude]
-   60     0  Lean.nullKind                                rejected: def  [Init.Prelude]
-   59     3  String.singleton                             rejected: def  [Init.Data.String.Bootstrap]
    48     4  Quot                                         quot  [Init.Prelude]
-   47     4  instInhabitedRaw_1                           rejected: def  [Init.Prelude]
+   48    10  _private.Init.Meta.Defs.0.Lean.Name.getRoot._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
+   42     4  _private.Init.Meta.Defs.0.Lean.Name.Internal.Meta.toStringWithToken.maybePseudoSyntax._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
    38     0  Quot.mk                                      quot  [Init.Prelude]
+   37     3  _private.Init.Meta.Defs.0.Lean.Name.isInaccessibleUserName._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
    26     2  _private.Init.Meta.Defs.0.Lean.Syntax.getTrailingSize._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
    21     0  Quot.lift                                    quot  [Init.Prelude]
-   17     0  Lean.numLitKind                              rejected: def  [Init.Prelude]
-   17     3  List.get?Internal._sparseCasesOn_1           no result in time  [Init.GetElem]
-   12     0  Lean.strLitKind                              rejected: def  [Init.Prelude]
+   17    16  List.get?Internal._sparseCasesOn_1           no result in time  [Init.GetElem]
    12     0  _private.Init.Data.Format.Basic.0.Std.Format.joinSep._sparseCasesOn_1 no result in time  [Init.Data.Format.Basic]
     9     9  PEmpty                                       inductive type: no constructor  [Init.Prelude]
-    7     0  Lean.nameLitKind                             rejected: def  [Init.Prelude]
     7     1  _private.Init.Data.Repr.0.List.repr._sparseCasesOn_1 no result in time  [Init.Data.Repr]
-    6     0  Lean.charLitKind                             rejected: def  [Init.Prelude]
-    6     6  Lean.Meta.TransparencyMode.ctorElim          no result in time  [Init.MetaTypes]
     6     1  _private.Init.Meta.Defs.0.Substring.Raw.toName._sparseCasesOn_3 no result in time  [Init.Meta.Defs]
     6     2  _private.Init.Meta.Defs.0.Lean.Syntax.getTrailingSize._sparseCasesOn_2 no result in time  [Init.Meta.Defs]
-    5     0  Lean.scientificLitKind                       rejected: def  [Init.Prelude]
     5     0  _private.Init.Data.Format.Basic.0.Std.Format.instBEqFlattenAllowability.beq._sparseCasesOn_1 no result in time  [Init.Data.Format.Basic]
-    4     0  Lean.maxRecDepthErrorMessage                 rejected: def  [Init.Prelude]
-    4     0  Lean.hexnumKind                              rejected: def  [Init.Prelude]
     4     4  DoResultPRBC.noConfusion                     no result in time  [Init.Core]
     4     4  List.unzip._f                                no result in time  [Init.Data.List.Basic]
-    4     3  Array.findSomeM?._sparseCasesOn_1            no result in time  [Init.Data.Array.Basic]
+    4     4  Array.findSomeM?._sparseCasesOn_1            no result in time  [Init.Data.Array.Basic]
     3     1  Classical.choice                             axiom  [Init.Prelude]
-    3     0  Lean.hygieneInfoKind                         rejected: def  [Init.Prelude]
-    3     0  Lean.interpolatedStrLitKind                  rejected: def  [Init.Prelude]
     3     3  DoResultSBC.noConfusion                      no result in time  [Init.Core]
     3     0  Quotient.lift₂._proof_1                      rejected: thm  [Init.Core]
     3     3  List.lookup._f                               no result in time  [Init.Data.List.Basic]
     3     0  _private.Init.Data.Format.Basic.0.Std.Format.instBEqFlattenAllowability.beq._sparseCasesOn_2 no result in time  [Init.Data.Format.Basic]
+    3     0  _private.Init.Meta.Defs.0.Lean.Name.eraseSuffix?._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
     3     0  _private.Init.Meta.Defs.0.Lean.Syntax.instBEqPreresolved.beq._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
+    3     0  _private.Init.Meta.Defs.0.Lean.Syntax.instBEqPreresolved.beq._sparseCasesOn_2 no result in time  [Init.Meta.Defs]
+    2     2  Lean.Name.hash._f                            no result in time  [Init.Prelude]
+    2     2  Lean.Meta.Occurrences.noConfusion            no result in time  [Init.MetaTypes]
+    2     0  _private.Init.Data.Format.Basic.0.Std.Format.FlattenAllowability.shouldFlatten._sparseCasesOn_1 no result in time  [Init.Data.Format.Basic]
+    2     2  _private.Init.Meta.Defs.0.Lean.Meta.Occurrences.isAll._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
+    1     0  Quot.ind                                     quot  [Init.Prelude]
+    0     0  ImplAux.DPair.rec                            rec of a kept type  [Init.Prelude]
+    0     0  sorryAx                                      axiom  [Init.Prelude]
+    0     0  Lean.Meta.CheckTactic.CheckGoalType.rec      rec of a kept type  [Init.Meta.Defs]
 
 module                             access   kept    out
-Init.Prelude                         2076   1721    355
+Init.Prelude                         2076   1794    282
 Init.Coe                              146    143      3
 Init.Notation                         147     20    127
 Init.Tactics                          278     46    232
-Init.SizeOf                           163    113     50
+Init.SizeOf                           163    123     40
 Init.Core                            1046    963     83
 Init.SimpLemmas                       165    165      0
 Init.Data.Zero                          9      9      0
@@ -83,25 +78,25 @@ Init.Data.List.Basic                  584    563     21
 Init.Data.ByteArray.Bootstrap          10     10      0
 Init.Data.BitVec.BasicAux               8      8      0
 Init.WF                               121     49     72
-Init.MetaTypes                        314    283     31
+Init.MetaTypes                        314    295     19
 Init.WFTactics                          6      0      6
 Init.Data.Nat.Div.Basic                78     78      0
 Init.Data.Nat.Bitwise.Basic            32     32      0
 Init.Data.Fin.Basic                    83     83      0
 Init.Data.UInt.BasicAux                76     76      0
 Init.Data.Char.Basic                   27     27      0
-Init.Data.String.Bootstrap             46     30     16
+Init.Data.String.Bootstrap             46     46      0
 Init.Control.State                     32     32      0
-Init.Data.Format.Basic                182     73    109
-Init.Data.Repr                        117     43     74
-Init.Data.ToString.Basic               46     32     14
-Init.Util                              17     13      4
-Init.GetElem                           96     46     50
+Init.Data.Format.Basic                182     74    108
+Init.Data.Repr                        117     49     68
+Init.Data.ToString.Basic               46     44      2
+Init.Util                              17     17      0
+Init.GetElem                           96     49     47
 Init.Data.List.ToArrayImpl              4      4      0
 Init.Data.Array.Set                     4      0      4
 Init.Data.Array.Basic                 278    218     60
 Init.Data.Array.GetLit                 21     21      0
-Init.Meta.Defs                        426    156    270
+Init.Meta.Defs                        426    183    243
 Init.Syntax                             3      0      3
 Init.Meta                              13      0     13
 Init.Conv                              68      1     67
@@ -111,5 +106,4 @@ Init.Data.Nat.MinMax                   32     32      0
 Init.Data.Nat.Dvd                      39     39      0
 
 rec of a kept type: ImplAux.DPair.rec, Lean.Meta.CheckTactic.CheckGoalType.rec
-rejected: def: String.instInhabited, Lean.identKind, Lean.nullKind, String.singleton, instInhabitedRaw_1, Lean.numLitKind, Lean.strLitKind, Lean.nameLitKind, Lean.charLitKind, Lean.scientificLitKind, Lean.maxRecDepthErrorMessage, Lean.hexnumKind, Lean.hygieneInfoKind, Lean.interpolatedStrLitKind, _private.Init.Meta.Defs.0.Lean.Syntax.decodeInterpStrLit, Lean.Syntax.decodeStrLit, Lean.fieldIdxKind, Lean.groupKind, Lean.interpolatedStrKind, Lean.instInhabitedNameGenerator.default, Lean.origin, Lean.choiceKind, instToStringBool, instToStringDecidable, instToStringPUnit, instToStringUnit
 rejected: thm: Quotient.lift₂._proof_1

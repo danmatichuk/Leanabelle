@@ -9,5 +9,9 @@ dbgStackTraceIf
 dbgTrace
 dbgTraceIfShared
 dbgTraceVal
+mkPanicMessage
+mkPanicMessageWithDecl
+panicWithPos
+panicWithPosWithDecl
 withPtrAddr
 withPtrEqDecEq
