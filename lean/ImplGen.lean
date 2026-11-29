@@ -151,6 +151,72 @@ def implPropStructure (S : Name) : MetaM Unit := do
   elim recName true
   if (← getEnv).contains casesName then elim casesName false
 
+/-- Is `S` a proposition with one constructor, all of whose fields are proofs, that is not
+    declared as a structure (like `WellFounded`)? It eliminates into every sort. -/
+def isPropSingle (S : Name) : MetaM Bool := do
+  let env ← getEnv
+  if (getStructureInfo? env S).isSome then return false
+  let .inductInfo ind ← getConstInfo S | return false
+  if ind.numIndices != 0 || ind.isRec || ind.ctors.length != 1 then return false
+  let ctor ← getConstInfo ind.ctors.head!
+  forallTelescope ind.type fun ps r => do
+    if !r.isProp then return false
+    forallTelescope (← instantiateForall ctor.type ps) fun fs _ =>
+      fs.allM fun f => do isProp (← inferType f)
+
+/-- Its implementation, as for a structure in `Prop`, but without projection functions: the
+    fields of a proof `t` are `t _ (fun fs => fsᵢ)`. -/
+def implPropSingle (S : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo S | throwError "not an inductive type: {S}"
+  let ctorName := ind.ctors.head!
+  let .ctorInfo ctor ← getConstInfo ctorName | throwError "not a constructor: {ctorName}"
+  let numFields := ctor.numFields
+  let lvls := ind.levelParams
+  let recName := mkRecName S
+  let casesName := mkCasesOnName S
+  let names : NameSet := (({} : NameSet).insert S).insert ctorName
+  let imp := toImpl names
+  -- the type: `fun ps => ∀ p : Prop, (fields → p) → p`
+  let tyVal ← forallTelescope ind.type fun ps _ => do
+    let ctorTy ← instantiateForall ctor.type ps
+    let body ← withLocalDeclD `p (mkSort Level.zero) fun p => do
+      let k ← forallTelescope ctorTy fun fs _ => mkForallFVars fs p
+      mkForallFVars #[p] (← mkArrow k p)
+    mkLambdaFVars ps body
+  addDef (implName S) lvls ind.type tyVal
+  -- the constructor: `fun ps fs p k => k fs`
+  let mkVal ← forallBoundedTelescope (imp ctor.type) (some (ind.numParams + numFields)) fun xs _ => do
+    let ps := xs.extract 0 ind.numParams
+    let fs := xs.extract ind.numParams xs.size
+    let ctorTy ← instantiateForall ctor.type ps
+    withLocalDeclD `p (mkSort Level.zero) fun p => do
+      let kTy ← forallTelescope ctorTy fun fs' _ => mkForallFVars fs' p
+      withLocalDeclD `k kTy fun k =>
+        mkLambdaFVars (xs ++ #[p, k]) (mkAppN k fs)
+  addDef (implName ctorName) lvls (imp ctor.type) mkVal
+  -- `rec` and `casesOn`: the minor premise at the fields of the proof
+  let imp' := toImpl (names.insert recName |>.insert casesName)
+  let elim (name : Name) (minorFirst : Bool) : MetaM Unit := do
+    let ci ← getConstInfo name
+    let ty := imp' ci.type
+    let val ← forallBoundedTelescope ty (some (ind.numParams + 3)) fun xs _ => do
+      let ps := xs.extract 0 ind.numParams
+      let (mk, t) :=
+        if minorFirst then (xs[ind.numParams + 1]!, xs[ind.numParams + 2]!)
+        else (xs[ind.numParams + 2]!, xs[ind.numParams + 1]!)
+      let ctorTy ← instantiateForall ctor.type ps
+      let args ← forallTelescope ctorTy fun fs _ => do
+        let mut projs : Array Expr := #[]
+        for i in [0:fs.size] do
+          let A := (← inferType fs[i]!).replaceFVars (fs.extract 0 i) projs
+          let k ← mkLambdaFVars fs fs[i]!
+          projs := projs.push (mkAppN t #[A, k])
+        return projs
+      mkLambdaFVars xs (mkAppN mk args)
+    addDef (implName name) ci.levelParams ty val
+  elim recName true
+  if (← getEnv).contains casesName then elim casesName false
+
 /-! Structures that are not in `Prop` -/
 
 /-- Is `S` an inductive type with one constructor, no indices and no recursion, not in `Prop`?
@@ -793,6 +859,12 @@ def prepare (roots : List Name) : MetaM (List Name) := do
     unless (← getEnv).contains (implName n) do
       if ← isPropStructure n then
         implPropStructure n
+      else if ← isPropSingle n then
+        let env ← getEnv
+        try implPropSingle n
+        catch e =>
+          setEnv env
+          logWarning m!"no implementation generated for {n}: {e.toMessageData}"
       else if ← isIndPred n then
         let env ← getEnv
         try implIndPred n

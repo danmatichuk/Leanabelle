@@ -259,6 +259,21 @@ result.
   - Survey with all of this: 6,217 of 8,096 accessible declarations kept. Left out: tree
     shaped and nested types (`Lean.ParserDescr`, `Lean.Syntax`, `Std.Format`: 1,471), `Acc`
     (71), quotients (49), time limits (99).
+  - `Acc` (`Model/CIC_Acc.thy`, `Port/CIC_Acc_Port.thy`): in the model by itself, as `Nat`
+    and `Eq` are. `Acc r x` is true if `x` is in the accessible part; `Acc.rec` is defined by
+    well-founded recursion over it (`accF`), lies in its type (`accrecV_mem`) and computes at
+    `Acc.intro` (`accrec_iota`). The three declarations and the equation for the recursor are
+    read from `export/acc.sexp` (`lean/AccDump.lean`); their interpretations are those types
+    (`interp_acc*_ty`), the equation holds (`acciota_holds`), and a valid model is extended
+    by them (`inv_acc`, with `inv_val`: a constant with a value that lies in its type). The
+    loader adds them as one link and records the equation as a rule; its proof (`rfl` in
+    Lean) is not checked, it holds in the model. `WellFounded` and other propositions with
+    one constructor that are not structures get implementations from
+    `ImplGen.implPropSingle`. Loaded on top of the chain, `Init.WF` keeps 121 of 124 with
+    proofs (`WellFounded.fix`, `WellFounded.fix_eq`, `Nat.strongRecOn`, the lexicographic
+    orders); it is not in the chain's theories yet.
+  - Survey after string literals: 6,381 of 8,096 kept. Timeouts that remain at a 10 s floor:
+    `_sparseCasesOn` helpers and `noConfusion` of the `DoResult` types (146 blocked).
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless

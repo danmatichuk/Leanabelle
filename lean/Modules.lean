@@ -50,6 +50,12 @@ def generate (ns : Array Name) : MetaM Unit := do
         let env ← getEnv
         try ImplGen.implPropStructure n
         catch _ => setEnv env
+      else if ← ImplGen.isPropSingle n then
+        let env ← getEnv
+        try ImplGen.implPropSingle n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
       else if ← ImplGen.isIndPred n then
         let env ← getEnv
         try ImplGen.implIndPred n
