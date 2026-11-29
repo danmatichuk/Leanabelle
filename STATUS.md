@@ -272,6 +272,12 @@ result.
     `ImplGen.implPropSingle`. Loaded on top of the chain, `Init.WF` keeps 121 of 124 with
     proofs (`WellFounded.fix`, `WellFounded.fix_eq`, `Nat.strongRecOn`, the lexicographic
     orders); it is not in the chain's theories yet.
+  - `PEmpty` (`Model/CIC_PEmpty.thy`, `Port/CIC_PEmpty_Port.thy`): no definition can stand in
+    for it, since it must be empty in every `Sort u`, `Prop` included. In the model it is the
+    empty set in every sort, and `PEmpty.rec` a function on the empty set (`inv_pempty`); the
+    two declarations are read from `export/pempty.sexp` (`lean/PEmptyDump.lean`) and the
+    loader adds them as one link (`commit_model_link`, shared with `Acc`). `casesOn`, `recOn`,
+    `noConfusion`, `PEmpty.elim` and two instances in `Init.Core` then check as definitions.
   - Survey after string literals: 6,381 of 8,096 kept. Timeouts that remain at a 10 s floor:
     `_sparseCasesOn` helpers and `noConfusion` of the `DoResult` types (146 blocked).
   - Environments in generated code (`Port/Code_Senv_Wire.thy`; the logic is unchanged). A

@@ -375,6 +375,8 @@ Option.some.inj
 Option.some.injEq
 Or.symm
 Or.comm
+PEmpty.elim.match_1
+PEmpty.elim
 PLift.ctorIdx
 PLift.up.inj
 PLift.up.injEq
@@ -902,6 +904,7 @@ instDecidableEqOfLawfulBEq.match_1
 not_eq_of_beq_eq_false
 instDecidableEqOfLawfulBEq._proof_1
 instDecidableEqOfLawfulBEq
+instDecidableEqPEmpty
 instDecidableEqPSigma.match_5
 instDecidableEqPSigma.match_3
 instDecidableEqPSigma.match_1
@@ -962,6 +965,7 @@ instNonemptyMProd
 instNonemptyPProd
 instNonemptyProd
 instSubsingletonEmpty
+instSubsingletonPEmpty
 instSubsingletonPUnit
 instSubsingletonProd
 instTransIff

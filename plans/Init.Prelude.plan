@@ -1,3 +1,4 @@
+PEmpty
 Add
 Add.rec
 Add.add
@@ -1504,6 +1505,10 @@ OrOp.noConfusion
 OrOp.mk.noConfusion
 OrOp.or
 OrOp.recOn
+PEmpty.casesOn
+PEmpty.noConfusionType
+PEmpty.noConfusion
+PEmpty.recOn
 PLift
 PLift.rec
 PLift.casesOn

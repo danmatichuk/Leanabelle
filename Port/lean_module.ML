@@ -147,6 +147,7 @@ datatype cand =
   | CAx of string * string list * term
   | CStmt of string * string list * term
   | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
+  | CPEmpty of term * term   (*the types of PEmpty, PEmpty.rec*)
   | CRule of string * int * string * int * string * string list
       (*as ERule; and all the equations of the constant: it is not unfolded once it has a
         rule, and the equations are proved by unfolding it*)
@@ -159,6 +160,7 @@ fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CAx (c, _, _)) = c
   | cand_name (CStmt (c, _, _)) = c
   | cand_name (CAcc _) = "Acc"
+  | cand_name (CPEmpty _) = "PEmpty"
   | cand_name (CRule (_, _, _, _, E, _)) = "rule:" ^ E
   | cand_name (COps _) = "(operations on natural numbers)";
 
@@ -168,6 +170,7 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CAx (_, _, ty)) = [ty]
   | cand_terms (CStmt (_, _, ty)) = [ty]
   | cand_terms (CAcc (a, b, c, d)) = [a, b, c, d]
+  | cand_terms (CPEmpty (a, b)) = [a, b]
   | cand_terms (CRule _) = []
   | cand_terms (COps _) = [];
 
@@ -175,6 +178,7 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
 fun is_axiom (CAx _) = true
   | is_axiom (COps _) = true
   | is_axiom (CAcc _) = true
+  | is_axiom (CPEmpty _) = true
   | is_axiom _ = false;
 
 (*the names that a candidate refers to apart from those in its terms*)
@@ -212,10 +216,12 @@ fun rule_of name ty =
   end;
 
 val acc_names = ["Acc", "Acc.intro", "Acc.rec", "ImplAux.Iota.Acc.intro"];
+val pempty_names = ["PEmpty", "PEmpty.rec"];
 
 (*the names that a candidate declares*)
 fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
   | cand_names (CAcc _) = acc_names
+  | cand_names (CPEmpty _) = pempty_names
   | cand_names c = [cand_name c];
 
 val natop_prefix = "ImplAux.NatOp.";
@@ -282,9 +288,15 @@ fun candidates (consts: Lean_Exec.const list) =
       (case map (Option.map #ty o Symtab.lookup tab) acc_names of
         [SOME a, SOME b, SOME c, SOME d] => [CAcc (a, b, c, d)]
       | _ => []);
+    (*PEmpty: the type and its recursor together*)
+    val pempty =
+      (case map (Option.map #ty o Symtab.lookup tab) pempty_names of
+        [SOME a, SOME b] => [CPEmpty (a, b)]
+      | _ => []);
     val cands0 = map_filter cand consts;
     val cands =
-      acc @ (if null acc then cands0 else filter_out (fn c => cand_name c = List.last acc_names) cands0);
+      acc @ pempty @
+        (if null acc then cands0 else filter_out (fn c => cand_name c = List.last acc_names) cands0);
     val rules =
       maps (fn CThm (name, _, ty, _) =>
           if String.isPrefix iota_prefix name then rule_of name ty else []
@@ -982,8 +994,22 @@ fun try_natops name eqs (st as {lthy, ...}: state) =
         (log lthy ("operations on natural numbers are not established here: " ^
            (case exn of ERROR msg => msg | _ => Runtime.exn_message exn)); st));
 
-(*Acc, as the next link of the chain*)
-fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
+(*What the model has by itself (Acc, PEmpty), as the next link of the chain: the constants
+  that extend the environment and the model, what is checked, the theorems that the model stays
+  valid and that the environment is the one of the compiled base, and the compiled entries.*)
+type model_link =
+  {ext: term, add: term, ok: term, inv_ext: thm, wenv_ext: thm, wires: term};
+
+val acc_link: model_link =
+  {ext = \<^Const>\<open>ext_acc\<close>, add = \<^Const>\<open>add_acc\<close>, ok = \<^Const>\<open>acc_ok\<close>,
+   inv_ext = @{thm inv_acc}, wenv_ext = @{thm wenv_acc}, wires = \<^Const>\<open>acc_wires\<close>};
+
+val pempty_link: model_link =
+  {ext = \<^Const>\<open>ext_pempty\<close>, add = \<^Const>\<open>add_pempty\<close>, ok = \<^Const>\<open>pempty_ok\<close>,
+   inv_ext = @{thm inv_pempty}, wenv_ext = @{thm wenv_pempty}, wires = \<^Const>\<open>pempty_wires\<close>};
+
+fun commit_model_link ({ext, add, ok = okC, inv_ext, wenv_ext, wires}: model_link) name ts
+    ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
   let
     fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
     val thy0 = Proof_Context.theory_of lthy;
@@ -991,11 +1017,11 @@ fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv, wenv, weq}, cou
     val modelT = \<^typ>\<open>model\<close>;
     val env' = Const (Sign.full_name thy0 (Binding.name (nm "env")), senvT);
     val model' = Const (Sign.full_name thy0 (Binding.name (nm "model")), modelT);
-    val wargs = map wexpr [tA, tI, tR, tE];
+    val wargs = map wexpr ts;
     val args = map (fn w => \<^Const>\<open>tm_of_w for w\<close>) wargs;
     val defs =
-      [(Binding.name (nm "env"), senvT, list_comb (\<^Const>\<open>ext_acc for env\<close>, args)),
-       (Binding.name (nm "model"), modelT, \<^Const>\<open>add_acc for model\<close>)];
+      [(Binding.name (nm "env"), senvT, list_comb (ext $ env, args)),
+       (Binding.name (nm "model"), modelT, add $ model)];
     fun define_all thy =
       let
         val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) defs) thy;
@@ -1007,16 +1033,16 @@ fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv, wenv, weq}, cou
     val [env_def, model_def] = map (Thm.transfer' lthy1) eqs;
     val ok =
       Goal.prove lthy1 [] []
-        (HOLogic.mk_Trueprop (list_comb (\<^Const>\<open>acc_ok for env\<close>, args)))
+        (HOLogic.mk_Trueprop (list_comb (okC $ env, args)))
         (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
-    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_acc} OF [inv, ok]);
+    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (inv_ext OF [inv, ok]);
     val rule =
       infer_instantiate lthy1
-        (map2 (fn x => fn w => ((x, 0), Thm.cterm_of lthy1 w)) ["a", "b", "c", "d"] wargs)
-        (@{thm wenv_acc} OF weq_parts (Thm.transfer' lthy1 weq));
+        (map2 (fn x => fn w => ((x, 0), Thm.cterm_of lthy1 w)) (take (length wargs) ["a", "b", "c", "d"]) wargs)
+        (wenv_ext OF weq_parts (Thm.transfer' lthy1 weq));
     val (wenv', weq', lthy2) =
       wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv"))
-        (wexts wenv (list_comb (\<^Const>\<open>acc_wires\<close>, wargs))) rule [hd eqs] lthy1;
+        (wexts wenv (list_comb (wires, wargs))) rule [hd eqs] lthy1;
   in
     {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
      count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
@@ -1028,6 +1054,7 @@ fun process name skip search seconds batches st =
     fun is_ax [CAx _] = true
       | is_ax [COps _] = true
       | is_ax [CAcc _] = true
+      | is_ax [CPEmpty _] = true
       | is_ax _ = false;
     fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
@@ -1037,17 +1064,18 @@ fun process name skip search seconds batches st =
           else
             (log lthy ("axiom " ^ c ^ " cannot be justified here, left out");
              {chain = chain, count = count, kept = kept, left = c :: left, lthy = lthy}));
-    fun acc x (st as {chain, count, kept, left, lthy}: state) =
-      (case Exn.result (commit_acc name x) st of
-        Exn.Res st' => (log lthy "Acc"; st')
+    fun model_link link c ts (st as {chain, count, kept, left, lthy}: state) =
+      (case Exn.result (commit_model_link link name ts) st of
+        Exn.Res st' => (log lthy c; st')
       | Exn.Exn exn =>
           if Exn.is_interrupt exn then Exn.reraise exn
           else
-            (log lthy ("Acc is not added: " ^
+            (log lthy (c ^ " is not added: " ^
                (case exn of ERROR msg => msg | _ => Runtime.exn_message exn));
-             {chain = chain, count = count, kept = kept, left = "Acc" :: left, lthy = lthy}));
+             {chain = chain, count = count, kept = kept, left = c :: left, lthy = lthy}));
     fun go [] st = st
-      | go ([CAcc x] :: rest) st = go rest (acc x st)
+      | go ([CAcc (a, b, c, d)] :: rest) st = go rest (model_link acc_link "Acc" [a, b, c, d] st)
+      | go ([CPEmpty (a, b)] :: rest) st = go rest (model_link pempty_link "PEmpty" [a, b] st)
       | go ([CAx ax] :: rest) st = go rest (axiom ax st)
       | go ([COps eqs] :: rest) st = go rest (try_natops name eqs st)
       | go bs st =
