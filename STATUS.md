@@ -216,6 +216,18 @@ result.
     component for that (`isabelle components -u <dir>`), also to build `CIC_Port` at all.
     Isabelle does not rebuild a session because an option on the command line changed: add
     `-c` to switch the mode of a session that is already built.
+  - Survey (`Survey/Lean_Survey.thy`, session `Lean_Survey`; `Survey/classify.py`,
+    `Survey/result.txt`): all 55 library modules without proofs, and for what is left out the
+    declarations that are the cause. 4,814 of 8,030 accessible declarations are kept; `List`
+    blocks 3,001 (2,829 alone), time limits 226, quotients 49, `Acc` 71. No definition or
+    statement is rejected by the checker on its own.
+  - Types with several constructors or none, without indices or recursion (`Option`, `Sum`,
+    `Int`, `Except`, enumerations): `ImplGen.implSumType` generates implementations as pairs
+    of the constructor's number and its fields (`ImplAux.DPair`), with `rec` by `Nat.rec` on
+    the number. Nothing changed in the model. `Tests/Test_Sum.thy` checks a slice with proofs.
+    Not `PEmpty` (its sort can be `Prop`). With them the chain keeps 1,515 in `Init.Prelude`
+    (was 1,431) and 968 in `Init.Core` (was 758). `noConfusion` of types with four or more
+    constructors runs into the 2 s limit.
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
