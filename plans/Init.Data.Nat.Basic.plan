@@ -466,3 +466,5 @@ _private.Init.Data.Nat.Basic.0.Nat.repeat.match_1.splitter
 _private.Init.Data.Nat.Basic.0.Nat.repeatTR.loop._sunfold
 _private.Init.Data.Nat.Basic.0.Nat.repeatTR.loop.eq_1
 _private.Init.Data.Nat.Basic.0.Nat.repeatTR.loop.eq_def
+Nat.pow_le_pow_left._f
+Nat.pow_le_pow_left

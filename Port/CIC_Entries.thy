@@ -103,6 +103,34 @@ fun accepted :: "senv \<Rightarrow> entry list \<Rightarrow> tm list \<Rightarro
      (if ok_thm C d p then True # accepted (ext_ax C d) es ps else False # accepted C es ps)"
 | "accepted C (EThm d # es) [] = False # accepted C es []"
 
+section \<open>Without proofs\<close>
+
+text \<open>
+  Entries check apart from the proofs of the theorems among them: definitions and structures as
+  before, and the statement of a theorem is a proposition. This is what is evaluated when the
+  proofs of a module are skipped; that there are proofs is then an assumption
+  (\<open>inv_entries_ex\<close>), which \<open>lean_module.ML\<close> takes from an oracle.
+\<close>
+fun ok_stmts :: "senv \<Rightarrow> entry list \<Rightarrow> bool" where
+  "ok_stmts C [] = True"
+| "ok_stmts C (EItem i # es) = (ok_item C i \<and> ok_stmts (ext_item C i) es)"
+| "ok_stmts C (EThm d # es) =
+     (ok_ax C d \<and> s_prop_ok C (snd (snd d)) \<and> ok_stmts (ext_ax C d) es)"
+
+fun accepted_stmts :: "senv \<Rightarrow> entry list \<Rightarrow> bool list" where
+  "accepted_stmts C [] = []"
+| "accepted_stmts C (EItem i # es) =
+     (if ok_item C i then True # accepted_stmts (ext_item C i) es
+      else False # accepted_stmts C es)"
+| "accepted_stmts C (EThm d # es) =
+     (if ok_ax C d \<and> s_prop_ok C (snd (snd d)) then True # accepted_stmts (ext_ax C d) es
+      else False # accepted_stmts C es)"
+
+theorem inv_entries_ex:
+  "inv M C \<Longrightarrow> \<exists>ps. ok_entries C es ps \<Longrightarrow>
+    inv (foldl add_entry M es) (foldl ext_entry C es)"
+  by (auto intro: inv_entries)
+
 text \<open>The elements of a list that are marked.\<close>
 fun pick :: "bool list \<Rightarrow> 'a list \<Rightarrow> 'a list" where
   "pick (b # bs) (x # xs) = (if b then x # pick bs xs else pick bs xs)"

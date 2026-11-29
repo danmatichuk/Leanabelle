@@ -2,6 +2,9 @@ Port.Nat.add_assoc
 Port.Nat.add_comm
 Port.Nat.add_le_add
 Port.Nat.add_sub_cancel
+Port.Nat.dvd_mul_right
+Port.Nat.dvd_refl
+Port.Nat.dvd_trans
 Port.Nat.le_antisymm
 Port.Nat.le_max_left
 Port.Nat.le_of_lt_succ
@@ -12,6 +15,7 @@ Port.Nat.lt_or_ge
 Port.Nat.min_comm
 Port.Nat.mul_comm
 Port.Nat.pos_of_ne_zero
+Port.Nat.pow_le_pow_left
 Port.Nat.pow_succ
 Port.Nat.pow_zero
 Port.Nat.pred_le

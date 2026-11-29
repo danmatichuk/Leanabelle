@@ -32,6 +32,19 @@
     batch whose search fails or takes too long is searched in halves, down to single
     declarations.
 
+    Without proofs (lean_skip_proofs): only what can be referred to from outside the module is
+    taken, that is the declarations with public names and what their statements and bodies
+    refer to; and of a theorem only the statement. Definitions and structures are checked as
+    before, and statements are checked to be propositions; that the theorems have proofs that
+    check is not established but taken from the oracle lean_skip_proofs, which what is ported
+    from the chain then depends on. A plan of the full mode is used if there is one, so that
+    both modes keep the same declarations; otherwise the plan is <plan>.skip.
+
+    Options, set in the theory that loads (declare [[...]]): lean_batch_size (nodes of a
+    batch), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
+    least time for a part of a split batch), lean_skip_proofs, lean_module_log (a file for
+    progress).
+
     load_plan b path plan: the same with a plan, a file that lists the declarations to keep.
     If the file is there, the search is skipped: only the listed declarations are compiled, and
     they are certified as before, so a plan cannot make anything wrong hold; if they do not
@@ -47,6 +60,8 @@ sig
   val current: Proof.context -> chain
   val batch_size: int Config.T
   val batch_seconds: int Config.T
+  val min_seconds: int Config.T
+  val skip_proofs: bool Config.T
   val load: binding -> string -> local_theory -> local_theory
   val load_plan: binding -> string -> string -> local_theory -> local_theory
 end;
@@ -72,6 +87,14 @@ fun current ctxt =
 (*the size of a batch, in nodes of its terms, and the time one evaluation of it may take*)
 val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 30000);
 val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 12);
+(*the least time for a part of a batch that is searched in halves: each half gets half the
+  time, but not less than this*)
+val min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_min_seconds\<close> (K 2);
+(*theorems by their statements only, on the word of an oracle*)
+val skip_proofs = Attrib.setup_config_bool \<^binding>\<open>lean_skip_proofs\<close> (K false);
+val (_, skip_oracle) =
+  Context.>>> (Context.map_theory_result
+    (Thm.add_oracle (\<^binding>\<open>lean_skip_proofs\<close>, fn ct: cterm => ct)));
 (*a file to which progress is written, one line per evaluation; none if empty*)
 val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<close> (K "");
 
@@ -80,22 +103,25 @@ val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<clo
 
 (*name, universe parameters, type, and: body with height; or constructor with its type and
   the numbers of parameters and fields; or proof; or nothing, for an axiom that is known to
-  hold in the model*)
+  hold in the model, and for a theorem that is taken without its proof*)
 datatype cand =
     CDef of string * string list * term * term * int option
   | CStruct of string * string * string list * term * term * int * int
   | CThm of string * string list * term * term
-  | CAx of string * string list * term;
+  | CAx of string * string list * term
+  | CStmt of string * string list * term;
 
 fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CStruct (c, _, _, _, _, _, _)) = c
   | cand_name (CThm (c, _, _, _)) = c
-  | cand_name (CAx (c, _, _)) = c;
+  | cand_name (CAx (c, _, _)) = c
+  | cand_name (CStmt (c, _, _)) = c;
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
   | cand_terms (CThm (_, _, ty, v)) = [ty, v]
-  | cand_terms (CAx (_, _, ty)) = [ty];
+  | cand_terms (CAx (_, _, ty)) = [ty]
+  | cand_terms (CStmt (_, _, ty)) = [ty];
 
 fun is_axiom (CAx _) = true
   | is_axiom _ = false;
@@ -229,6 +255,8 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
           nat np, nat nf]\<close>\<close>\<close>
   | entry_tm (CThm (c, ps, ty, _)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
+  | entry_tm (CStmt (c, ps, ty)) =
+      \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
   | entry_tm (CAx (c, _, _)) = error ("Lean_Module: axiom in a batch: " ^ c);
 
 fun proof_tm (CThm (_, _, _, v)) = SOME (tm v)
@@ -277,6 +305,8 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
         \<open>int np\<close> \<open>int nf\<close>\<close>
   | wire_tm (CThm (c, ps, ty, _)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
+  | wire_tm (CStmt (c, ps, ty)) =
+      \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
   | wire_tm (CAx (c, _, _)) = error ("Lean_Module: axiom in a batch: " ^ c);
 
 
@@ -315,10 +345,27 @@ fun cand_refs c =
 fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
   | cand_names c = [cand_name c];
 
+(*Without proofs: theorems as statements, and only what can be referred to from outside, that
+  is the candidates with public names and what their terms (now without proofs) refer to.*)
+fun internal c =
+  exists (fn s => String.isPrefix "_" s orelse String.isPrefix "match_" s) (space_explode "." c);
+
+fun statements cands =
+  let
+    val cands' = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c) cands;
+    val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands');
+    fun visit c seen =
+      if Symtab.defined seen (cand_name c) then seen
+      else
+        fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I))
+          (cand_refs c) (Symtab.insert_set (cand_name c) seen);
+    val seen = fold (fn c => if internal (cand_name c) then I else visit c) cands' Symtab.empty;
+  in filter (Symtab.defined seen o cand_name) cands' end;
+
 fun elapsed start = Time.toString (#elapsed (Timing.result start)) ^ "s";
 
 (*A run of batches, as the next links of the chain; see above.*)
-fun commit_batches name search seconds (batches: cand list list)
+fun commit_batches name skip search seconds (batches: cand list list)
     ({chain = {env, model, inv}, count, kept, left, lthy}: state) : state =
   let
     val n = length batches;
@@ -391,7 +438,8 @@ fun commit_batches name search seconds (batches: cand list list)
               if a = 0 andalso b = length cands then es
               else \<^Const>\<open>take entryT for \<open>nat (b - a)\<close> \<^Const>\<open>drop entryT for \<open>nat a\<close> es\<close>\<close>;
             val t =
-              \<^Const>\<open>accepted for E es' \<open>HOLogic.mk_list tmT (map_filter proof_tm sub)\<close>\<close>;
+              if skip then \<^Const>\<open>accepted_stmts for E es'\<close>
+              else \<^Const>\<open>accepted for E es' \<open>HOLogic.mk_list tmT (map_filter proof_tm sub)\<close>\<close>;
             val start = Timing.start ();
           in
             (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1)) t of
@@ -403,7 +451,7 @@ fun commit_batches name search seconds (batches: cand list list)
                 else
                   let
                     val m = (a + b) div 2;
-                    val seconds' = Time.max (Time.fromSeconds 2, Time.scale 0.5 seconds);
+                    val seconds' = Time.max (Time.fromSeconds (Config.get lthy min_seconds), Time.scale 0.5 seconds);
                   in range a m seconds' @ range m b seconds' end)
           end;
       in range 0 (length cands) seconds end;
@@ -459,15 +507,26 @@ fun commit_batches name search seconds (batches: cand list list)
     val (eqs, lthy2) = lthy1 |> Local_Theory.background_theory_result phase3 ||> reinit;
     val link_defs = chop_groups 3 (map (Thm.transfer' lthy2) eqs);
 
-    (*4. the entries check, given the proofs*)
+    (*4. the entries check, given the proofs; without proofs: they check apart from the
+      proofs, and the oracle has it that there are proofs*)
     fun certify {k, fl, prev, es, ...} =
       let
         val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ fl);
+        fun eval_prove t =
+          Goal.prove lthy2 [] [] (HOLogic.mk_Trueprop t)
+            (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
       in
-        Goal.prove lthy2 [] []
-          (HOLogic.mk_Trueprop
+        (if skip then
+          let
+            val _ = eval_prove \<^Const>\<open>ok_stmts for prev es\<close>;
+            val ex =
+              skip_oracle (Thm.cterm_of lthy2 (HOLogic.mk_Trueprop
+                (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
+                  \<^Const>\<open>ok_entries for prev es \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>))));
+          in ex end
+        else
+          eval_prove
             \<^Const>\<open>ok_entries for prev es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>)
-          (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
         handle ERROR msg =>
           error ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
             " does not check with what was kept before it\n" ^ msg)
@@ -477,7 +536,8 @@ fun commit_batches name search seconds (batches: cand list list)
     (*5. the model is valid*)
     val inv' =
       fold2 (fn ok => fn [_, env_def, model_def] => fn inv =>
-        Local_Defs.fold lthy2 [env_def, model_def] (@{thm inv_entries} OF [inv, ok]))
+        Local_Defs.fold lthy2 [env_def, model_def]
+          ((if skip then @{thm inv_entries_ex} else @{thm inv_entries}) OF [inv, ok]))
         oks link_defs inv;
     val chain' =
       (case try List.last links of
@@ -566,7 +626,7 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left
   end;
 
 (*the batches up to an axiom together, then the axiom*)
-fun process name search seconds batches st =
+fun process name skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
       | is_ax _ = false;
@@ -582,7 +642,7 @@ fun process name search seconds batches st =
       | go ([CAx ax] :: rest) st = go rest (axiom ax st)
       | go bs st =
           let val (run, rest) = chop_prefix (not o is_ax) bs
-          in go rest (commit_batches name search seconds run st) end;
+          in go rest (commit_batches name skip search seconds run st) end;
   in go batches st end;
 
 
@@ -592,10 +652,18 @@ fun gen_load plan b path lthy0 =
   let
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
-    val all_cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
+    val skip = Config.get lthy0 skip_proofs;
+    val all_cands =
+      candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
+      |> skip ? statements;
 
-    (*with a plan that is there: only what it lists, and no search*)
-    val plan_path = Option.map (fn p => Path.append master (Path.explode p)) plan;
+    (*with a plan that is there: only what it lists, and no search; without proofs, the plan
+      of the full mode if there is one, and one of its own otherwise*)
+    val full_path = Option.map (fn p => Path.append master (Path.explode p)) plan;
+    val plan_path =
+      (case full_path of
+        SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p
+      | NONE => NONE);
     val planned =
       (case plan_path of
         SOME p =>
@@ -634,7 +702,7 @@ fun gen_load plan b path lthy0 =
     val seconds = Time.fromSeconds (Config.get lthy0 batch_seconds);
     val start = Timing.start ();
     val {chain, kept, left, lthy, count, ...} =
-      process name search seconds bs
+      process name skip search seconds bs
         {chain = current lthy0, count = 0, kept = 0, left = [], lthy = reinit lthy0};
     val _ =
       if search then ()
@@ -655,7 +723,8 @@ fun gen_load plan b path lthy0 =
           end
       | _ => ());
     val summary =
-      "Lean module " ^ quote name ^ ": " ^ string_of_int kept ^ " declarations in " ^
+      "Lean module " ^ quote name ^ (if skip then ", without proofs" else "") ^ ": " ^
+        string_of_int kept ^ " declarations in " ^
         string_of_int count ^ " links, " ^
         (if search then string_of_int (length left) ^ " left out"
          else "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)") ^

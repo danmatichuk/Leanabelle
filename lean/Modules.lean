@@ -60,7 +60,7 @@ def generate (ns : Array Name) : MetaM Unit := do
           catch _ => setEnv env
 
 /-- The modules of the chain: what these import, and they themselves. -/
-def roots : List Name := [`Init.Data.Nat.MinMax, `Ops]
+def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Ops]
 
 /-- Modules that come last, without what they import: they import the tools used here. -/
 def last : List Name := [`Targets]

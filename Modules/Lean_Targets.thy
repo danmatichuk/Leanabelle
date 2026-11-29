@@ -1,5 +1,5 @@
 theory Lean_Targets
-  imports Lean_Nat
+  imports Lean_Div
 begin
 
 text \<open>
@@ -35,7 +35,17 @@ local_setup \<open>fn lthy =>
       (Theorem, "Nat.lt_or_ge", \<^binding>\<open>lt_or_ge\<close>),
       (Theorem, "Nat.pos_of_ne_zero", \<^binding>\<open>pos_of_ne_zero\<close>),
       (Theorem, "Nat.le_of_lt_succ", \<^binding>\<open>le_of_lt_succ\<close>),
-      (Theorem, "Nat.add_le_add", \<^binding>\<open>add_le_add\<close>)]
+      (Theorem, "Nat.add_le_add", \<^binding>\<open>add_le_add\<close>),
+      (Theorem, "Nat.pow_succ", \<^binding>\<open>pow_succ\<close>),
+      (Theorem, "Nat.pow_le_pow_left", \<^binding>\<open>pow_le_pow_left\<close>),
+      (Theorem, "Nat.min_comm", \<^binding>\<open>min_comm\<close>),
+      (Theorem, "Nat.le_max_left", \<^binding>\<open>le_max_left\<close>),
+      (Theorem, "Nat.dvd_refl", \<^binding>\<open>dvd_refl\<close>),
+      (Theorem, "Nat.dvd_trans", \<^binding>\<open>dvd_trans\<close>),
+      (Theorem, "Nat.dvd_mul_right", \<^binding>\<open>dvd_mul_right\<close>),
+      (Theorem, "Nat.pred_le", \<^binding>\<open>pred_le\<close>),
+      (Theorem, "Nat.sub_le", \<^binding>\<open>sub_le\<close>),
+      (Theorem, "Nat.pow_zero", \<^binding>\<open>pow_zero\<close>)]
     lthy
   end
 \<close>
@@ -43,6 +53,8 @@ local_setup \<open>fn lthy =>
 lemmas lean_targets =
   add_comm add_assoc mul_comm left_distrib sub_self add_sub_cancel succ_ne_zero lt_irrefl
   le_antisymm le_total lt_or_ge pos_of_ne_zero le_of_lt_succ add_le_add
+  pow_succ pow_le_pow_left min_comm le_max_left dvd_refl dvd_trans dvd_mul_right pred_le sub_le
+  pow_zero
 
 thm lean_targets
 
