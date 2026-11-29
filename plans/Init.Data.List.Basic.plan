@@ -490,6 +490,7 @@ List.length_nil
 List.length_replicate
 List.length_set
 List.length_singleton
+List.lookup.match_1
 List.map.eq_1
 List.map.eq_2
 List.map.eq_def
@@ -634,6 +635,12 @@ List.tail_nil
 List.take._sunfold
 List.takeWhile._f
 List.takeWhile
+List.takeWhile._sunfold
+List.takeWhile_nil
+List.take_nil
+List.take_succ_cons
+List.take_zero
+List.unzip.match_3
 List.unzip.match_1
 List.unzipTR.match_1
 List.unzipTR
