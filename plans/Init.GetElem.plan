@@ -33,7 +33,12 @@ GetElem?.noConfusionType
 GetElem?.noConfusion
 GetElem?.mk.noConfusion
 GetElem?.recOn
+List.get?Internal._sparseCasesOn_1
+List.get?Internal.match_1
 List.instGetElemNatLtLength
+List.get?Internal._f
+List.get?Internal
+List.get?Internal._sunfold
 _private.Init.GetElem.0.List.getElem?_eq_none_iff.match_1_1
 _private.Init.GetElem.0.List.getElem?_eq_none_iff._simp_1_3
 _private.Init.GetElem.0.List.getElem_cons_drop.match_1_1

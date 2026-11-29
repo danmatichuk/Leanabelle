@@ -31,7 +31,10 @@ text \<open>
   other kind (\<open>FEqn\<close>): on literals they are rewritten with an equation of the environment,
   whose right side is in terms of such a function.
 \<close>
+unbundle bit_operations_syntax
+
 datatype natop = OAdd | OSub | OMul | ODiv | OMod | OPow | OBle | OBeq
+  | OAnd | OOr | OXor | OShl | OShr
 
 fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" where
   "nat_op OAdd m n = m + n"
@@ -42,6 +45,11 @@ fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" wher
 | "nat_op OPow m n = m ^ n"
 | "nat_op OBle m n = (if m \<le> n then 1 else 0)"
 | "nat_op OBeq m n = (if m = n then 1 else 0)"
+| "nat_op OAnd m n = m AND n"
+| "nat_op OOr m n = m OR n"
+| "nat_op OXor m n = m XOR n"
+| "nat_op OShl m n = m * 2 ^ n"
+| "nat_op OShr m n = m div 2 ^ n"
 
 datatype natfn = FOp natop | FEqn name
 

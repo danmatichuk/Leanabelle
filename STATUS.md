@@ -356,16 +356,36 @@ result.
     recursive equation of `schk`. The chain: 6,314 declarations in 5:14 (`Lean_Init`).
     `Char.toUpper._proof_1`, more than 14 s before, now checks: `Char.Basic` keeps all 30,
     searched in 2.7 s.
-  - Checking a few declarations on their own (`lean/ConeExport.lean`): `#port_cone "file" c...`
-    writes them with everything they depend on, from all modules of the chain, as one module
-    file (implementations, projections rewritten, the equations of the operations on numbers,
-    the rules of the types that are reached). It is loaded on top of `CIC_Port` with
-    `lean_skip_proofs` and the names in `lean_check_names`: only those keep their proofs, the
-    rest is taken as statements, and the log says what became of each. With generous
-    `lean_batch_seconds`/`lean_min_seconds`, the time of a slow one is seen. The cone of
-    `List.get?Internal._sparseCasesOn_1` has 395 declarations and loads in under a minute;
-    the helper checks, in about 11 s (it needs `Nat.land` and `Nat.shiftRight` on literals,
-    which unfold through `WellFounded.Nat.fix`).
+  - Checking a few declarations on their own (`lean/ConeExport.lean`): `#port_cone "base"
+    "target" c...` writes two module files. The base has what the `c` depend on, from all
+    modules of the chain (implementations, projections rewritten, the equations of the
+    operations on numbers, the rules of the types that are reached), every theorem by its
+    statement only and without what only proofs refer to (`proofsOf` in `Dump.lean`); the
+    target has the `c` with their proofs. The base is loaded on top of `CIC_Port` without
+    proofs and with `lean_keep_all`, the target on top of it with proofs, as a module of the
+    chain. `Lean_Module.time_check` times the check of one declaration against the current
+    environment. (A first version took the `c` into one file and kept their proofs in skip
+    mode; but without proofs every batch is checked by its statements, so their proofs were
+    never checked, and the cones looked much faster than the chain.)
+  - The same declarations cost about the same in a cone and in the chain:
+    `ImplAux.NatOp.bitwise_ss` 35.6 s against 34.5 s (one check); `Init.Data.Nat.Bitwise.Basic`
+    with proofs, 55 declarations in 30 s on a base of 272 loaded in 13.5 s, against 64 in
+    51.7 s in the chain. `ImplAux.Rose.belowOf` (the `Lean.Syntax` work) checks in 0.4 to
+    1.8 s in either; it was slow only in a search without the cache.
+  - What made `bitwise_ss` slow: reducing `if Nat.succ n = 0 then X else Y` with large branches
+    (through `instDecidableEqNat`, `Nat.decEq`, its matcher and the implementation of
+    `Bool.rec`), since the checker checks every argument it substitutes. Rewriting with a
+    lemma on small branches (`ite_succ_eq_zero`) and splitting off the step on the bits as a
+    lemma over variables (`bitwise_bit`) makes the three lemmas check in 8.6 s. The hash of a
+    request in the cache now looks at the top 8 levels of a term only (`hash_depth`), which
+    took `bitwise_ss` from 15.7 s to 13.5 s before that.
+  - Bitwise operations on literals: `land`, `lor`, `xor` (`OAnd`, `OOr`, `OXor`, by HOL's
+    `AND`, `OR`, `XOR`), `shiftLeft`, `shiftRight` (`m * 2 ^ n`, `m div 2 ^ n`), from the
+    equations of `ImplAux.NatOp` (`bitwise_unfold` by `WellFounded.Nat.fix_eq`, then a step
+    on the halves with the bit from comparisons of the remainders with one) and the lemmas
+    `nat_and_char` ... `nat_shr_char` of `CIC_Axioms`. `Bitwise.Basic` keeps 64 (43 before),
+    `Init.Util` 15 (12), `GetElem` 58 (53): the `_sparseCasesOn` helpers now check.
+  - The chain in full mode: 34 modules, 6,345 declarations, 5:23 (`Lean_Init`).
   - Left out of `GetElem` and elsewhere, by cause: `_sparseCasesOn` helpers need
     `Nat.land`/`Nat.shiftRight` on literals, which unfold through well-founded recursion
     (`Nat.bitwise`); `LawfulGetElem` and everything with default tactic arguments needs

@@ -1,27 +1,57 @@
 /-
-A few declarations with everything they depend on, from all modules of the chain, as one
-module file: for checking them on their own, on top of `CIC_Port`, without loading the chain.
+A few declarations, to be checked with their proofs on top of exactly what they need, from all
+modules of the chain: on top of `CIC_Port`, without loading the chain.
 
-`#port_cone "file" c₁ c₂ …` writes the constants `cᵢ` and what they depend on, with the
-implementations (`Impl.lean`, generated ones as in `#port_modules`), projections out of
-implemented propositions rewritten, the equations of all operations on numbers, and how the
-recursors of the types that are reached compute (`ImplAux.Iota`). The loader takes the file
-like a module; with `lean_skip_proofs` and the names in `lean_check_names`, only those are
-checked with their proofs, and the rest is taken as statements.
+`#port_cone "base" "target" c₁ c₂ …` writes two module files:
+- `base`: what the `cᵢ` depend on, with the implementations (`Impl.lean`, generated ones as in
+  `#port_modules`), projections out of implemented propositions rewritten, the equations of all
+  operations on numbers, and how the recursors of the types that are reached compute
+  (`ImplAux.Iota`). Every theorem in it is written by its statement (a placeholder for the
+  proof), and what only proofs refer to is left out.
+- `target`: the `cᵢ` themselves, with their proofs, referring to `base` by name.
+
+The base is loaded without proofs (`lean_skip_proofs`) and with `lean_keep_all`, the target on
+top of it with proofs, as a module of the chain would be:
+
+  declare [[lean_skip_proofs = true, lean_keep_all = true]]
+  local_setup \<open>Lean_Module.load \<^binding>\<open>Base\<close> "…/base.sexp"\<close>
+  declare [[lean_skip_proofs = false, lean_keep_all = false]]
+  local_setup \<open>Lean_Module.load \<^binding>\<open>Target\<close> "…/target.sexp"\<close>
 
   LEAN_PATH=. lean -o ConeExport.olean ConeExport.lean
-  then, in a file that imports it:  #port_cone "../export/cone.sexp" List.get?Internal._sparseCasesOn_1
+  then, in a file that imports it:  #port_cone "C:/…/base.sexp" "C:/…/target.sexp" Name
 -/
 import Modules
 open Lean Meta Elab Command
 
 namespace Modules
 
+/-- What the given constants depend on, where a theorem that is not one of the checked ones is
+    followed by its statement only: its proof is not checked, so what only the proof refers to
+    is not needed. -/
+partial def stmtCone (env : Environment) (checked : NameSet) (roots : List Name) : NameSet := Id.run do
+  let mut seen : NameSet := {}
+  let mut todo := roots
+  while !todo.isEmpty do
+    let n := todo.head!
+    todo := todo.tail!
+    if seen.contains n then continue
+    seen := seen.insert n
+    let some ci := env.find? n | continue
+    let mut used := ci.type.getUsedConstants
+    match ci with
+    | .thmInfo t => if checked.contains n then used := used ++ t.value.getUsedConstants
+    | _ => if let some v := ci.value? (allowOpaque := true) then used := used ++ v.getUsedConstants
+    if let .inductInfo iv := ci then used := used ++ iv.ctors.toArray
+    todo := used.toList ++ todo
+  return seen
+
 /-- The cone of the roots, with the equations and computation rules that it needs. -/
 partial def coneWithEqs (env : Environment) (roots : List Name) : List Name × NameSet := Id.run do
+  let checked := roots.foldl (·.insert ·) ({} : NameSet)
   let eqs := natOpEqs.foldl (init := []) fun acc (_, es) => acc ++ es
   let mut names := roots ++ eqs
-  let mut reach := ImplGen.cone env names
+  let mut reach := stmtCone env checked names
   let mut changed := true
   while changed do
     changed := false
@@ -39,16 +69,16 @@ partial def coneWithEqs (env : Environment) (roots : List Name) : List Name × N
       else acc
     unless iotas.isEmpty do
       names := names ++ iotas
-      reach := ImplGen.cone env names
+      reach := stmtCone env checked names
       changed := true
   return (names, reach)
 
 end Modules
 
-syntax "#port_cone " str ident+ : command
+syntax "#port_cone " str str ident+ : command
 
 elab_rules : command
-  | `(#port_cone $path:str $ids:ident*) => do
+  | `(#port_cone $base:str $target:str $ids:ident*) => do
     let env0 ← getEnv
     -- the implementations, module by module, as for the chain
     for m in Modules.chain env0 do
@@ -56,9 +86,23 @@ elab_rules : command
     let env ← getEnv
     let roots ← ids.toList.mapM fun (id : TSyntax `ident) =>
       liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
+    let checked := roots.foldl (·.insert ·) ({} : NameSet)
     let (names, reach) := Modules.coneWithEqs env roots
     let overrides ← liftTermElabM <| Modules.propProjOverrides (reach.toList.toArray)
-    -- everything may be written; what is written is what the names reach
-    let only := env.constants.fold (init := ({} : NameSet)) fun acc n _ => acc.insert n
-    let written ← dumpToSet env path.getString names [] (some only) overrides
-    IO.println s!"{written.size} constants for {roots}"
+    -- the dependencies: what the checked ones refer to, and the equations and rules, all
+    -- theorems by their statements
+    let direct := roots.foldl (init := ([] : List Name)) fun acc n =>
+      match env.find? n with
+      | some ci =>
+        let used := ci.type.getUsedConstants ++
+          ((((overrides.get? n).orElse fun _ => ci.value? (allowOpaque := true)).map
+            (·.getUsedConstants)).getD #[])
+        acc ++ used.toList
+      | none => acc
+    let depRoots := (direct ++ names).filter (!checked.contains ·)
+    let all := env.constants.fold (init := ({} : NameSet)) fun acc n _ =>
+      if checked.contains n then acc else acc.insert n
+    let w1 ← dumpToSet env base.getString depRoots [] (some all) overrides (some {})
+    -- the checked ones, with their proofs, referring to the dependencies by name
+    let w2 ← dumpToSet env target.getString roots [] (some checked) overrides (some checked)
+    IO.println s!"{w1.size} dependencies, {w2.size} to check: {roots}"

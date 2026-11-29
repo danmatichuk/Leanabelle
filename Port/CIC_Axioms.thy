@@ -390,6 +390,112 @@ lemma nat_mod_char:
   shows "g = (mod)"
   using nat_divmod_char[OF assms] by simp
 
+unbundle bit_operations_syntax
+
+text \<open>
+  Bitwise operations, by their recursion on the halves of the arguments: the equations of
+  \<open>ImplAux.NatOp\<close> (\<open>lean/Impl.lean\<close>), with the bit as a function of the two remainders, given
+  by comparisons with one (\<open>beq\<close>).
+\<close>
+lemma nat_bitwise_char:
+  fixes f h c :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes z: "\<And>m. f 0 m = h 0 m" and sz: "\<And>n. f (Suc n) 0 = h (Suc n) 0"
+    and ss: "\<And>n m. f (Suc n) (Suc m) =
+      f (Suc n div 2) (Suc m div 2) + f (Suc n div 2) (Suc m div 2) + c (Suc n mod 2) (Suc m mod 2)"
+    and hss: "\<And>n m. h (Suc n) (Suc m) = c (Suc n mod 2) (Suc m mod 2) + 2 * h (Suc n div 2) (Suc m div 2)"
+  shows "f = h"
+proof (intro HOL.ext)
+  fix n m show "f n m = h n m"
+  proof (induction n arbitrary: m rule: less_induct)
+    case (less n)
+    show ?case
+    proof (cases n)
+      case 0 then show ?thesis by (simp add: z)
+    next
+      case (Suc n')
+      show ?thesis
+      proof (cases m)
+        case 0 with Suc show ?thesis by (simp add: sz)
+      next
+        case (Suc m')
+        have "Suc n' div 2 < n" using \<open>n = Suc n'\<close> by simp
+        from less.IH[OF this] Suc \<open>n = Suc n'\<close> show ?thesis by (simp add: ss hss)
+      qed
+    qed
+  qed
+qed
+
+lemma beq_mod2: "(if x mod 2 = Suc 0 then 1 else 0) = x mod (2::nat)"
+  by (cases "even x") auto
+
+lemma nat_and_char:
+  fixes f a g b d r :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>m. f 0 m = 0" "\<And>n. f (Suc n) 0 = 0"
+    "\<And>n m. f (Suc n) (Suc m) =
+      a (a (f (d (Suc n) (Suc (Suc 0))) (d (Suc m) (Suc (Suc 0))))
+           (f (d (Suc n) (Suc (Suc 0))) (d (Suc m) (Suc (Suc 0)))))
+        (g (b (r (Suc n) (Suc (Suc 0))) (Suc 0)) (b (r (Suc m) (Suc (Suc 0))) (Suc 0)))"
+    "a = (+)" "g = (*)" "b = (\<lambda>n m. if n = m then 1 else 0)" "d = (div)" "r = (mod)"
+  shows "f = (\<lambda>n m. n AND m)"
+  by (rule nat_bitwise_char[where c = "(*)"])
+    (use assms in \<open>simp_all add: beq_mod2 numeral_2_eq_2[symmetric] and_nat_unfold[of "Suc _"]\<close>)
+
+lemma nat_or_char:
+  fixes f a g s b d r :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>m. f 0 m = m" "\<And>n. f (Suc n) 0 = Suc n"
+    "\<And>n m. f (Suc n) (Suc m) =
+      a (a (f (d (Suc n) (Suc (Suc 0))) (d (Suc m) (Suc (Suc 0))))
+           (f (d (Suc n) (Suc (Suc 0))) (d (Suc m) (Suc (Suc 0)))))
+        (s (a (b (r (Suc n) (Suc (Suc 0))) (Suc 0)) (b (r (Suc m) (Suc (Suc 0))) (Suc 0)))
+           (g (b (r (Suc n) (Suc (Suc 0))) (Suc 0)) (b (r (Suc m) (Suc (Suc 0))) (Suc 0))))"
+    "a = (+)" "g = (*)" "s = (-)" "b = (\<lambda>n m. if n = m then 1 else 0)" "d = (div)" "r = (mod)"
+  shows "f = (\<lambda>n m. n OR m)"
+proof (rule nat_bitwise_char[where c = "\<lambda>x y. x + y - x * y"])
+  have bit: "max x y = x + y - x * y" if "x < 2" "y < (2::nat)" for x y
+    using that by (cases x; cases y) auto
+  show "(Suc n OR Suc m) = Suc n mod 2 + Suc m mod 2 - Suc n mod 2 * (Suc m mod 2) + 2 * (Suc n div 2 OR Suc m div 2)" for n m
+    using bit[of "Suc n mod 2" "Suc m mod 2"] by (simp add: or_nat_unfold[of "Suc n"])
+qed (use assms in \<open>simp_all add: beq_mod2 numeral_2_eq_2[symmetric]\<close>)
+
+lemma nat_xor_char:
+  fixes f a g s b d r :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>m. f 0 m = m" "\<And>n. f (Suc n) 0 = Suc n"
+    "\<And>n m. f (Suc n) (Suc m) =
+      a (a (f (d (Suc n) (Suc (Suc 0))) (d (Suc m) (Suc (Suc 0))))
+           (f (d (Suc n) (Suc (Suc 0))) (d (Suc m) (Suc (Suc 0)))))
+        (s (a (b (r (Suc n) (Suc (Suc 0))) (Suc 0)) (b (r (Suc m) (Suc (Suc 0))) (Suc 0)))
+           (g (Suc (Suc 0)) (g (b (r (Suc n) (Suc (Suc 0))) (Suc 0)) (b (r (Suc m) (Suc (Suc 0))) (Suc 0)))))"
+    "a = (+)" "g = (*)" "s = (-)" "b = (\<lambda>n m. if n = m then 1 else 0)" "d = (div)" "r = (mod)"
+  shows "f = (\<lambda>n m. n XOR m)"
+proof (rule nat_bitwise_char[where c = "\<lambda>x y. x + y - 2 * (x * y)"])
+  have bit: "(x + y) mod 2 = x + y - 2 * (x * y)" if "x < 2" "y < (2::nat)" for x y
+    using that by (cases x; cases y) auto
+  show "(Suc n XOR Suc m) = Suc n mod 2 + Suc m mod 2 - 2 * (Suc n mod 2 * (Suc m mod 2)) + 2 * (Suc n div 2 XOR Suc m div 2)" for n m
+    using bit[of "Suc n mod 2" "Suc m mod 2"] by (simp add: xor_nat_unfold[of "Suc n"])
+qed (use assms in \<open>simp_all add: beq_mod2 numeral_2_eq_2[symmetric]\<close>)
+
+lemma nat_shl_char:
+  fixes f g :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. f n 0 = n" "\<And>n m. f n (Suc m) = f (g (Suc (Suc 0)) n) m" "g = (*)"
+  shows "f = (\<lambda>n m. n * 2 ^ m)"
+proof (intro HOL.ext)
+  fix n m show "f n m = n * 2 ^ m"
+    by (induction m arbitrary: n) (simp_all add: assms numeral_2_eq_2[symmetric] ac_simps)
+qed
+
+lemma nat_shr_char:
+  fixes f d :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. f n 0 = n" "\<And>n m. f n (Suc m) = d (f n m) (Suc (Suc 0))" "d = (div)"
+  shows "f = (\<lambda>n m. n div 2 ^ m)"
+proof (intro HOL.ext)
+  fix n m show "f n m = n div 2 ^ m"
+  proof (induction m)
+    case (Suc m)
+    have "n div 2 ^ m div 2 = n div 2 ^ Suc m" by (simp only: div_mult2_eq[symmetric] power_Suc2)
+    with Suc show ?case by (simp add: assms numeral_2_eq_2[symmetric])
+  qed (simp add: assms)
+qed
+
 lemma nat_min_char:
   fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
   assumes "\<And>n m. l n m \<Longrightarrow> f n m = n" "\<And>n m. l m n \<Longrightarrow> f n m = m" "l = (\<le>)"

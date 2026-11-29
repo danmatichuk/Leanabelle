@@ -92,6 +92,7 @@ sig
   val load: binding -> string -> local_theory -> local_theory
   val load_plan: binding -> string -> string -> local_theory -> local_theory
   val diagnose: string -> string -> int -> Proof.context -> unit
+  val time_check: string -> string -> Proof.context -> unit
 end;
 
 structure Lean_Module: LEAN_MODULE =
@@ -134,10 +135,9 @@ val (_, skip_oracle) =
 (*a file to which progress is written, one line per evaluation; none if empty*)
 val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<close> (K "");
 
-(*Theorems that are checked with their proofs also without proofs (lean_skip_proofs), names
-  separated by spaces: for checking a few declarations on top of what they need, taken as
-  statements (lean/ConeExport.lean).*)
-val check_names = Attrib.setup_config_string \<^binding>\<open>lean_check_names\<close> (K "");
+(*Without proofs: keep every declaration, also internal ones that nothing public refers to
+  (for the dependencies of a cone, lean/ConeExport.lean).*)
+val keep_all = Attrib.setup_config_bool \<^binding>\<open>lean_keep_all\<close> (K false);
 
 
 (* candidates *)
@@ -495,23 +495,21 @@ fun cand_refs c =
 fun internal c =
   exists (fn s => String.isPrefix "_" s orelse String.isPrefix "match_" s) (space_explode "." c);
 
-(*The theorems named in checked keep their proofs (lean_check_names).*)
-fun no_proofs checked =
-  map (fn c as CThm (n, ps, ty, _) => if member (op =) checked n then c else CStmt (n, ps, ty)
-        | c => c);
+val no_proofs = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c);
 
-fun statements checked cands =
+(*With keep_all (lean_keep_all), every candidate is kept, internal ones too: for what other
+  declarations are checked on top of (lean/ConeExport.lean).*)
+fun statements keep_all cands =
   let
-    val cands' = no_proofs checked cands;
+    val cands' = no_proofs cands;
     val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands');
     fun visit c seen =
       if Symtab.defined seen (cand_name c) then seen
       else
         fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I))
           (cand_refs c) (Symtab.insert_set (cand_name c) seen);
-    fun root c = not (internal (cand_name c)) orelse member (op =) checked (cand_name c);
-    val seen = fold (fn c => if root c then visit c else I) cands' Symtab.empty;
-  in filter (Symtab.defined seen o cand_name) cands' end;
+    val seen = fold (fn c => if internal (cand_name c) then I else visit c) cands' Symtab.empty;
+  in if keep_all then cands' else filter (Symtab.defined seen o cand_name) cands' end;
 
 fun elapsed start = Time.toString (#elapsed (Timing.result start)) ^ "s";
 
@@ -960,7 +958,20 @@ val natops =
       ["=mod", "add", "mul", "ble"]),
    ("Nat.mod", "mod", SOME (\<^Const>\<open>OMod\<close>, @{thm nat_op_eqs(8)}),
       ["div_zero", "div_mod", "mod_lt"], @{thm nat_mod_char}, ["g", "f", "a", "w", "b"],
-      ["=div", "add", "mul", "ble"])];
+      ["=div", "add", "mul", "ble"]),
+   ("Nat.land", "land", SOME (\<^Const>\<open>OAnd\<close>, @{thm nat_op_eqs(9)}),
+      ["land_zl", "land_sz", "land_ss"], @{thm nat_and_char}, ["f", "a", "g", "b", "d", "r"],
+      ["add", "mul", "beq", "div", "mod"]),
+   ("Nat.lor", "lor", SOME (\<^Const>\<open>OOr\<close>, @{thm nat_op_eqs(10)}),
+      ["lor_zl", "lor_sz", "lor_ss"], @{thm nat_or_char}, ["f", "a", "g", "s", "b", "d", "r"],
+      ["add", "mul", "sub", "beq", "div", "mod"]),
+   ("Nat.xor", "xor", SOME (\<^Const>\<open>OXor\<close>, @{thm nat_op_eqs(11)}),
+      ["xor_zl", "xor_sz", "xor_ss"], @{thm nat_xor_char}, ["f", "a", "g", "s", "b", "d", "r"],
+      ["add", "mul", "sub", "beq", "div", "mod"]),
+   ("Nat.shiftLeft", "shl", SOME (\<^Const>\<open>OShl\<close>, @{thm nat_op_eqs(12)}),
+      ["shl_zero", "shl_succ"], @{thm nat_shl_char}, ["f", "g"], ["mul"]),
+   ("Nat.shiftRight", "shr", SOME (\<^Const>\<open>OShr\<close>, @{thm nat_op_eqs(13)}),
+      ["shr_zero", "shr_succ"], @{thm nat_shr_char}, ["f", "d"], ["div"])];
 
 fun const_dep d = String.isPrefix "=" d;
 fun dep_name d = if const_dep d then String.extract (d, 1, NONE) else d;
@@ -1289,10 +1300,9 @@ fun gen_load plan b path lthy0 =
       statements: the environment then has the same constants as in the full mode, also the
       ones that only proofs refer to, and a later module can be loaded with its proofs.*)
     val by_full_plan = (case full_path of SOME p => File.exists p | NONE => false);
-    val checked = space_explode " " (Config.get lthy0 check_names) |> filter_out (fn s => s = "");
     val all_cands =
       candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
-      |> skip ? (if by_full_plan then no_proofs checked else statements checked);
+      |> skip ? (if by_full_plan then no_proofs else statements (Config.get lthy0 keep_all));
     val plan_path =
       (case full_path of
         SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p
@@ -1376,15 +1386,6 @@ fun gen_load plan b path lthy0 =
          else "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)") ^
         " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
-    (*what became of the declarations that were to be checked with their proofs*)
-    val _ =
-      checked |> List.app (fn c =>
-        let
-          val st =
-            if member (op =) left c then "left out"
-            else if exists (fn d => cand_name d = c) cands then "kept"
-            else "not a candidate"
-        in log lthy0 ("checked " ^ c ^ ": " ^ st) end);
     val _ =
       writeln (summary ^
         (if null left then ""
@@ -1469,6 +1470,29 @@ fun diagnose path cname depth ctxt =
           writeln (cname ^ ": every subterm has a type; (value has a type, it is the stated one) = " ^
             Syntax.string_of_term ctxt top)
         end)
+  end;
+
+(*How long the check of a declaration takes in the current environment (for finding out why
+  something is slow in one environment and not in another): the value is inferred and compared
+  with the type, as by diag_top. The result and the time are printed.*)
+fun time_check path cname ctxt =
+  let
+    val {env, ...} = current ctxt;
+    val master = Resources.master_directory (Proof_Context.theory_of ctxt);
+    val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
+    val (ty, v) =
+      (case find_first (fn c => cand_name c = cname) cands of
+        SOME (CThm (_, _, ty, v)) => (ty, v)
+      | SOME (CDef (_, _, ty, v, _)) => (ty, v)
+      | _ => error ("no definition or theorem " ^ quote cname));
+    fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
+    val t = \<^Const>\<open>diag_top for env \<open>tm v\<close> \<open>tm ty\<close>\<close>;
+    val start = Timing.start ();
+    val res = Code_Evaluation.dynamic_value_strict ctxt t;
+    val time = Timing.result start;
+  in
+    writeln (cname ^ ": " ^ Syntax.string_of_term ctxt res ^ " in " ^
+      Time.toString (#elapsed time) ^ "s")
   end;
 
 fun load b path = gen_load NONE b path;

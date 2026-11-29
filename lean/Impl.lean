@@ -229,6 +229,120 @@ theorem div_mod (n m : Nat) : Nat.add (Nat.mul m (Nat.div n m)) (Nat.mod n m) = 
 theorem mod_lt (n m : Nat) : ble (Nat.succ (Nat.mod n (Nat.succ m))) (Nat.succ m) = Nat.succ Nat.zero :=
   congrArg ofBool (Nat.ble_eq.mpr (Nat.mod_lt n (Nat.succ_pos m)))
 
+/-! Bitwise operations (`Init.Data.Nat.Bitwise.Basic`), by their recursion on the halves of the
+    arguments; the bit of a step is a function of the two remainders, given by comparisons with
+    one. `Nat.bitwise` is defined by well-founded recursion; its unfolding is proved here with
+    `WellFounded.Nat.fix_eq`, without the equation lemmas that Lean would generate for it. -/
+section
+attribute [local semireducible] Nat.bitwise
+
+theorem bitwise_unfold (f : Bool → Bool → Bool) (n m : Nat) :
+    Nat.bitwise f n m =
+      (if n = 0 then (if f false true = true then m else 0)
+       else if m = 0 then (if f true false = true then n else 0)
+       else if f (decide (n % 2 = 1)) (decide (m % 2 = 1)) = true
+         then Nat.bitwise f (n / 2) (m / 2) + Nat.bitwise f (n / 2) (m / 2) + 1
+         else Nat.bitwise f (n / 2) (m / 2) + Nat.bitwise f (n / 2) (m / 2)) := by
+  show Nat.bitwise._unary f ⟨n, m⟩ = _
+  delta Nat.bitwise._unary
+  rw [WellFounded.Nat.fix_eq]
+  rfl
+
+theorem decide_eq (a b : Nat) : decide (a = b) = Nat.beq a b := by
+  cases h : Nat.beq a b
+  · exact decide_eq_false (Nat.ne_of_beq_eq_false h)
+  · exact decide_eq_true (Nat.eq_of_beq_eq_true h)
+
+/-- `if` on `Nat.succ n = 0`, for small branches: the step below rewrites with it instead of
+    reducing the `if` with its large branches, which the checker does slowly (it checks every
+    argument it substitutes). -/
+theorem ite_succ_eq_zero (n X Y : Nat) : (if Nat.succ n = 0 then X else Y) = Y := rfl
+
+/-- The step on two bits, with the halves and the bits as variables. -/
+theorem bitwise_bit (f : Bool → Bool → Bool) (bit : Nat → Nat → Nat)
+    (hb : ∀ x y : Bool, ofBool (f x y) = bit (ofBool x) (ofBool y)) (a b r : Nat) :
+    (if f (Nat.beq a 1) (Nat.beq b 1) = true then r + r + 1 else r + r) =
+      Nat.add (Nat.add r r) (bit (ofBool (Nat.beq a 1)) (ofBool (Nat.beq b 1))) := by
+  rw [← hb]; cases f (Nat.beq a 1) (Nat.beq b 1) <;> rfl
+
+theorem bitwise_unfold_ss (f : Bool → Bool → Bool) (n m : Nat) :
+    Nat.bitwise f (Nat.succ n) (Nat.succ m) =
+      (if f (Nat.beq (Nat.succ n % 2) 1) (Nat.beq (Nat.succ m % 2) 1) = true
+         then Nat.bitwise f (Nat.succ n / 2) (Nat.succ m / 2) + Nat.bitwise f (Nat.succ n / 2) (Nat.succ m / 2) + 1
+         else Nat.bitwise f (Nat.succ n / 2) (Nat.succ m / 2) + Nat.bitwise f (Nat.succ n / 2) (Nat.succ m / 2)) := by
+  rw [bitwise_unfold, ite_succ_eq_zero, ite_succ_eq_zero, decide_eq, decide_eq]
+
+theorem bitwise_ss (f : Bool → Bool → Bool) (bit : Nat → Nat → Nat)
+    (hb : ∀ x y : Bool, ofBool (f x y) = bit (ofBool x) (ofBool y)) (n m : Nat) :
+    Nat.bitwise f (Nat.succ n) (Nat.succ m) =
+      Nat.add
+        (Nat.add (Nat.bitwise f (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                    (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))))
+                 (Nat.bitwise f (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                    (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero)))))
+        (bit (beq (Nat.mod (Nat.succ n) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+             (beq (Nat.mod (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))) :=
+  (bitwise_unfold_ss f n m).trans (bitwise_bit f bit hb _ _ _)
+
+theorem land_zl (m : Nat) : Nat.land Nat.zero m = Nat.zero := by
+  show Nat.bitwise and 0 m = 0; rw [bitwise_unfold]; rfl
+theorem land_sz (n : Nat) : Nat.land (Nat.succ n) Nat.zero = Nat.zero := by
+  show Nat.bitwise and (Nat.succ n) 0 = 0; rw [bitwise_unfold]; rfl
+theorem land_ss (n m : Nat) : Nat.land (Nat.succ n) (Nat.succ m) =
+    Nat.add
+      (Nat.add (Nat.land (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                  (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))))
+               (Nat.land (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                  (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero)))))
+      (Nat.mul (beq (Nat.mod (Nat.succ n) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+               (beq (Nat.mod (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))) :=
+  bitwise_ss and Nat.mul (fun x y => by cases x <;> cases y <;> rfl) n m
+
+theorem lor_zl (m : Nat) : Nat.lor Nat.zero m = m := by
+  show Nat.bitwise or 0 m = m; rw [bitwise_unfold]; rfl
+theorem lor_sz (n : Nat) : Nat.lor (Nat.succ n) Nat.zero = Nat.succ n := by
+  show Nat.bitwise or (Nat.succ n) 0 = _; rw [bitwise_unfold]; rfl
+theorem lor_ss (n m : Nat) : Nat.lor (Nat.succ n) (Nat.succ m) =
+    Nat.add
+      (Nat.add (Nat.lor (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                  (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))))
+               (Nat.lor (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                  (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero)))))
+      (Nat.sub
+        (Nat.add (beq (Nat.mod (Nat.succ n) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+                 (beq (Nat.mod (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero)))
+        (Nat.mul (beq (Nat.mod (Nat.succ n) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+                 (beq (Nat.mod (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero)))) :=
+  bitwise_ss or (fun a b => Nat.sub (Nat.add a b) (Nat.mul a b))
+    (fun x y => by cases x <;> cases y <;> rfl) n m
+
+theorem xor_zl (m : Nat) : Nat.xor Nat.zero m = m := by
+  show Nat.bitwise bne 0 m = m; rw [bitwise_unfold]; rfl
+theorem xor_sz (n : Nat) : Nat.xor (Nat.succ n) Nat.zero = Nat.succ n := by
+  show Nat.bitwise bne (Nat.succ n) 0 = _; rw [bitwise_unfold]; rfl
+theorem xor_ss (n m : Nat) : Nat.xor (Nat.succ n) (Nat.succ m) =
+    Nat.add
+      (Nat.add (Nat.xor (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                  (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))))
+               (Nat.xor (Nat.div (Nat.succ n) (Nat.succ (Nat.succ Nat.zero)))
+                  (Nat.div (Nat.succ m) (Nat.succ (Nat.succ Nat.zero)))))
+      (Nat.sub
+        (Nat.add (beq (Nat.mod (Nat.succ n) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+                 (beq (Nat.mod (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero)))
+        (Nat.mul (Nat.succ (Nat.succ Nat.zero))
+          (Nat.mul (beq (Nat.mod (Nat.succ n) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+                   (beq (Nat.mod (Nat.succ m) (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))))) :=
+  bitwise_ss bne (fun a b => Nat.sub (Nat.add a b) (Nat.mul (Nat.succ (Nat.succ Nat.zero)) (Nat.mul a b)))
+    (fun x y => by cases x <;> cases y <;> rfl) n m
+end
+
+theorem shl_zero (n : Nat) : Nat.shiftLeft n Nat.zero = n := rfl
+theorem shl_succ (n m : Nat) :
+    Nat.shiftLeft n (Nat.succ m) = Nat.shiftLeft (Nat.mul (Nat.succ (Nat.succ Nat.zero)) n) m := rfl
+theorem shr_zero (n : Nat) : Nat.shiftRight n Nat.zero = n := rfl
+theorem shr_succ (n m : Nat) :
+    Nat.shiftRight n (Nat.succ m) = Nat.div (Nat.shiftRight n m) (Nat.succ (Nat.succ Nat.zero)) := rfl
+
 end ImplAux.NatOp
 
 /-- How `Acc.rec` computes. `Acc` is not implemented: the Isabelle side has it in its model
@@ -260,7 +374,12 @@ def natOpEqs : List (Lean.Name × List Lean.Name) :=
       ``ImplAux.NatOp.ble_ss, ``ImplAux.NatOp.ble_eq]),
    (``Nat.beq, [``ImplAux.NatOp.beq_zz, ``ImplAux.NatOp.beq_zs, ``ImplAux.NatOp.beq_sz,
       ``ImplAux.NatOp.beq_ss, ``ImplAux.NatOp.beq_eq]),
-   (``Nat.div_add_mod, [``ImplAux.NatOp.div_zero, ``ImplAux.NatOp.div_mod, ``ImplAux.NatOp.mod_lt])]
+   (``Nat.div_add_mod, [``ImplAux.NatOp.div_zero, ``ImplAux.NatOp.div_mod, ``ImplAux.NatOp.mod_lt]),
+   (``Nat.land, [``ImplAux.NatOp.land_zl, ``ImplAux.NatOp.land_sz, ``ImplAux.NatOp.land_ss]),
+   (``Nat.lor, [``ImplAux.NatOp.lor_zl, ``ImplAux.NatOp.lor_sz, ``ImplAux.NatOp.lor_ss]),
+   (``Nat.xor, [``ImplAux.NatOp.xor_zl, ``ImplAux.NatOp.xor_sz, ``ImplAux.NatOp.xor_ss]),
+   (``Nat.shiftLeft, [``ImplAux.NatOp.shl_zero, ``ImplAux.NatOp.shl_succ]),
+   (``Nat.shiftRight, [``ImplAux.NatOp.shr_zero, ``ImplAux.NatOp.shr_succ])]
 
 /-- What to export along with the targets. -/
 def implRoots : List Lean.Name :=

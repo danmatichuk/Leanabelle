@@ -19,10 +19,14 @@ text \<open>
 lemma some_neq_None: "(case x of None \<Rightarrow> False | Some y \<Rightarrow> True) \<Longrightarrow> x \<noteq> None"
   by (cases x) simp_all
 
+unbundle bit_operations_syntax
+
 lemma nat_op_eqs:
   "(+) = nat_op OAdd" "(-) = nat_op OSub" "(*) = nat_op OMul" "(^) = nat_op OPow"
   "(\<lambda>n m. if n \<le> m then 1 else 0) = nat_op OBle" "(\<lambda>n m. if n = m then 1 else 0) = nat_op OBeq"
   "(div) = nat_op ODiv" "(mod) = nat_op OMod"
+  "(\<lambda>n m. n AND m) = nat_op OAnd" "(\<lambda>n m. n OR m) = nat_op OOr" "(\<lambda>n m. n XOR m) = nat_op OXor"
+  "(\<lambda>n m. n * 2 ^ m) = nat_op OShl" "(\<lambda>n m. n div 2 ^ m) = nat_op OShr"
   by (intro HOL.ext; simp)+
 
 lemma natop_emb:

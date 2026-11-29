@@ -18,6 +18,11 @@ structure St where
   only : Option NameSet := none
   /-- Values to write in place of the ones in the environment (`Modules.propProjOverrides`). -/
   overrides : NameMap Expr := {}
+  /-- If given, only the theorems in it are written with their proofs; any other theorem is
+      written with its statement and a placeholder for the proof (`Sort 0`), and what only its
+      proof refers to is not written. For loading without proofs (`lean_skip_proofs`), where
+      such a theorem is taken by its statement. -/
+  proofsOf : Option NameSet := none
 
 abbrev M := ReaderT (Environment × IO.FS.Handle) (StateT St IO)
 
@@ -131,8 +136,12 @@ partial def visit (n : Name) : M Unit := do
       | .regular h => toString h.toNat
     emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val} {hint})"
   | .thmInfo v =>
-    let val := ((← get).overrides.get? n).getD v.value
-    mark n; visitImpl n; deps v.type; deps val
+    let withProof := match (← get).proofsOf with
+      | some s => s.contains n
+      | none => true
+    let ov := (← get).overrides
+    let val := if withProof then (ov.get? n).getD v.value else .sort .zero
+    mark n; visitImpl n; deps v.type; if withProof then deps val
     emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val})"
   | .opaqueInfo v =>
     let val := ((← get).overrides.get? n).getD v.value
@@ -183,7 +192,7 @@ structure Extra where
 /-- Writes the named constants, the extra declarations, and everything they depend on. -/
 def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
     (extras : List Extra := []) (only : Option NameSet := none)
-    (overrides : NameMap Expr := {}) : IO NameSet := do
+    (overrides : NameMap Expr := {}) (proofsOf : Option NameSet := none) : IO NameSet := do
   let h ← IO.FS.Handle.mk out .write
   h.putStrLn "("
   let act : M Unit := do
@@ -193,7 +202,7 @@ def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
       for e in [x.type, x.value] do
         ((expandStr e).getUsedConstants.filter env.contains).forM visit
       emit s!"(thm {nm x.name} {lps x.levelParams} {← dumpExpr x.type} {← dumpExpr x.value})"
-  let (_, st) ← (act.run (env, h)).run { only, overrides }
+  let (_, st) ← (act.run (env, h)).run { only, overrides, proofsOf }
   h.putStrLn ")"
   return st.visited
 
