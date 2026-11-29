@@ -123,20 +123,24 @@ next
 qed
 
 text \<open>Related elements have the same class: what \<open>Quot.sound\<close> says.\<close>
-lemma qmk_sound: "qrel A R a b \<Longrightarrow> qmk A R a = qmk A R b"
-  using qrep_eq[OF qrel_qeq, of A R a b] by (simp add: qmk_def)
-
-lemma qmk_eq: "qeq A R a b \<Longrightarrow> A \<notin> elts Props \<Longrightarrow> qmk A R a = qmk A R b"
-  using qrep_eq[of A R a b] by (simp add: qmk_def)
+lemma qmk_sound:
+  assumes r: "qrel A R a b"
+  shows "qmk A R a = qmk A R b"
+proof (cases "A \<in> elts Props")
+  case True
+  from r have "a \<in> elts A" "b \<in> elts A" by (simp_all add: qrel_def)
+  with True have "a = b" by auto
+  then show ?thesis by simp
+next
+  case False
+  with qrep_eq[OF qrel_qeq[OF r]] show ?thesis by (simp add: qmk_def)
+qed
 
 lemma qout_qmk: "qout A (qmk A R a) = (if A \<in> elts Props then a else qrep A R a)"
   by (simp add: qout_def qmk_def)
 
 lemma qout_mem: "q \<in> elts (quotS A R) \<Longrightarrow> qout A q \<in> elts A"
   by (auto simp: quotS_iff qout_qmk qrep(1))
-
-lemma qmk_qout: "q \<in> elts (quotS A R) \<Longrightarrow> qmk A R (qout A q) = q"
-  by (auto simp: quotS_iff qout_qmk qmk_def qrep_idem)
 
 text \<open>A function that respects the relation has the same value at the representative.\<close>
 lemma qout_resp:
@@ -189,9 +193,9 @@ lemma respT_D:
     and h: "h \<in> elts (respT v A R B f)" and r: "qrel A R a b"
   shows "aapp f a = aapp f b"
 proof -
-  from r have a: "a \<in> elts A" and b: "b \<in> elts A" and "0 \<in> elts (aapp (aapp R a) b)"
+  from r have a: "a \<in> elts A" and b: "b \<in> elts A" and z: "0 \<in> elts (aapp (aapp R a) b)"
     by (simp_all add: qrel_def)
-  from aPi_D[OF aPi_D[OF aPi_D[OF h[unfolded respT_def] a] b] this]
+  from aPi_D[OF aPi_D[OF aPi_D[OF h[unfolded respT_def] a] b] z]
     eqV_app[OF B aPi_D[OF f a] aPi_D[OF f b]]
   show ?thesis by (auto split: if_splits)
 qed
@@ -277,10 +281,10 @@ proof (intro aPi_eq_one)
     and h: "h \<in> elts (aapp (aapp R a) b)"
   from h relT_Props[OF R a b] have "aapp (aapp R a) b = 1" by auto
   with a b have "qmk A R a = qmk A R b" by (intro qmk_sound) (simp add: qrel_def)
-  with eqV_app[OF quotS_sort[OF A] qmk_mem[OF a] qmk_mem[OF b], of R R]
+  with eqV_app[OF quotS_sort[OF A, of R] qmk_mem[OF a, of R] qmk_mem[OF b, of R]]
   show "aapp (aapp (aapp (eqV u) (aapp (aapp (quotV u) A) R))
          (aapp (aapp (aapp (quotmkV u) A) R) a)) (aapp (aapp (aapp (quotmkV u) A) R) b) = 1"
-    by (simp add: quotV_app[OF A R] quotmkV_app[OF A R])
+    by (simp add: quotV_app[OF A R] quotmkV_app[OF A R a] quotmkV_app[OF A R b])
 qed
 
 end

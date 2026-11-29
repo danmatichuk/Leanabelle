@@ -28,6 +28,7 @@ session CIC_Model in Model = CIC_Base +
   theories
     CIC_Struct_Ext
     CIC_Acc
+    CIC_Quot
 
 session CIC_Port in Port = CIC_Model +
   description "
@@ -37,6 +38,7 @@ session CIC_Port in Port = CIC_Model +
   theories
     CIC_Axioms
     CIC_Acc_Port
+    CIC_Quot_Port
     CIC_Module
 
 session Lean_Init in Modules = CIC_Port +
