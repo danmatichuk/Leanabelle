@@ -32,7 +32,11 @@ elab_rules : command
     let only := ns.foldl (·.insert ·) impls
     let roots ← ids.toList.mapM fun (id : TSyntax `ident) =>
       liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
-    let written ← dumpToSet env path.getString roots [] (some only)
+    -- the equations for the operations on numbers that the slice has
+    let reach := ImplGen.cone env roots
+    let eqs := natOpEqs.foldl (init := []) fun acc (c, es) =>
+      if own.contains c && reach.contains c then acc ++ es else acc
+    let written ← dumpToSet env path.getString (roots ++ eqs) [] (some only)
     IO.println s!"{written.size} constants"
 
 #port_sample "../export/prelude_sample.sexp" Init.Prelude

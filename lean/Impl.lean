@@ -181,6 +181,33 @@ def Decidable.rec.{u} {p : Prop} {motive : _root_.Decidable p → Sort u}
 
 end Impl
 
+/-! The equations that determine the operations on natural numbers which Lean's kernel computes
+    on literals. The Isabelle side derives from them that the constants are those operations,
+    and then computes them on literals too (`s_natop`). They are stated with `Nat.zero` and
+    `Nat.succ`, without type classes, and hold by computation. -/
+namespace ImplAux.NatOp
+
+theorem add_zero (n : Nat) : Nat.add n Nat.zero = n := rfl
+theorem add_succ (n m : Nat) : Nat.add n (Nat.succ m) = Nat.succ (Nat.add n m) := rfl
+theorem mul_zero (n : Nat) : Nat.mul n Nat.zero = Nat.zero := rfl
+theorem mul_succ (n m : Nat) : Nat.mul n (Nat.succ m) = Nat.add (Nat.mul n m) n := rfl
+theorem pred_zero : Nat.pred Nat.zero = Nat.zero := rfl
+theorem pred_succ (n : Nat) : Nat.pred (Nat.succ n) = n := rfl
+theorem sub_zero (n : Nat) : Nat.sub n Nat.zero = n := rfl
+theorem sub_succ (n m : Nat) : Nat.sub n (Nat.succ m) = Nat.pred (Nat.sub n m) := rfl
+theorem pow_zero (n : Nat) : Nat.pow n Nat.zero = Nat.succ Nat.zero := rfl
+theorem pow_succ (n m : Nat) : Nat.pow n (Nat.succ m) = Nat.mul (Nat.pow n m) n := rfl
+
+end ImplAux.NatOp
+
+/-- The equations, with the constant whose module they are exported with. -/
+def natOpEqs : List (Lean.Name × List Lean.Name) :=
+  [(``Nat.add, [``ImplAux.NatOp.add_zero, ``ImplAux.NatOp.add_succ]),
+   (``Nat.mul, [``ImplAux.NatOp.mul_zero, ``ImplAux.NatOp.mul_succ]),
+   (``Nat.pred, [``ImplAux.NatOp.pred_zero, ``ImplAux.NatOp.pred_succ]),
+   (``Nat.sub, [``ImplAux.NatOp.sub_zero, ``ImplAux.NatOp.sub_succ]),
+   (``Nat.pow, [``ImplAux.NatOp.pow_zero, ``ImplAux.NatOp.pow_succ])]
+
 /-- What to export along with the targets. -/
 def implRoots : List Lean.Name :=
   [``Impl.True, ``Impl.True.intro, ``Impl.True.rec, ``Impl.False, ``Impl.False.rec,

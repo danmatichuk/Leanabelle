@@ -23,6 +23,12 @@
     not have them. A later proof that uses a theorem refers to it by name, and finds its
     statement in the environment.
 
+    Operations on natural numbers (Nat.add, Nat.mul, Nat.sub, Nat.pow): once the equations
+    that determine them have been checked (ImplAux.NatOp in lean/Impl.lean; they are taken
+    first in their module), each is recorded in the environment as the operation it is, in a
+    link of its own (inv_natop), and from then on the checker computes it on literals. That
+    it is the operation is derived by porting the constant and the equations (natop_emb).
+
     The axiom propext, and funext (which Lean proves from quotients, that the model does not
     have), are added as axioms, each in a link of its own, with the proof that the statement
     holds in the model (CIC_Axioms).
@@ -114,22 +120,30 @@ datatype cand =
   | CStruct of string * string * string list * term * term * int * int
   | CThm of string * string list * term * term
   | CAx of string * string list * term
-  | CStmt of string * string list * term;
+  | CStmt of string * string list * term
+  | COps;   (*the point at which operations on numbers are recorded*)
 
 fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CStruct (c, _, _, _, _, _, _)) = c
   | cand_name (CThm (c, _, _, _)) = c
   | cand_name (CAx (c, _, _)) = c
-  | cand_name (CStmt (c, _, _)) = c;
+  | cand_name (CStmt (c, _, _)) = c
+  | cand_name COps = "(operations on natural numbers)";
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
   | cand_terms (CThm (_, _, ty, v)) = [ty, v]
   | cand_terms (CAx (_, _, ty)) = [ty]
-  | cand_terms (CStmt (_, _, ty)) = [ty];
+  | cand_terms (CStmt (_, _, ty)) = [ty]
+  | cand_terms COps = [];
 
+(*what is a link of its own*)
 fun is_axiom (CAx _) = true
+  | is_axiom COps = true
   | is_axiom _ = false;
+
+val natop_prefix = "ImplAux.NatOp.";
+fun is_natop_eq c = String.isPrefix natop_prefix (cand_name c);
 
 val known_axioms = ["propext", "funext"];
 
@@ -262,7 +276,7 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
   | entry_tm (CStmt (c, ps, ty)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
-  | entry_tm (CAx (c, _, _)) = error ("Lean_Module: axiom in a batch: " ^ c);
+  | entry_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 fun proof_tm (CThm (_, _, _, v)) = SOME (tm v)
   | proof_tm _ = NONE;
@@ -312,7 +326,7 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
   | wire_tm (CStmt (c, ps, ty)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
-  | wire_tm (CAx (c, _, _)) = error ("Lean_Module: axiom in a batch: " ^ c);
+  | wire_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 
 (* a batch *)
@@ -630,10 +644,105 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left
      kept = kept + 1, left = left, lthy = lthy1}: state
   end;
 
+(*Operations on natural numbers: Lean constant, short name, the operation, the equations
+  (ImplAux.NatOp), the rule that concludes which operation of HOL it is, with the variables
+  that stand for constants, and the operations that have to be known before.*)
+val natops =
+  [("Nat.add", "add", SOME (\<^Const>\<open>OAdd\<close>, @{thm nat_op_eqs(1)}), ["add_zero", "add_succ"],
+      @{thm nat_add_char}, ["f"], []),
+   ("Nat.mul", "mul", SOME (\<^Const>\<open>OMul\<close>, @{thm nat_op_eqs(3)}), ["mul_zero", "mul_succ"],
+      @{thm nat_mul_char}, ["g", "f"], ["add"]),
+   ("Nat.pred", "pred", NONE, ["pred_zero", "pred_succ"], @{thm nat_pred_char}, ["p"], []),
+   ("Nat.sub", "sub", SOME (\<^Const>\<open>OSub\<close>, @{thm nat_op_eqs(2)}), ["sub_zero", "sub_succ"],
+      @{thm nat_sub_char}, ["s", "p"], ["pred"]),
+   ("Nat.pow", "pow", SOME (\<^Const>\<open>OPow\<close>, @{thm nat_op_eqs(4)}), ["pow_zero", "pow_succ"],
+      @{thm nat_pow_char}, ["w", "g"], ["mul"])];
+
+(*The operations whose equations are there, as the next links of the chain. The constants and
+  equations are ported together, once: an equation of one operation mentions another.*)
+fun commit_natops name (st0 as {chain = {inv = inv0, ...}, count = count0, lthy = lthy0, ...}: state) =
+  let
+    fun pn s = name ^ "_" ^ string_of_int count0 ^ "_" ^ s;
+    val specs =
+      maps (fn (c, s, _, lemmas, _, _, _) =>
+        (Lean_Port.Constant, c, Binding.name (pn s)) ::
+        map (fn l => (Lean_Port.Theorem, natop_prefix ^ l, Binding.name (pn l))) lemmas) natops;
+    (*out of the local theory, so that the ported constants are constants of the theory*)
+    val lthy1 = Lean_Port.port inv0 specs lthy0 |> reinit;
+    (*which operations of HOL the ported constants are*)
+    fun derive (_, s, _, lemmas, rule, vars, deps) done =
+      let
+        val inst =
+          map2 (fn v => fn d => ((v, 0), Thm.cterm_of lthy1 (Syntax.read_term lthy1 (pn d))))
+            vars (s :: deps);
+        val th =
+          (infer_instantiate lthy1 inst rule OF
+            (map (Proof_Context.get_thm lthy1 o pn) lemmas @
+             map (fn d => the (AList.lookup (op =) done d)) deps))
+          |> ALLGOALS (assume_tac lthy1) |> Seq.hd;
+      in (s, th) :: done end;
+    val chars = fold derive natops [];
+
+    (*one operation*)
+    fun link (c, short, opn, thm_eq) ({chain = {env, model, inv}, count, kept, left, lthy}: state) =
+      let
+        val holds =
+          @{thm natop_emb} OF
+            [Proof_Context.get_thm lthy (pn short ^ "_emb"),
+             Thm.transfer' lthy (the (AList.lookup (op =) chars short)), thm_eq,
+             inv RS @{thm inv_base_vals}];
+        val thy0 = Proof_Context.theory_of lthy;
+        val senvT = \<^typ>\<open>senv\<close>;
+        val b = Binding.name (name ^ "_" ^ string_of_int count ^ "_env");
+        val env' = Const (Sign.full_name thy0 b, senvT);
+        val rhs = \<^Const>\<open>ext_natop for env \<open>Lean_Exec.mk_name c\<close> opn\<close>;
+        fun define thy =
+          let
+            val thy1 = Sign.add_consts [(b, senvT, NoSyn)] thy;
+            val (eq, thy2) =
+              Global_Theory.add_def (Thm.def_binding b, Logic.mk_equals (env', rhs)) thy1;
+          in (eq, Code.declare_default_eqns_global [(eq, true)] thy2) end;
+        val (eq, lthy') = lthy |> Local_Theory.background_theory_result define ||> reinit;
+        val env_def = Thm.transfer' lthy' eq;
+        val declared =
+          Goal.prove lthy' [] []
+            (HOLogic.mk_Trueprop (Envir.beta_norm
+              (\<^term>\<open>\<lambda>(C::senv) c. (case s_const C c of None \<Rightarrow> False | Some y \<Rightarrow> True)\<close> $
+                env $ Lean_Exec.mk_name c)))
+            (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
+          RS @{thm some_neq_None};
+        val inv' =
+          Local_Defs.fold lthy' [env_def]
+            (@{thm inv_natop} OF [Thm.transfer' lthy' inv, declared, Thm.transfer' lthy' holds]);
+        val _ = log lthy ("operation " ^ c);
+      in
+        {chain = {env = env', model = model, inv = inv'}, count = count + 1,
+         kept = kept, left = left, lthy = lthy'}: state
+      end;
+    val {chain, count, kept, left, ...} = st0;
+  in
+    fold (fn (c, short, opn, _, _, _, _) =>
+      (case opn of
+        NONE => I
+      | SOME (opn, thm_eq) => link (c, short, opn, thm_eq))) natops
+      {chain = chain, count = count, kept = kept, left = left, lthy = lthy1}
+  end;
+
+(*all of them, or none if that fails*)
+fun try_natops name (st as {lthy, ...}: state) =
+  (case Exn.result (commit_natops name) st of
+    Exn.Res st' => st'
+  | Exn.Exn exn =>
+      if Exn.is_interrupt exn then Exn.reraise exn
+      else
+        (log lthy ("operations on natural numbers are not established here: " ^
+           (case exn of ERROR msg => msg | _ => Runtime.exn_message exn)); st));
+
 (*the batches up to an axiom together, then the axiom*)
 fun process name skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
+      | is_ax [COps] = true
       | is_ax _ = false;
     fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
@@ -645,6 +754,7 @@ fun process name skip search seconds batches st =
              {chain = chain, count = count, kept = kept, left = c :: left, lthy = lthy}));
     fun go [] st = st
       | go ([CAx ax] :: rest) st = go rest (axiom ax st)
+      | go ([COps] :: rest) st = go rest (try_natops name st)
       | go bs st =
           let val (run, rest) = chop_prefix (not o is_ax) bs
           in go rest (commit_batches name skip search seconds run st) end;
@@ -687,9 +797,19 @@ fun gen_load plan b path lthy0 =
     val too_large =
       map_filter (fn (c, n) => if n > limit then SOME (cand_name c) else NONE) sized0;
     val sizes = Symtab.make (map (fn (c, n) => (cand_name c, n)) sized0);
+    (*the equations for operations on numbers first, with what they need; after the last of
+      them the operations are recorded*)
+    val sorted =
+      map_filter (fn (c, n) => if n > limit then NONE else SOME c) sized0
+      |> List.partition is_natop_eq |> (op @) |> sort_cands;
+    val last_eq = find_index is_natop_eq (rev sorted);
+    val sorted' =
+      if last_eq < 0 then sorted
+      else
+        let val k = length sorted - last_eq
+        in take k sorted @ [COps] @ drop k sorted end;
     val sized =
-      sort_cands (map_filter (fn (c, n) => if n > limit then NONE else SOME c) sized0)
-      |> map (fn c => (c, the (Symtab.lookup sizes (cand_name c))));
+      map (fn c => (c, the_default 0 (Symtab.lookup sizes (cand_name c)))) sorted';
     fun batches [] [] _ = []
       | batches [] cur _ = [rev cur]
       | batches ((c, n) :: rest) cur total =

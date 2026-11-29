@@ -161,3 +161,14 @@ BitVec.rec
 UInt32
 UInt32.rec
 BitVec.ofNatLT
+UInt32.ofNatLT
+ImplAux.NatOp.add_zero
+ImplAux.NatOp.add_succ
+ImplAux.NatOp.mul_zero
+ImplAux.NatOp.mul_succ
+ImplAux.NatOp.pred_zero
+ImplAux.NatOp.pred_succ
+ImplAux.NatOp.sub_zero
+ImplAux.NatOp.sub_succ
+ImplAux.NatOp.pow_zero
+ImplAux.NatOp.pow_succ

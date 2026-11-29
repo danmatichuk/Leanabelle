@@ -104,7 +104,9 @@ elab_rules : command
           else acc.insert n
         else acc
       let only := ns.foldl (·.insert ·) impls
-      let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) ns.toList [] (some only)
+      -- the equations for operations on numbers, with the module of the operation
+      let eqs := natOpEqs.foldl (init := []) fun acc (c, es) => if own.contains c then acc ++ es else acc
+      let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) (ns.toList ++ eqs) [] (some only)
       writtenImpl := written.foldl (init := writtenImpl) fun acc n =>
         if Modules.isImplName n then acc.insert n else acc
       IO.println s!"{m}: {ns.size} constants"
