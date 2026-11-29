@@ -5,6 +5,8 @@ Char.lt
 Char.instLT
 Char.instDecidableLt
 Char.isValidCharNat
-_private.Init.Data.Char.Basic.0.Char.isValidUInt32.match_1_1
-_private.Init.Data.Char.Basic.0.Char.isValidChar_of_isValidCharNat.match_1_1
+Char.ofUInt8._proof_1
+Char.ofUInt8._proof_2
+Char.ofUInt8
 Char.toNat
+Char.toUInt8

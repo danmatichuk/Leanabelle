@@ -95,6 +95,8 @@ WellFounded.Nat.fix.go
 WellFounded.Nat.fix._proof_2
 WellFounded.Nat.fix
 WellFounded.Nat.fix.go.congr_simp
+WellFounded.Nat.fix.go_congr
+WellFounded.Nat.fix_eq
 WellFounded.casesOn
 WellFounded.fixF_eq
 WellFounded.fix_eq

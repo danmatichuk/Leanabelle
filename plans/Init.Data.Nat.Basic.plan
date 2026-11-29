@@ -325,6 +325,7 @@ Nat.ne_zero_of_lt
 Nat.not_add_one_le_self
 _private.Init.Data.Nat.Basic.0.Nat.not_add_one_le_zero.match_1_1
 Nat.not_add_one_le_zero
+Nat.not_beq_eq_true_eq
 Nat.not_le_eq
 Nat.not_ge_eq
 Nat.not_lt_of_le
@@ -346,12 +347,16 @@ _private.Init.Data.Nat.Basic.0.Nat.or_exists_add_one.match_1_3
 Nat.or_exists_add_one
 Nat.pow_add_one
 _private.Init.Data.Nat.Basic.0.Nat.pow_le_pow_left.match_1_1
+Nat.pow_le_pow_left._f
+Nat.pow_le_pow_left
 _private.Init.Data.Nat.Basic.0.Nat.pow_le_pow_right.match_1_3
 _private.Init.Data.Nat.Basic.0.Nat.pow_le_pow_right.match_1_1
 Nat.pow_le_pow_right._f
 Nat.pow_le_pow_right
 _private.Init.Data.Nat.Basic.0.Nat.pow_left_inj.match_1_1
 Nat.pow_one
+Nat.pow_lt_pow_left
+Nat.pow_left_inj
 Nat.pow_zero
 Nat.pred_eq_sub_one
 _private.Init.Data.Nat.Basic.0.Nat.pred_inj.match_1_1
@@ -467,5 +472,3 @@ _private.Init.Data.Nat.Basic.0.Nat.repeat.match_1.splitter
 _private.Init.Data.Nat.Basic.0.Nat.repeatTR.loop._sunfold
 _private.Init.Data.Nat.Basic.0.Nat.repeatTR.loop.eq_1
 _private.Init.Data.Nat.Basic.0.Nat.repeatTR.loop.eq_def
-Nat.pow_le_pow_left._f
-Nat.pow_le_pow_left

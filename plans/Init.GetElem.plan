@@ -36,8 +36,12 @@ GetElem?.recOn
 List.instGetElemNatLtLength
 _private.Init.GetElem.0.List.getElem?_eq_none_iff.match_1_1
 _private.Init.GetElem.0.List.getElem?_eq_none_iff._simp_1_3
-_private.Init.GetElem.0.List.getElem_cons_drop.match_1_1
+List.getElem_cons_succ
+List.getElem_cons_zero
 _private.Init.GetElem.0.List.getElem_mem.match_1_1
+List.getElem_mem._f
+List.getElem_mem
+List.getElem_mem._simp_1
 _private.Init.GetElem.0.GetElem?.match_1.eq_1
 _private.Init.GetElem.0.GetElem?.match_1.eq_2
 _private.Init.GetElem.0.GetElem?.match_1.splitter
