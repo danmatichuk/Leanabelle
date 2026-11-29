@@ -6,5 +6,8 @@ _private.Init.Util.0.withPtrEqDecEq.match_1
 dbgSleep
 dbgStackTrace
 dbgStackTraceIf
+dbgTrace
+dbgTraceIfShared
+dbgTraceVal
 withPtrAddr
 withPtrEqDecEq

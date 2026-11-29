@@ -105,6 +105,8 @@ Option.sequence
 Option.sequence_none
 Option.sequence_some
 Option.some_get
+Option.toArray
+Option.toList
 Option.tryCatch
 instFunctorOption
 instMonadOption

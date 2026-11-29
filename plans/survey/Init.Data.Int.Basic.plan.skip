@@ -96,3 +96,7 @@ IntCast.mk.noConfusion
 IntCast.recOn
 instCoeHTCTIntOfIntCast
 instCoeTailIntOfIntCast
+ImplAux.Iota.Int.negSucc
+ImplAux.Iota.Int.ofNat
+rule:ImplAux.Iota.Int.negSucc
+rule:ImplAux.Iota.Int.ofNat

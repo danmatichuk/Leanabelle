@@ -1,6 +1,8 @@
 Id
 Id.run
 Id.instMonad
+ForIn.toArray
+ForIn.toList
 Id.hasBind
 Id.instMonadAttach._proof_1
 Id.instMonadAttach

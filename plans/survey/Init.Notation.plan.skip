@@ -16,3 +16,4 @@ Lean.Parser.Category.structInstFieldDecl
 Lean.Parser.Category.stx
 Lean.Parser.Category.tactic
 Lean.Parser.Category.term
+Lean.instCoeSyntaxNodeKindSyntaxNodeKinds
