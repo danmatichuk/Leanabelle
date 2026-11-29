@@ -16,6 +16,10 @@
         HOL (b_ops), so that ported theorems are stated with those.
     After that, Lean_Port.port with b_inv carries definitions and theorems over.
 
+    chain b inv: the last two steps for an environment whose model is valid by the theorem inv,
+    however it was built (for the chain of modules of lean_module.ML): the rules for its
+    connectives as b_connectives, and its operations of Nat as b_ops.
+
     setup_port b path specs: the same, and ports specs as Lean_Port.port does. This is faster
     than a separate call: the code generator translates an environment anew in every theory
     that evaluates something, which is most of the time spent, and here all evaluation happens
@@ -32,6 +36,7 @@ sig
   val setup: binding -> string -> local_theory -> local_theory
   val setup_port: binding -> string -> (Lean_Port.kind * string * binding) list ->
     local_theory -> local_theory
+  val chain: binding -> thm -> local_theory -> local_theory
 end;
 
 structure Lean_Setup: LEAN_SETUP =
@@ -75,14 +80,14 @@ fun operation_specs const_names b =
       map (fn l => (Lean_Port.Theorem, "Port." ^ l, bn l)) lemmas) (present_operations const_names)
   end;
 
-(*eqs: what the environment holds for operation_specs*)
-fun port_operations inv const_names b eqs lthy =
+(*after the constants and theorems of operation_specs have been ported: which operations of
+  HOL they are*)
+fun derive_operations const_names b lthy' =
   let
     val name = Binding.name_of b;
     fun bn s = Binding.suffix_name ("_" ^ s) b;
     fun nm s = name ^ "_" ^ s;
     val present = present_operations const_names;
-    val lthy' = Lean_Port.port_with inv (operation_specs const_names b) eqs lthy;
     fun derive (c, lemmas, rule, vars, deps) done =
       let
         val consts = c :: deps;
@@ -101,6 +106,88 @@ fun port_operations inv const_names b eqs lthy =
     if null present then lthy'
     else
       lthy' |> Local_Theory.note ((bn "ops", @{attributes [lean_ops]}), ops) |> snd
+  end;
+
+(*eqs: what the environment holds for operation_specs*)
+fun port_operations inv const_names b eqs lthy =
+  lthy
+  |> Lean_Port.port_with inv (operation_specs const_names b) eqs
+  |> derive_operations const_names b;
+
+(*the rule for a connective, from the value of its definition in the model*)
+fun connective_rule ctxt (c, def, rule) value =
+  let
+    val eq =
+      Goal.prove ctxt [] []
+        (HOLogic.mk_Trueprop (HOLogic.mk_eq
+          (HOLogic.dest_Trueprop (Thm.concl_of value) |> HOLogic.dest_eq |> #1,
+           HOLogic.dest_Trueprop (Thm.prop_of def) |> HOLogic.dest_eq |> #1)))
+        (fn {context = ctxt', ...} =>
+          simp_tac (ctxt' |> Simplifier.add_simps [value, def, @{thm sortV_zero}]) 1)
+      handle ERROR _ => error ("Unexpected implementation of " ^ quote c)
+  in Simplifier.rewrite_rule ctxt [(eq RS @{thm sym}) RS @{thm eq_reflection}] rule end;
+
+fun chain b inv lthy =
+  let
+    fun bn s = Binding.suffix_name ("_" ^ s) b;
+    val (M, C) =
+      (case HOLogic.dest_Trueprop (Thm.concl_of inv) of
+        _ $ M $ C => (M, C)
+      | _ => error "Expected a theorem of the form: inv M C");
+    val mk = Lean_Exec.mk_name;
+
+    (*what the environment has: one evaluation*)
+    val conn_tms = map (fn (c, _, _) => \<^Const>\<open>defn_expr for C \<open>mk c\<close>\<close>) connectives;
+    val ex_tm = \<^Const>\<open>defn_expr1 for C \<open>mk "Exists"\<close>\<close>;
+    val op_tms =
+      map (fn (c, _, _, _, _) => \<^Const>\<open>const_expr for C \<open>mk ("Port." ^ c)\<close>\<close>) operations;
+    val (conn_vals, (ex_val, op_vals)) =
+      Code_Evaluation.dynamic_value_strict lthy
+        (HOLogic.mk_prod (HOLogic.mk_list \<^typ>\<open>expr option\<close> conn_tms,
+          HOLogic.mk_prod (ex_tm, HOLogic.mk_list \<^typ>\<open>expr option\<close> op_tms)))
+      |> HOLogic.dest_prod |>> HOLogic.dest_list ||> HOLogic.dest_prod ||> apsnd HOLogic.dest_list;
+    val present = filter (is_some_tm o #2) (connectives ~~ conn_vals);
+    val has_ex = is_some_tm ex_val;
+    val const_names =
+      map_filter (fn ((c, _, _, _, _), v) => if is_some_tm v then SOME ("Port." ^ c) else NONE)
+        (operations ~~ op_vals);
+
+    (*the connectives*)
+    val goals =
+      map HOLogic.mk_eq
+        (filter (is_some_tm o #2) (conn_tms ~~ conn_vals) @
+          (if has_ex then [(ex_tm, ex_val)] else []));
+    val eqs =
+      if null goals then []
+      else
+        Goal.prove lthy [] [] (HOLogic.mk_Trueprop (foldr1 HOLogic.mk_conj goals))
+          (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
+        |> HOLogic.conj_elims;
+    val (conn_eqs, ex_eqs) = chop (length present) eqs;
+    val rules =
+      map2 (fn (conn, _) => fn eq => connective_rule lthy conn (Lean_Port.value_of inv eq lthy))
+        present conn_eqs;
+    val ex_rules =
+      if not has_ex then []
+      else
+        let
+          val value = @{thm defn_value1} OF [inv, hd ex_eqs];
+          val eq =
+            Goal.prove lthy ["n"] []
+              (HOLogic.mk_Trueprop (Envir.beta_norm
+                (\<^term>\<open>\<lambda>(M::model) n. m_const M (Name STR ''Exists'') [n] = exV n\<close> $ M $
+                  Free ("n", \<^typ>\<open>nat\<close>))))
+              (fn {context = ctxt, ...} =>
+                simp_tac (ctxt |> Simplifier.add_simps [value, @{thm exV_def}, @{thm sortV_zero}]) 1);
+        in
+          [Simplifier.rewrite_rule lthy [(eq RS @{thm sym}) RS @{thm eq_reflection}]
+            @{thm exV_PRP}]
+        end;
+  in
+    lthy
+    |> Local_Theory.note ((bn "connectives", @{attributes [lean_emb]}), rules @ ex_rules) |> snd
+    |> Lean_Port.port inv (operation_specs const_names b)
+    |> derive_operations const_names b
   end;
 
 fun setup_port b path ports lthy0 =

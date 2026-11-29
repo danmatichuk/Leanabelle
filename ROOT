@@ -37,6 +37,16 @@ session CIC_Port in Port = CIC_Model +
     CIC_Axioms
     CIC_Module
 
+session Lean_Init in Modules = CIC_Port +
+  description "
+    Modules of Lean's library, loaded as a chain of environments: every declaration checked
+    once, theorems kept by their statements. Needs the module files in export/mod, written by
+    lean/Modules.lean.
+  "
+  theories
+    Lean_Nat
+    Lean_Targets
+
 session CIC_Tests in Tests = CIC_Port +
   description "
     Exported Lean environments, checked and ported.
@@ -53,3 +63,4 @@ session CIC_Tests in Tests = CIC_Port +
     Test_Setup
     Test_IndPred
     Test_Ops
+    Test_Module

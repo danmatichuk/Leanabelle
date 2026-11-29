@@ -2,18 +2,19 @@
 Exporting Lean modules one by one, like theories that import each other.
 
 `#port_modules "dir"` takes the modules that `Modules.roots` import (transitively), in an order
-in which every module comes after its imports, and writes one file `dir/<module>.sexp` for
+in which every module comes after its imports, followed by `Modules.last`, and writes one file `dir/<module>.sexp` for
 each, with the constants that the module declares; and `dir/modules.txt`, the list of the
 modules in that order. A constant of another module is only referred to by name.
 
 A module's file also has the implementations (`Impl.lean`) of its constants: the ones written
 by hand, and the ones that `ImplGen.lean` generates, here for every structure in `Prop` and
-every inductive predicate of the module. An implementation is written before the constant it
+every inductive predicate of the module, and the recursor of every structure. An implementation is written before the constant it
 stands in for, so that a file lists its declarations in an order in which they can be checked.
 
   LEAN_PATH=. lean -o Modules.olean Modules.lean      (writes ../export/mod)
 -/
 import ImplGen
+import Targets
 open Lean Meta Elab Command
 
 namespace Modules
@@ -52,16 +53,24 @@ def generate (ns : Array Name) : MetaM Unit := do
         let env ← getEnv
         try ImplGen.implIndPred n
         catch _ => setEnv env
+      else if ← ImplGen.isPlainStructure n then
+        unless (← getEnv).contains (ImplGen.implName (mkRecName n)) do
+          let env ← getEnv
+          try ImplGen.implStructRec n
+          catch _ => setEnv env
 
 /-- The modules of the chain: what these import, and they themselves. -/
 def roots : List Name := [`Init.Data.Nat.MinMax, `Ops]
+
+/-- Modules that come last, without what they import: they import the tools used here. -/
+def last : List Name := [`Targets]
 
 def chain (env : Environment) : Array Name := Id.run do
   let mut seen : NameSet := {}
   let mut mods : Array Name := #[]
   for r in roots do
     (seen, mods) := closure env r seen mods
-  return mods
+  return mods ++ last.toArray
 
 end Modules
 

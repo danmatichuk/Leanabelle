@@ -17,6 +17,9 @@ yet:
   projections of a proof are proofs, so everything that has to hold by computation holds by proof
   irrelevance.
 
+* for a structure that is not in `Prop`: `rec`, by the primitive projections (`casesOn`, `recOn`
+  and `noConfusion` are defined from it).
+
 * for an inductive predicate that eliminates into `Prop` only (no mutual or nested recursion):
   the type as its impredicative encoding, the least predicate closed under the constructors;
   the constructors; and `rec`, which goes through the encoded pair of a proof and the motive at
@@ -132,6 +135,28 @@ def implPropStructure (S : Name) : MetaM Unit := do
     addDef (implName name) ci.levelParams ty val
   elim recName true
   if (← getEnv).contains casesName then elim casesName false
+
+/-! Structures that are not in `Prop` -/
+
+/-- Is `S` an inductive type with one constructor, no indices and no recursion, not in `Prop`?
+    Such a type is modelled as a structure, with primitive projections. -/
+def isPlainStructure (S : Name) : MetaM Bool := do
+  let .inductInfo ind ← getConstInfo S | return false
+  if ind.numIndices != 0 || ind.isRec || ind.ctors.length != 1 then return false
+  forallTelescope ind.type fun _ r => return !r.isProp
+
+/-- The recursor of such a structure: the minor premise at the projections. That it has the
+    type of the recursor is structure eta. -/
+def implStructRec (S : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo S | throwError "not an inductive type: {S}"
+  let .ctorInfo ctor ← getConstInfo ind.ctors.head! | throwError "not a constructor"
+  let rc ← getConstInfo (mkRecName S)
+  let val ← forallBoundedTelescope rc.type (some (ind.numParams + 3)) fun xs _ => do
+    let mk := xs[ind.numParams + 1]!
+    let t := xs[ind.numParams + 2]!
+    let args := (Array.range ctor.numFields).map fun i => Expr.proj S i t
+    mkLambdaFVars xs (mkAppN mk args)
+  addDef (implName (mkRecName S)) rc.levelParams rc.type val
 
 /-! Inductive predicates -/
 
@@ -408,3 +433,15 @@ elab_rules : command
       liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
     let names ← liftTermElabM <| ImplGen.prepare roots
     dumpTo (← getEnv) path.getString names
+
+/-- `#restate T₁ T₂ …` declares, for every theorem `Tᵢ` whose statement uses the operations of
+    `Nat` through type classes, the theorem `Port.Tᵢ` with the statement over the plain
+    constants of `Ops.lean`, proved by `Tᵢ`. In a module of its own, these are the targets of
+    porting (`Targets.lean`). -/
+syntax "#restate " ident* : command
+
+elab_rules : command
+  | `(#restate $ids:ident*) => do
+    for id in ids do
+      let n ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
+      discard <| liftTermElabM <| ImplGen.wrapRoot n

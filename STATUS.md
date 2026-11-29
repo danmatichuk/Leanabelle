@@ -138,30 +138,59 @@ result.
   evaluation before anything is added to the theory; a separate `Lean_Port.port` later costs
   one more translation. (`code_reflect` is not usable here: it refuses types with an abstract
   code representation, and `nat`, `name` and `tm` have one.)
-- **Lean modules as a chain of environments** (in progress; `lean/Modules.lean`,
-  `Port/CIC_Entries.thy`, `Port/CIC_Wire.thy`, `Port/lean_module.ML`). The aim is to load Lean
-  modules like theories, each processed once, with no proof term kept.
+- **Lean modules as a chain of environments** (`lean/Modules.lean`, `Port/CIC_Entries.thy`,
+  `Port/CIC_Wire.thy`, `Port/lean_module.ML`, session `Lean_Init` in `Modules/`). Lean modules
+  are loaded like theories, each processed once, with no proof term kept.
   - Lean side: `#port_modules` writes one file per module of a chain (the modules that
-    `Modules.roots` import), each with only its own declarations and their implementations.
-    The files go to `export/mod/`, which is not checked in (8.5 MB for the 57 modules below
-    `Init.Data.Nat.MinMax`; `LEAN_PATH=. lean -o Modules.olean Modules.lean` rewrites them).
+    `Modules.roots` import, then `Modules.last`), each with only its own declarations and their
+    implementations. The files go to `export/mod/`, which is not checked in (8.5 MB for 58
+    modules; `LEAN_PATH=. lean -o Modules.olean Modules.lean` rewrites them). Implementations
+    are generated for every structure in `Prop`, every inductive predicate, and the recursor of
+    every other structure.
   - Logic (`CIC_Entries.thy`): a theorem is added by its statement alone. `inv_thm`: if the
     model is valid and a proof term checks against a statement that is a proposition, the model
     extended by the statement is valid; the proof term is not in the conclusion. `inv_entries`
     is the same for a list of entries (definitions and structures with bodies, theorems as
     statements), given the list of proofs.
-  - Loader (`Lean_Module.load`): takes a module's declarations in batches. One evaluation finds
-    which check; those are defined in a form that can be compiled once (`code_reflect`, then
-    the code equations are dropped, so later evaluations generate no code for them); a second
-    evaluation proves that they check, and `inv_entries` extends the chain. Proof terms occur
-    only in the terms of these two evaluations. A batch that fails or takes too long is split.
-  - Measured on `Init.Prelude`: 885 of 2,010 candidates kept, in 58 links, 9.3 minutes. Left
-    out: recursors (`casesOn`, `recOn`, `noConfusion`) of structures that are not in `Prop`,
-    everything on `List` and `Array`, and 46 declarations that hit the time limit (`UInt32`,
-    `Char`, `BitVec` with large numerals).
-  - Not done yet: generating recursors of ordinary structures; the axioms `propext` and
-    `funext` as steps of the chain; registering connectives and operations against the chain;
-    porting from it; a session that holds the loaded modules; the other modules.
+  - Loader (`Lean_Module.load`): sorts a module's declarations by dependency and takes them in
+    batches. One evaluation finds which check; those are defined in a form that can be compiled
+    once (`code_reflect`, then the code equations are dropped, so later evaluations generate no
+    code for them); a second evaluation proves that they check, and `inv_entries` extends the
+    chain. Proof terms occur only in the terms of these two evaluations. A later proof refers
+    to a theorem by name and finds its statement in the environment. A batch that fails or
+    takes too long is split. `propext` and `funext` are links of their own, with the proofs
+    that they hold in the model.
+  - Porting from the chain: `Lean_Setup.chain` registers the connectives and the operations of
+    `Nat` for the chain's environment; `Lean_Port.port` with the chain's theorem then works as
+    before. Targets are restated in a Lean module of their own (`lean/Targets.lean`,
+    `#restate`), the last of the chain, so that adding one changes only that module.
+  - Result (`Modules/Lean_Targets.thy`): the 14 theorems of `Test_Ops`, ported from the chain.
+    The session takes 17.5 minutes, once:
+
+    | Module | Kept | Left out | Time |
+    |---|---|---|---|
+    | `Init.Prelude` | 1,431 | 678 | 379 s |
+    | `Init.Coe` | 143 | 3 | 10 s |
+    | `Init.SizeOf` | 79 | 92 | 14 s |
+    | `Init.Core` | 758 | 333 | 165 s |
+    | `Init.SimpLemmas` | 187 | 16 | 35 s |
+    | `Init.Data.Zero`, `Init.Data.NeZero` | 35 | 0 | 25 s |
+    | `Init.Data.Nat.Basic` | 468 | 6 | 242 s |
+    | `Init.ByCases` | 8 | 3 | 6 s |
+    | `Init.PropLemmas` | 378 | 67 | 108 s |
+    | `Init.Data.Nat.MinMax` | 43 | 0 | 37 s |
+    | `Ops`, `Targets` | 49 | 4 | 9 s |
+
+    Left out in `Init.Prelude`: Lean's syntax and macro types (228), `List`, `Array`, `String`,
+    the recursors of inductive types that are not structures, and declarations that hit the
+    time limit (`UInt32`, `Char`, `BitVec` with large numerals).
+  - `Tests/Test_Module.thy` runs the loader on a slice of `Init.Prelude` (250 constants,
+    `lean/ModuleSample.lean`; 51 s, of which about 30 s is one declaration timing out).
+  - Any change to the `Port` session rebuilds `Lean_Init` (17.5 minutes); the slice is for
+    working on the loader.
+  - Not done: parallel evaluation of batches; a faster way past declarations that time out;
+    the modules that were skipped (notation, tactics, `List`, ...); the log keeps only the
+    last module.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -174,6 +203,7 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
+  - `Modules/` (`Lean_Init`, image, 17.5 minutes): modules of Lean's library as a chain.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of
     another session is imported by its qualified name (`CIC_Port.CIC_Axioms`), and tests refer

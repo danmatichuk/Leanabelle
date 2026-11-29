@@ -18,6 +18,10 @@
     entries do not have them. A later proof that uses a theorem refers to it by name, and
     finds its statement in the environment.
 
+    The axiom propext, and funext (which Lean proves from quotients, that the model does not
+    have), are added as axioms, each in a link of its own, with the proof that the statement
+    holds in the model (CIC_Axioms).
+
     A declaration that does not check is left out, and so is then whatever depends on it; that
     is how what the model does not support is passed over, and why modules can be skipped. A
     batch whose evaluation fails or takes too long is split, down to single declarations.
@@ -54,7 +58,7 @@ fun current ctxt =
 
 (*the size of a batch, in nodes of its terms, and the time one evaluation of it may take*)
 val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 30000);
-val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 30);
+val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 12);
 (*a file to which progress is written, one line per evaluation; none if empty*)
 val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<close> (K "");
 
@@ -62,19 +66,28 @@ val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<clo
 (* candidates *)
 
 (*name, universe parameters, type, and: body with height; or constructor with its type and
-  the numbers of parameters and fields; or proof*)
+  the numbers of parameters and fields; or proof; or nothing, for an axiom that is known to
+  hold in the model*)
 datatype cand =
     CDef of string * string list * term * term * int option
   | CStruct of string * string * string list * term * term * int * int
-  | CThm of string * string list * term * term;
+  | CThm of string * string list * term * term
+  | CAx of string * string list * term;
 
 fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CStruct (c, _, _, _, _, _, _)) = c
-  | cand_name (CThm (c, _, _, _)) = c;
+  | cand_name (CThm (c, _, _, _)) = c
+  | cand_name (CAx (c, _, _)) = c;
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
-  | cand_terms (CThm (_, _, ty, v)) = [ty, v];
+  | cand_terms (CThm (_, _, ty, v)) = [ty, v]
+  | cand_terms (CAx (_, _, ty)) = [ty];
+
+fun is_axiom (CAx _) = true
+  | is_axiom _ = false;
+
+val known_axioms = ["propext", "funext"];
 
 (*the number of nodes, counted up to the limit; a name counts as one*)
 fun size_upto limit t =
@@ -111,7 +124,8 @@ fun candidates (consts: Lean_Exec.const list) =
           | _ => NONE)
       | _ => NONE);
     fun cand (c as {name, lparams, ty, kind, ...}: Lean_Exec.const) =
-      if is_impl name then
+      if member (op =) known_axioms name then SOME (CAx (name, lparams, ty))
+      else if is_impl name then
         if Symtab.defined tab (unimpl name) then NONE else plain (unimpl name) c
       else
         let
@@ -201,7 +215,8 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
         \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, Lean_Exec.mk_name ctor, names ps, tm ty, tm cty,
           nat np, nat nf]\<close>\<close>\<close>
   | entry_tm (CThm (c, ps, ty, _)) =
-      \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>;
+      \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
+  | entry_tm (CAx (c, _, _)) = error ("Lean_Module: axiom in a batch: " ^ c);
 
 fun proof_tm (CThm (_, _, _, v)) = SOME (tm v)
   | proof_tm _ = NONE;
@@ -248,7 +263,8 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>WStruct for \<open>lit_of_name c\<close> \<open>lit_of_name ctor\<close> \<open>lits ps\<close> \<open>wexpr ty\<close> \<open>wexpr cty\<close>
         \<open>int np\<close> \<open>int nf\<close>\<close>
   | wire_tm (CThm (c, ps, ty, _)) =
-      \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>;
+      \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
+  | wire_tm (CAx (c, _, _)) = error ("Lean_Module: axiom in a batch: " ^ c);
 
 
 (* a batch *)
@@ -345,10 +361,91 @@ fun commit name cands ({chain = {env, model, inv}, count, kept, left, lthy}: sta
      kept = kept + length cands, left = left, lthy = lthy4}
   end;
 
+(*an axiom, as the next link of the chain; NONE if it cannot be justified here*)
+fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left, lthy}: state) =
+  let
+    fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
+    val thy0 = Proof_Context.theory_of lthy;
+    fun const s T = Const (Sign.full_name thy0 (Binding.name (nm s)), T);
+    val adeclT = \<^typ>\<open>adecl\<close>;
+    val ax = const "ax" adeclT;
+    val env' = const "env" \<^typ>\<open>senv\<close>;
+    val model' = const "model" \<^typ>\<open>model\<close>;
+    val defs =
+      [(Binding.name (nm "ax"), HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]),
+       (Binding.name (nm "env"), \<^Const>\<open>ext_ax for env ax\<close>),
+       (Binding.name (nm "model"), \<^Const>\<open>add_ax for model ax\<close>)];
+    fun define_all thy =
+      let
+        val thy1 = Sign.add_consts (map (fn (b, rhs) => (b, fastype_of rhs, NoSyn)) defs) thy;
+        val (eqs, thy2) = thy1 |> fold_map (fn (b, rhs) =>
+          Global_Theory.add_def
+            (Thm.def_binding b,
+              Logic.mk_equals (Const (Sign.full_name thy0 b, fastype_of rhs), rhs))) defs;
+      in (eqs, Code.declare_default_eqns_global (map (rpair true) (take 2 eqs)) thy2) end;
+    val (eqs, lthy1) = lthy |> Local_Theory.background_theory_result define_all ||> reinit;
+    val [_, env_def, model_def] = map (Thm.transfer' lthy1) eqs;
+    fun eval_prove t =
+      Goal.prove lthy1 [] [] (HOLogic.mk_Trueprop t)
+        (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
+    val ax_ty = \<^Const>\<open>Rep_tm for \<^Const>\<open>snd \<^typ>\<open>name list\<close> \<^typ>\<open>tm\<close> for
+      \<^Const>\<open>snd \<^typ>\<open>name\<close> \<^typ>\<open>name list \<times> tm\<close> for ax\<close>\<close>\<close>;
+
+    val ok = eval_prove \<^Const>\<open>ok_ax for env ax\<close>;
+    val holds =
+      if c = "funext" then
+        @{thm funext_holds_inv} OF
+          [inv, eval_prove (HOLogic.mk_eq (ax_ty, \<^Const>\<open>funext_ty\<close>))]
+      else
+        let
+          (*the statement, and the value of Iff, which has to be the one propext_holds is about*)
+          val iff_tm = \<^Const>\<open>defn_expr for env \<open>Lean_Exec.mk_name "Iff"\<close>\<close>;
+          val ty_tm = \<^Const>\<open>Some \<^typ>\<open>expr\<close> for ax_ty\<close>;
+          val (iff_val, ty_val) =
+            Code_Evaluation.dynamic_value_strict lthy1 (HOLogic.mk_prod (iff_tm, ty_tm))
+            |> HOLogic.dest_prod;
+          val [iff_eq, ty_eq] =
+            eval_prove (HOLogic.mk_conj
+              (HOLogic.mk_eq (iff_tm, iff_val), HOLogic.mk_eq (ty_tm, ty_val)))
+            |> HOLogic.conj_elims;
+          val iff = Lean_Port.value_of inv iff_eq lthy1;
+          val iffV =
+            Goal.prove lthy1 [] []
+              (HOLogic.mk_Trueprop (Envir.beta_norm
+                (\<^term>\<open>\<lambda>M::model. m_const M (Name STR ''Iff'') [] = iffV\<close> $ model)))
+              (fn {context = ctxt, ...} =>
+                simp_tac (ctxt |> Simplifier.add_simps [iff, @{thm iffV_def}, @{thm sortV_def}]) 1);
+          val ax_ty_eq = ty_eq RS @{lemma "Some a = Some b \<Longrightarrow> a = b" by simp};
+        in
+          Goal.prove lthy1 ["\<sigma>", "\<rho>"] []
+            (HOLogic.mk_Trueprop (Envir.beta_norm
+              (\<^term>\<open>\<lambda>(M::model) (a::adecl) \<sigma> \<rho>. 0 \<in> elts (sem M \<sigma> \<rho> (snd (snd a)))\<close> $
+                model $ ax $ Free ("\<sigma>", \<^typ>\<open>name \<Rightarrow> nat\<close>) $
+                Free ("\<rho>", \<^typ>\<open>fvarId \<Rightarrow> V\<close>))))
+            (fn {context = ctxt, ...} =>
+              cut_tac @{thm propext_holds} 1 THEN
+              asm_full_simp_tac (ctxt |> Simplifier.add_simps
+                ([@{thm sem_rep}, ax_ty_eq, iffV, @{thm sortV_def}] @
+                 map (fn th => inv RS th) @{thms inv_base_consts})) 1)
+        end;
+    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_ax'} OF [inv, ok, holds]);
+  in
+    {chain = {env = env', model = model', inv = inv'}, count = count + 1,
+     kept = kept + 1, left = left, lthy = lthy1}: state
+  end;
+
 (*seconds: the time one evaluation of these candidates may take. If it fails or takes longer,
-  the candidates are tried in two halves, each with half the time but at least 3 seconds; a
+  the candidates are tried in two halves, each with half the time but at least 2 seconds; a
   single candidate is then left out.*)
 fun process _ _ [] st = st
+  | process name _ [CAx ax] (st as {chain, count, kept, left, lthy}: state) =
+      (case Exn.result (commit_axiom name ax) st of
+        Exn.Res st' => (log lthy ("axiom " ^ #1 ax); st')
+      | Exn.Exn exn =>
+          if Exn.is_interrupt exn then Exn.reraise exn
+          else
+            (log lthy ("axiom " ^ #1 ax ^ " cannot be justified here, left out");
+             {chain = chain, count = count, kept = kept, left = #1 ax :: left, lthy = lthy}))
   | process name seconds cands (st as {chain, count, kept, left, lthy}: state) =
       let
         val start = Timing.start ();
@@ -381,7 +478,7 @@ fun process _ _ [] st = st
                 let
                   val _ = log lthy (here ^ ": no result in " ^ elapsed () ^ ", splitting");
                   val (cands1, cands2) = chop (length cands div 2) cands;
-                  val seconds' = Time.max (Time.fromSeconds 3, Time.scale 0.5 seconds);
+                  val seconds' = Time.max (Time.fromSeconds 2, Time.scale 0.5 seconds);
                 in st |> process name seconds' cands1 |> process name seconds' cands2 end))
       end;
 
@@ -408,6 +505,8 @@ fun load b path lthy0 =
       | batches [] cur _ = [rev cur]
       | batches ((c, n) :: rest) cur total =
           if n > limit then batches rest cur total
+          else if is_axiom c then
+            (if null cur then [] else [rev cur]) @ [c] :: batches rest [] 0
           else if total + n > limit andalso not (null cur) then rev cur :: batches rest [c] n
           else batches rest (c :: cur) (total + n);
 
