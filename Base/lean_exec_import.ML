@@ -22,6 +22,10 @@ sig
   type env = {name: string, term: term, decls: term, consts: const list}
   val mk_name: string -> term
   val dest_name: term -> string
+  val read_consts: Path.T -> const list
+  val share_min: int Config.T
+  val share: typ -> int -> (int -> binding * term) -> (binding * typ * term) list ->
+    (binding * typ * term) list
   val import: binding -> Path.T -> local_theory -> local_theory
   val get: Proof.context -> string -> env
   val register: string -> (int -> bool) * (int -> bool) -> unit
@@ -265,42 +269,42 @@ fun get ctxt name =
 
 val share_min = Attrib.setup_config_int \<^binding>\<open>lean_share_min\<close> (K 8)
 
-fun is_node t =
+fun is_node nodeT t =
   (case strip_comb t of
-    (Const (_, T), args) => body_type T = exprT andalso length args = length (binder_types T)
+    (Const (_, T), args) => body_type T = nodeT andalso length args = length (binder_types T)
   | _ => false)
 
 (*how often each expression occurs, and how many constructors it has*)
-fun count_nodes t (tab: (int * int) Termtab.table) =
-  if is_node t then
+fun count_nodes nodeT t (tab: (int * int) Termtab.table) =
+  if is_node nodeT t then
     (case Termtab.lookup tab t of
       SOME (n, size) => Termtab.update (t, (n + 1, size)) tab
     | NONE =>
         let
-          val args = filter is_node (snd (strip_comb t))
-          val tab' = fold count_nodes args tab
+          val args = filter (is_node nodeT) (snd (strip_comb t))
+          val tab' = fold (count_nodes nodeT) args tab
           val size = fold (fn a => fn k => k + #2 (the (Termtab.lookup tab' a))) args 1
         in Termtab.update (t, (1, size)) tab' end)
   else
     (case t of
-      f $ x => tab |> count_nodes f |> count_nodes x
-    | Abs (_, _, b) => count_nodes b tab
+      f $ x => tab |> count_nodes nodeT f |> count_nodes nodeT x
+    | Abs (_, _, b) => count_nodes nodeT b tab
     | _ => tab)
 
-(*pending: definitions as (binding, type, right-hand side); mk_const: a new constant for the
-  k-th shared expression. Returns the definitions for the shared expressions followed by the
+(*nodeT: the type of the expressions; pending: definitions as (binding, type, right-hand side);
+  mk_const: a new constant for the k-th shared expression. Returns the definitions for the shared expressions followed by the
   given ones, with the shared expressions replaced.*)
-fun share min mk_const (pending: (binding * typ * term) list) =
+fun share nodeT min mk_const (pending: (binding * typ * term) list) =
   if min <= 0 then pending
   else
     let
-      val counts = fold (count_nodes o #3) pending Termtab.empty
+      val counts = fold (count_nodes nodeT o #3) pending Termtab.empty
       fun shared t =
         (case Termtab.lookup counts t of
           SOME (n, size) => n >= 2 andalso size >= min
         | NONE => false)
       fun build t (st as (memo, defs)) =
-        if is_node t then
+        if is_node nodeT t then
           (case Termtab.lookup memo t of
             SOME c => (c, st)
           | NONE =>
@@ -311,7 +315,7 @@ fun share min mk_const (pending: (binding * typ * term) list) =
               in
                 if shared t then
                   let val (b', c) = mk_const (length defs')
-                  in (c, (Termtab.update (t, c) memo', (b', exprT, t') :: defs')) end
+                  in (c, (Termtab.update (t, c) memo', (b', nodeT, t') :: defs')) end
                 else (t', (memo', defs'))
               end)
         else
@@ -328,6 +332,9 @@ fun share min mk_const (pending: (binding * typ * term) list) =
           let val (rhs', st') = build rhs st in ((b', T, rhs'), st') end)
           pending (Termtab.empty, [])
     in rev defs @ pending' end
+
+
+val read_consts = #1 o read_dump
 
 
 (* import *)
@@ -480,7 +487,7 @@ fun import b path lthy =
   in
     lthy
     |> Local_Theory.background_theory (define_all
-        (share (Config.get lthy share_min)
+        (share exprT (Config.get lthy share_min)
           (fn k =>
             let val b' = Binding.suffix_name ("_e" ^ string_of_int k) b
             in (b', Const (Sign.full_name thy0 b', exprT)) end)

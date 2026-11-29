@@ -138,6 +138,34 @@ result.
   evaluation before anything is added to the theory; a separate `Lean_Port.port` later costs
   one more translation. (`code_reflect` is not usable here: it refuses types with an abstract
   code representation, and `nat`, `name` and `tm` have one.)
+- **Lean modules as a chain of environments** (in progress; `lean/Modules.lean`,
+  `Port/CIC_Entries.thy`, `Port/CIC_Wire.thy`, `Port/lean_module.ML`). The aim is to load Lean
+  modules like theories, each processed once, with no proof term kept.
+  - Lean side: `#port_modules` writes one file per module of a chain (the modules that
+    `Modules.roots` import), each with only its own declarations and their implementations.
+    The files go to `export/mod/`, which is not checked in (8.5 MB for the 57 modules below
+    `Init.Data.Nat.MinMax`; `LEAN_PATH=. lean -o Modules.olean Modules.lean` rewrites them).
+  - Logic (`CIC_Entries.thy`): a theorem is added by its statement alone. `inv_thm`: if the
+    model is valid and a proof term checks against a statement that is a proposition, the model
+    extended by the statement is valid; the proof term is not in the conclusion. `inv_entries`
+    is the same for a list of entries (definitions and structures with bodies, theorems as
+    statements), given the list of proofs.
+  - Loader (`Lean_Module.load`): takes a module's declarations in batches. One evaluation finds
+    which check; those are defined in a form that can be compiled once (`code_reflect`, then
+    the code equations are dropped, so later evaluations generate no code for them); a second
+    evaluation proves that they check, and `inv_entries` extends the chain. Proof terms occur
+    only in the terms of these two evaluations. A batch that fails or takes too long is split.
+  - Measured on `Init.Prelude`: 885 of 2,010 candidates kept, in 58 links, 9.3 minutes. Left
+    out: recursors (`casesOn`, `recOn`, `noConfusion`) of structures that are not in `Prop`,
+    everything on `List` and `Array`, and 46 declarations that hit the time limit (`UInt32`,
+    `Char`, `BitVec` with large numerals).
+  - Not done yet: generating recursors of ordinary structures; the axioms `propext` and
+    `funext` as steps of the chain; registering connectives and operations against the chain;
+    porting from it; a session that holds the loaded modules; the other modules.
+  - Findings on the way: a reflected constant is still translated by the code generator unless
+    its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
+    node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
+    (16,000 bindings: 106 s).
 - **Sessions** (`ROOT`): the theories are in four directories, one session each, so that a
   change rebuilds only what lies above it.
   - `Base/` (`CIC_Base`, image, about 50 s): type theory, both checkers with their soundness

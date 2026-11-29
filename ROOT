@@ -35,6 +35,7 @@ session CIC_Port in Port = CIC_Model +
   "
   theories
     CIC_Axioms
+    CIC_Module
 
 session CIC_Tests in Tests = CIC_Port +
   description "

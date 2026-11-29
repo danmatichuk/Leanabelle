@@ -7,8 +7,13 @@ restates theorems with these constants.
 Each constant comes with theorems that determine it; on the HOL side they show that it is the
 operation of HOL (`lean_setup.ML`).
 
+It imports only the modules it needs, since it is exported as a module itself (`Modules.lean`).
+
   lean -o Ops.olean Ops.lean
 -/
+prelude
+import Init.Data.Nat.Basic
+import Init.Data.Nat.MinMax
 
 namespace Port
 

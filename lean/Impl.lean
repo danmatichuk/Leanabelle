@@ -35,7 +35,7 @@ def ImplAux.BoolP (n : Nat) : Prop :=
 
 namespace Impl
 
-def Bool : Type := PSigma ImplAux.BoolP
+def Bool : Type := Subtype ImplAux.BoolP
 def Bool.false : Impl.Bool := ⟨Nat.zero, Impl.True.intro⟩
 def Bool.true : Impl.Bool := ⟨Nat.succ Nat.zero, Impl.True.intro⟩
 def Bool.rec.{u} {motive : Impl.Bool → Sort u} (f : motive Impl.Bool.false)

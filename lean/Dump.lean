@@ -14,6 +14,8 @@ structure St where
   levels : Std.HashMap Level Nat := {}
   exprs : Std.HashMap Expr Nat := {}
   visited : NameSet := {}
+  /-- If given, only these constants are written; references to others are left open. -/
+  only : Option NameSet := none
 
 abbrev M := ReaderT (Environment × IO.FS.Handle) (StateT St IO)
 
@@ -72,9 +74,25 @@ mutual
 
 partial def deps (e : Expr) : M Unit := e.getUsedConstants.forM visit
 
+/-- When only part of the environment is written: the implementation `Impl.n` of `n` (see
+    `Impl.lean`) is written before `n`, so that what it depends on precedes `n` as well. -/
+partial def visitImpl (n : Name) : M Unit := do
+  if (← get).only.isSome && !(`Impl).isPrefixOf n then
+    let i := `Impl ++ n
+    if (← read).1.contains i then visit i
+
 partial def visit (n : Name) : M Unit := do
   if (← get).visited.contains n then return
+  if let some s := (← get).only then
+    if !s.contains n then return
   let env := (← read).1
+  -- an implementation is written with what it implements: first that constant, which writes
+  -- its implementation before itself
+  if (← get).only.isSome && (`Impl).isPrefixOf n then
+    let orig := n.replacePrefix `Impl .anonymous
+    if env.contains orig && !(← get).visited.contains orig then
+      visit orig
+      if (← get).visited.contains n then return
   let some ci := env.find? n | throw <| IO.userError s!"unknown constant {n}"
   match ci with
   | .ctorInfo v => visit v.induct
@@ -82,20 +100,20 @@ partial def visit (n : Name) : M Unit := do
   | .inductInfo v => visitInduct v
   | .quotInfo _ => visitQuot
   | .axiomInfo v =>
-    mark n; deps v.type
+    mark n; visitImpl n; deps v.type
     emit s!"(axiom {nm n} {lps v.levelParams} {← dumpExpr v.type})"
   | .defnInfo v =>
-    mark n; deps v.type; deps v.value
+    mark n; visitImpl n; deps v.type; deps v.value
     let hint := match v.hints with
       | .opaque => "opaque"
       | .abbrev => "abbrev"
       | .regular h => toString h.toNat
     emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value} {hint})"
   | .thmInfo v =>
-    mark n; deps v.type; deps v.value
+    mark n; visitImpl n; deps v.type; deps v.value
     emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value})"
   | .opaqueInfo v =>
-    mark n; deps v.type; deps v.value
+    mark n; visitImpl n; deps v.type; deps v.value
     emit s!"(opaque {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value})"
 
 partial def visitQuot : M Unit := do
@@ -118,6 +136,7 @@ partial def visitInduct (v0 : InductiveVal) : M Unit := do
   let recs := recNames.filterMap fun n =>
     match env.find? n with | some (.recInfo v) => some v | _ => none
   types.forM (mark ·.name); ctors.forM (mark ·.name); recs.forM (mark ·.name)
+  types.forM (visitImpl ·.name); ctors.forM (visitImpl ·.name); recs.forM (visitImpl ·.name)
   types.forM (deps ·.type); ctors.forM (deps ·.type)
   recs.forM fun r => do deps r.type; r.rules.forM (deps ·.rhs)
   for v in types do
@@ -139,8 +158,8 @@ structure Extra where
   value : Expr
 
 /-- Writes the named constants, the extra declarations, and everything they depend on. -/
-def dumpTo (env : Environment) (out : System.FilePath) (names : List Name)
-    (extras : List Extra := []) : IO Unit := do
+def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
+    (extras : List Extra := []) (only : Option NameSet := none) : IO NameSet := do
   let h ← IO.FS.Handle.mk out .write
   h.putStrLn "("
   let act : M Unit := do
@@ -150,8 +169,13 @@ def dumpTo (env : Environment) (out : System.FilePath) (names : List Name)
       for e in [x.type, x.value] do
         (e.getUsedConstants.filter env.contains).forM visit
       emit s!"(thm {nm x.name} {lps x.levelParams} {← dumpExpr x.type} {← dumpExpr x.value})"
-  let _ ← (act.run (env, h)).run {}
+  let (_, st) ← (act.run (env, h)).run { only }
   h.putStrLn ")"
+  return st.visited
+
+def dumpTo (env : Environment) (out : System.FilePath) (names : List Name)
+    (extras : List Extra := []) : IO Unit := do
+  let _ ← dumpToSet env out names extras
 
 def main (args : List String) : IO UInt32 := do
   match args with
