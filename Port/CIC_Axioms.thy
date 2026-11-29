@@ -340,6 +340,56 @@ proof (intro HOL.ext)
     by (induction n arbitrary: m; case_tac m) (simp_all add: assms)
 qed
 
+text \<open>
+  Division and remainder together: \<open>m * (n div m) + n mod m = n\<close>, \<open>n div 0 = 0\<close>, and the
+  remainder is below a positive divisor (by the comparison \<open>ble\<close>, which is \<open>1\<close> for true).
+\<close>
+lemma nat_divmod_char:
+  fixes f g a w b :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes z: "\<And>n. f n 0 = 0" and e: "\<And>n m. a (w m (f n m)) (g n m) = n"
+    and l: "\<And>n m. b (Suc (g n (Suc m))) (Suc m) = Suc 0"
+    and a: "a = (+)" and w: "w = (*)" and b: "b = (\<lambda>n m. if n \<le> m then 1 else 0)"
+  shows "f = (div) \<and> g = (mod)"
+proof -
+  have e': "m * f n m + g n m = n" for n m using e[of m n] a w by simp
+  have l': "g n m < m" if "0 < m" for n m
+  proof -
+    from that obtain k where m: "m = Suc k" by (cases m) auto
+    from l[of n k] b have "Suc (g n (Suc k)) \<le> Suc k" by (simp split: if_splits)
+    with m show ?thesis by simp
+  qed
+  have "f n m = n div m \<and> g n m = n mod m" for n m
+  proof (cases "m = 0")
+    case True
+    with z e'[of m n] show ?thesis by simp
+  next
+    case False
+    then have r: "g n m < m" using l' by simp
+    have "n div m = f n m"
+      using arg_cong[OF e'[of m n], of "\<lambda>x. x div m"] r False by simp
+    moreover have "n mod m = g n m"
+      using arg_cong[OF e'[of m n], of "\<lambda>x. x mod m"] r False by simp
+    ultimately show ?thesis by simp
+  qed
+  then show ?thesis by (auto intro!: HOL.ext)
+qed
+
+lemma nat_div_char:
+  fixes f g a w b :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. f n 0 = 0" "\<And>n m. a (w m (f n m)) (g n m) = n"
+    "\<And>n m. b (Suc (g n (Suc m))) (Suc m) = Suc 0"
+    "a = (+)" "w = (*)" "b = (\<lambda>n m. if n \<le> m then 1 else 0)"
+  shows "f = (div)"
+  using nat_divmod_char[OF assms] by simp
+
+lemma nat_mod_char:
+  fixes f g a w b :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "\<And>n. f n 0 = 0" "\<And>n m. a (w m (f n m)) (g n m) = n"
+    "\<And>n m. b (Suc (g n (Suc m))) (Suc m) = Suc 0"
+    "a = (+)" "w = (*)" "b = (\<lambda>n m. if n \<le> m then 1 else 0)"
+  shows "g = (mod)"
+  using nat_divmod_char[OF assms] by simp
+
 lemma nat_min_char:
   fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
   assumes "\<And>n m. l n m \<Longrightarrow> f n m = n" "\<And>n m. l m n \<Longrightarrow> f n m = m" "l = (\<le>)"
@@ -361,6 +411,92 @@ qed
 text \<open>Divisibility is restated on the Lean side as \<open>\<exists>c. b = a * c\<close>.\<close>
 lemma nat_dvd_fold [lean_ops]: "(\<exists>c. b = a * c) = (a dvd b)" for a b :: nat
   by (simp add: dvd_def)
+
+section \<open>Choice\<close>
+
+text \<open>
+  \<open>Classical.choice : {\<alpha> : Sort u} \<rightarrow> Nonempty \<alpha> \<rightarrow> \<alpha>\<close> is an axiom of Lean that is data, not
+  a proposition, so it needs a value in the model. \<open>Nonempty \<alpha>\<close> is implemented as
+  \<open>\<forall>P : Prop, (\<alpha> \<rightarrow> P) \<rightarrow> P\<close> (\<open>lean/ImplGen.lean\<close>), which has an element in the model only if
+  \<open>\<alpha>\<close> has one; the value picks an element with the choice of HOL. The definition of
+  \<open>Nonempty\<close> and the statement of the axiom, as Lean exports them, with the universe parameter:
+\<close>
+definition nonempty_body :: "name \<Rightarrow> expr" where
+  "nonempty_body p =
+     Lam (Sort (level.Param p)) (ForallE (Sort level.Zero) (ForallE (ForallE (BVar 1) (BVar 1)) (BVar 1)))"
+
+definition choice_ty :: "name \<Rightarrow> expr" where
+  "choice_ty q =
+     ForallE (Sort (level.Param q))
+       (ForallE (App (Const (Name STR ''Nonempty'') [level.Param q]) (BVar 0)) (BVar 1))"
+
+definition nonemptyV :: "V \<Rightarrow> V" where
+  "nonemptyV A = aPi Props (\<lambda>P. aPi (aPi A (\<lambda>_. P)) (\<lambda>_. P))"
+
+definition choiceV :: "nat \<Rightarrow> V" where
+  "choiceV n = alam (sortV n) (\<lambda>A. alam (nonemptyV A) (\<lambda>_. SOME x. x \<in> elts A))"
+
+lemma nonemptyV_elem: "h \<in> elts (nonemptyV A) \<Longrightarrow> A \<noteq> 0"
+proof
+  assume h: "h \<in> elts (nonemptyV A)" and A: "A = 0"
+  have e: "aPi (aPi A (\<lambda>_. 0)) (\<lambda>_. 0) = 0"
+    using A by (simp add: aPi_const_empty aPi_const_nonempty)
+  have z: "0 \<in> elts Props" by (simp add: Props_def)
+  have "\<not> (\<forall>P \<in> elts Props. aPi (aPi A (\<lambda>_. P)) (\<lambda>_. P) \<noteq> 0)"
+  proof
+    assume "\<forall>P \<in> elts Props. aPi (aPi A (\<lambda>_. P)) (\<lambda>_. P) \<noteq> 0"
+    from bspec[OF this z] e show False by simp
+  qed
+  with aPi_nonempty[of Props "\<lambda>P. aPi (aPi A (\<lambda>_. P)) (\<lambda>_. P)"]
+  have "nonemptyV A = 0" unfolding nonemptyV_def by auto
+  with h show False by simp
+qed
+
+lemma choiceV_mem: "choiceV n \<in> elts (aPi (sortV n) (\<lambda>A. aPi (nonemptyV A) (\<lambda>_. A)))"
+  unfolding choiceV_def
+proof (intro aPi_I)
+  fix A h assume "h \<in> elts (nonemptyV A)"
+  from nonemptyV_elem[OF this] have "\<exists>x. x \<in> elts A"
+    using elts_eq_empty_iff by blast
+  then show "(SOME x. x \<in> elts A) \<in> elts A" by (rule someI_ex)
+qed
+
+text \<open>For \<open>simp\<close>: \<open>aPi_cong\<close> keeps the domain as it is, this one rewrites it too.\<close>
+lemma aPi_cong_dom: "A = A' \<Longrightarrow> (\<And>a. a \<in> elts A' \<Longrightarrow> B a = B' a) \<Longrightarrow> aPi A B = aPi A' B'"
+  using aPi_cong[of A' B B'] by simp
+
+text \<open>The value lies in the type of the axiom, as \<open>inv_val\<close> asks.\<close>
+lemma choice_val:
+  assumes inv: "inv M C" and ne: "defn_expr1 C (Name STR ''Nonempty'') = Some (p, nonempty_body p)"
+    and ty: "Rep_tm ty = choice_ty q" and len: "length us = length [q]"
+  shows "(\<lambda>ns. choiceV (hd ns)) (map (evalL \<sigma>) us) \<in>
+    elts (sem M (\<lambda>p. evalL \<sigma> (inst_params [q] us p)) \<rho> ty)"
+proof -
+  from len obtain l where us: "us = [l]" by (cases us) auto
+  let ?\<sigma> = "\<lambda>p. evalL \<sigma> (inst_params [q] us p)"
+  have n: "?\<sigma> q = evalL \<sigma> l" by (simp add: us inst_params_def)
+  have ne_val: "m_const M (Name STR ''Nonempty'') [k] = alam (sortV k) nonemptyV" for k
+    using defn_value1[OF inv ne, of k]
+    by (simp add: nonempty_body_def nonemptyV_def[abs_def] sortV_zero)
+  have "sem M ?\<sigma> \<rho> ty = aPi (sortV (evalL \<sigma> l)) (\<lambda>A. aPi (nonemptyV A) (\<lambda>_. A))"
+    by (simp add: sem_rep ty choice_ty_def n ne_val cong: aPi_cong_dom)
+  with choiceV_mem[of "evalL \<sigma> l"] show ?thesis by (simp add: us)
+qed
+
+text \<open>For the loader: the axiom as a declaration \<open>d\<close>, whose parts are established by evaluation.\<close>
+theorem inv_choice:
+  assumes inv: "inv M C" and ok: "ok_ax C d" and ps: "fst (snd d) = [q]"
+    and ne: "defn_expr1 C (Name STR ''Nonempty'') = Some (p, nonempty_body p)"
+    and ty: "Rep_tm (snd (snd d)) = choice_ty q"
+  shows "inv (add_val M (fst d) (\<lambda>ns. choiceV (hd ns))) (ext_ax C d)"
+proof -
+  obtain c ps' t where d: "d = (c, ps', t)" by (cases d) auto
+  from ps d have ps': "ps' = [q]" by simp
+  from ty d have t: "Rep_tm t = choice_ty q" by simp
+  have "inv (add_val M c (\<lambda>ns. choiceV (hd ns))) (ext_ax C (c, ps', t))"
+    by (rule inv_val[OF inv ok[unfolded d]]) (use choice_val[OF inv ne t] ps' in simp)
+  with d show ?thesis by simp
+qed
 
 ML_file \<open>lean_setup.ML\<close>
 

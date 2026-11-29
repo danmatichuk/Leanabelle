@@ -1,3 +1,4 @@
+Quot
 Add
 Add.rec
 Add.add
@@ -446,6 +447,7 @@ cond.match_1
 Bool.Internal.not
 Bool.Internal.or
 Bool.and
+Quot.liftOn
 funext
 _private.Init.Prelude.0.Bool.and_eq_internalAnd.match_1_1
 Bool.and_eq_internalAnd
@@ -582,8 +584,10 @@ Char.valid
 Nonempty
 Nonempty.intro
 Nonempty.rec
+Classical.choice
 inferInstance
 Classical.ofNonempty._proof_1
+Classical.ofNonempty
 Complement
 Complement.rec
 Complement.casesOn
@@ -1531,6 +1535,7 @@ PULift.up.noConfusion
 PULift.up_down
 PUnit.casesOn
 PUnit.recOn
+Pi.instNonempty
 Pow.casesOn
 Pow.ctorIdx
 Pow.mk._flat_ctor
@@ -1842,6 +1847,7 @@ instMonadEvalT
 instMonadEvalTOfMonadEval
 instMonadReaderOfOfMonadLift
 instMonadWithReaderOfOfMonadFunctor
+instNonemptyForall
 instNonemptyOfInhabited
 instNonemptyOfMonad
 instPowOfHomogeneousPow
@@ -1911,3 +1917,4 @@ rule:ImplAux.Iota.Lean.Name.anonymous
 rule:ImplAux.Iota.Lean.Name.num._impl
 rule:ImplAux.Iota.Except.ok
 rule:ImplAux.Iota.List.nil
+rule:ImplAux.Iota.Quot.mk

@@ -1,5 +1,5 @@
 theory CIC_Module
-  imports CIC_Axioms CIC_Wire CIC_Acc_Port Code_Senv_Wire
+  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port Code_Senv_Wire
 begin
 
 text \<open>Lean modules as a chain of environments, each compiled once (\<open>lean_module.ML\<close>).\<close>
@@ -22,6 +22,7 @@ lemma some_neq_None: "(case x of None \<Rightarrow> False | Some y \<Rightarrow>
 lemma nat_op_eqs:
   "(+) = nat_op OAdd" "(-) = nat_op OSub" "(*) = nat_op OMul" "(^) = nat_op OPow"
   "(\<lambda>n m. if n \<le> m then 1 else 0) = nat_op OBle" "(\<lambda>n m. if n = m then 1 else 0) = nat_op OBeq"
+  "(div) = nat_op ODiv" "(mod) = nat_op OMod"
   by (intro HOL.ext; simp)+
 
 lemma natop_emb:
@@ -50,6 +51,21 @@ lemma wenv_acc:
    ext_acc E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) =
      senv_of_wenv (foldl wenv_ext W (acc_wires a b c d))"
   using wenv_exts[of W E "acc_wires a b c d"] by (simp add: acc_wires_def ext_acc_def)
+
+text \<open>The entries that \<open>ext_quot\<close> adds, for a compiled base.\<close>
+definition quot_wires :: "wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wentry list" where
+  "quot_wires a b c d e f =
+     [WThm STR ''Quot'' [STR ''u''] a, WThm STR ''Quot.mk'' [STR ''u''] b,
+      WThm STR ''Quot.lift'' [STR ''u'', STR ''v''] c, WThm STR ''Quot.ind'' [STR ''u''] d,
+      WThm STR ''Quot.sound'' [STR ''u''] e,
+      WThm STR ''ImplAux.Iota.Quot.mk'' [STR ''u'', STR ''v''] f]"
+
+lemma wenv_quot:
+  "wenv_ok W \<Longrightarrow> E = senv_of_wenv W \<Longrightarrow>
+   wenv_ok (foldl wenv_ext W (quot_wires a b c d e f)) \<and>
+   ext_quot E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) (tm_of_w e) (tm_of_w f) =
+     senv_of_wenv (foldl wenv_ext W (quot_wires a b c d e f))"
+  using wenv_exts[of W E "quot_wires a b c d e f"] by (simp add: quot_wires_def ext_quot_def)
 
 text \<open>
   For finding out why a declaration is not accepted (\<open>Lean_Module.diagnose\<close>): the path to a

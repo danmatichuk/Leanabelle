@@ -220,6 +220,15 @@ theorem beq_sz (n : Nat) : beq (Nat.succ n) Nat.zero = Nat.zero := rfl
 theorem beq_ss (n m : Nat) : beq (Nat.succ n) (Nat.succ m) = beq n m := rfl
 theorem beq_eq (n m : Nat) : Nat.beq n m = toBool (beq n m) := Eq.symm (toBool_ofBool _)
 
+/-! Division and remainder, together: what determines them, from the library
+    (`Init.Data.Nat.Div.Basic`). They are not proved by computation, so they are exported with
+    the module of `Nat.div_add_mod`, not with that of `Nat.div`. -/
+theorem div_zero (n : Nat) : Nat.div n Nat.zero = Nat.zero := Nat.div_zero n
+theorem div_mod (n m : Nat) : Nat.add (Nat.mul m (Nat.div n m)) (Nat.mod n m) = n :=
+  Nat.div_add_mod n m
+theorem mod_lt (n m : Nat) : ble (Nat.succ (Nat.mod n (Nat.succ m))) (Nat.succ m) = Nat.succ Nat.zero :=
+  congrArg ofBool (Nat.ble_eq.mpr (Nat.mod_lt n (Nat.succ_pos m)))
+
 end ImplAux.NatOp
 
 /-- How `Acc.rec` computes. `Acc` is not implemented: the Isabelle side has it in its model
@@ -250,7 +259,8 @@ def natOpEqs : List (Lean.Name × List Lean.Name) :=
    (``Nat.ble, [``ImplAux.NatOp.ble_zz, ``ImplAux.NatOp.ble_zs, ``ImplAux.NatOp.ble_sz,
       ``ImplAux.NatOp.ble_ss, ``ImplAux.NatOp.ble_eq]),
    (``Nat.beq, [``ImplAux.NatOp.beq_zz, ``ImplAux.NatOp.beq_zs, ``ImplAux.NatOp.beq_sz,
-      ``ImplAux.NatOp.beq_ss, ``ImplAux.NatOp.beq_eq])]
+      ``ImplAux.NatOp.beq_ss, ``ImplAux.NatOp.beq_eq]),
+   (``Nat.div_add_mod, [``ImplAux.NatOp.div_zero, ``ImplAux.NatOp.div_mod, ``ImplAux.NatOp.mod_lt])]
 
 /-- What to export along with the targets. -/
 def implRoots : List Lean.Name :=

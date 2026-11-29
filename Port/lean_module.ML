@@ -147,6 +147,7 @@ datatype cand =
   | CAx of string * string list * term
   | CStmt of string * string list * term
   | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
+  | CQuot of term list   (*the types of Quot, Quot.mk, Quot.lift, Quot.ind, Quot.sound, the equation*)
   | CRule of string * int * string * int * string * string list
       (*as ERule; and all the equations of the constant: it is not unfolded once it has a
         rule, and the equations are proved by unfolding it*)
@@ -159,6 +160,7 @@ fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CAx (c, _, _)) = c
   | cand_name (CStmt (c, _, _)) = c
   | cand_name (CAcc _) = "Acc"
+  | cand_name (CQuot _) = "Quot"
   | cand_name (CRule (_, _, _, _, E, _)) = "rule:" ^ E
   | cand_name (COps _) = "(operations on natural numbers)";
 
@@ -168,6 +170,7 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CAx (_, _, ty)) = [ty]
   | cand_terms (CStmt (_, _, ty)) = [ty]
   | cand_terms (CAcc (a, b, c, d)) = [a, b, c, d]
+  | cand_terms (CQuot ts) = ts
   | cand_terms (CRule _) = []
   | cand_terms (COps _) = [];
 
@@ -175,6 +178,7 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
 fun is_axiom (CAx _) = true
   | is_axiom (COps _) = true
   | is_axiom (CAcc _) = true
+  | is_axiom (CQuot _) = true
   | is_axiom _ = false;
 
 (*the names that a candidate refers to apart from those in its terms*)
@@ -212,10 +216,13 @@ fun rule_of name ty =
   end;
 
 val acc_names = ["Acc", "Acc.intro", "Acc.rec", "ImplAux.Iota.Acc.intro"];
+val quot_names =
+  ["Quot", "Quot.mk", "Quot.lift", "Quot.ind", "Quot.sound", "ImplAux.Iota.Quot.mk"];
 
 (*the names that a candidate declares*)
 fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
   | cand_names (CAcc _) = acc_names
+  | cand_names (CQuot _) = quot_names
   | cand_names c = [cand_name c];
 
 val natop_prefix = "ImplAux.NatOp.";
@@ -224,7 +231,7 @@ fun is_natop_eq c = String.isPrefix natop_prefix (cand_name c);
 fun is_early (CRule _) = true
   | is_early c = is_natop_eq c orelse String.isPrefix iota_prefix (cand_name c);
 
-val known_axioms = ["propext", "funext"];
+val known_axioms = ["propext", "funext", "Classical.choice"];
 
 (*the number of nodes, counted up to the limit; a name counts as one*)
 fun size_upto limit t =
@@ -282,9 +289,16 @@ fun candidates (consts: Lean_Exec.const list) =
       (case map (Option.map #ty o Symtab.lookup tab) acc_names of
         [SOME a, SOME b, SOME c, SOME d] => [CAcc (a, b, c, d)]
       | _ => []);
+    (*Quot: the six declarations together (CIC_Quot_Port); the equation is not checked either*)
+    val quot =
+      (case map (Option.map #ty o Symtab.lookup tab) quot_names of
+        tys as [SOME _, SOME _, SOME _, SOME _, SOME _, SOME _] => [CQuot (map the tys)]
+      | _ => []);
     val cands0 = map_filter cand consts;
-    val cands =
-      acc @ (if null acc then cands0 else filter_out (fn c => cand_name c = List.last acc_names) cands0);
+    val skipped =
+      (if null acc then [] else [List.last acc_names]) @
+      (if null quot then [] else [List.last quot_names]);
+    val cands = acc @ quot @ filter_out (fn c => member (op =) skipped (cand_name c)) cands0;
     val rules =
       maps (fn CThm (name, _, ty, _) =>
           if String.isPrefix iota_prefix name then rule_of name ty else []
@@ -779,7 +793,11 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv, wenv, weq}, count,
           [\<^Const>\<open>Name for \<open>lit_of_name c\<close>\<close>, \<^Const>\<open>map litT nameT for \<^Const>\<open>Name\<close> \<open>lits ps\<close>\<close>,
            \<^Const>\<open>tm_of_w for \<open>wexpr ty\<close>\<close>]),
        (Binding.name (nm "env"), \<^Const>\<open>ext_ax for env ax\<close>),
-       (Binding.name (nm "model"), \<^Const>\<open>add_ax for model ax\<close>)];
+       (Binding.name (nm "model"),
+        if c = "Classical.choice" then
+          \<^Const>\<open>add_val for model \<^Const>\<open>fst \<^typ>\<open>name\<close> \<^typ>\<open>name list \<times> tm\<close> for ax\<close>
+            \<^term>\<open>\<lambda>ns. choiceV (hd ns)\<close>\<close>
+        else \<^Const>\<open>add_ax for model ax\<close>)];
     fun define_all thy =
       let
         val thy1 = Sign.add_consts (map (fn (b, rhs) => (b, fastype_of rhs, NoSyn)) defs) thy;
@@ -797,7 +815,29 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv, wenv, weq}, count,
       \<^Const>\<open>snd \<^typ>\<open>name\<close> \<^typ>\<open>name list \<times> tm\<close> for ax\<close>\<close>\<close>;
 
     val ok = eval_prove \<^Const>\<open>ok_ax for env ax\<close>;
-    val holds =
+    (*Classical.choice has a value (CIC_Axioms.inv_choice), the others are propositions*)
+    fun choice () =
+      let
+        val nonempty = \<^Const>\<open>defn_expr1 for env \<open>Lean_Exec.mk_name "Nonempty"\<close>\<close>;
+        val p =
+          (case Code_Evaluation.dynamic_value_strict lthy1
+              \<^Const>\<open>map_option \<^typ>\<open>name \<times> expr\<close> \<^typ>\<open>name\<close> for
+                \<^Const>\<open>fst \<^typ>\<open>name\<close> \<^typ>\<open>expr\<close>\<close> nonempty\<close> of
+            \<^Const_>\<open>Some _ for p\<close> => p
+          | _ => error "Nonempty is not a definition with one universe parameter");
+        val q = \<^Const>\<open>Name for \<open>lit_of_name (hd ps)\<close>\<close>;
+        val ps_eq =
+          eval_prove (HOLogic.mk_eq
+            (\<^Const>\<open>fst \<^typ>\<open>name list\<close> \<^typ>\<open>tm\<close> for
+              \<^Const>\<open>snd \<^typ>\<open>name\<close> \<^typ>\<open>name list \<times> tm\<close> for ax\<close>\<close>,
+             HOLogic.mk_list nameT [q]));
+        val ne_eq =
+          eval_prove (HOLogic.mk_eq (nonempty,
+            \<^Const>\<open>Some \<^typ>\<open>name \<times> expr\<close> for
+              \<open>HOLogic.mk_prod (p, \<^Const>\<open>nonempty_body for p\<close>)\<close>\<close>));
+        val ty_eq = eval_prove (HOLogic.mk_eq (ax_ty, \<^Const>\<open>choice_ty for q\<close>));
+      in @{thm inv_choice} OF [inv, ok, ps_eq, ne_eq, ty_eq] end;
+    fun holds () =
       if c = "funext" then
         @{thm funext_holds_inv} OF
           [inv, eval_prove (HOLogic.mk_eq (ax_ty, \<^Const>\<open>funext_ty\<close>))]
@@ -833,7 +873,9 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv, wenv, weq}, count,
                 ([@{thm sem_rep}, ax_ty_eq, iffV, @{thm sortV_def}] @
                  map (fn th => inv RS th) @{thms inv_base_consts})) 1)
         end;
-    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_ax'} OF [inv, ok, holds]);
+    val inv' =
+      Local_Defs.fold lthy1 [env_def, model_def]
+        (if c = "Classical.choice" then choice () else @{thm inv_ax'} OF [inv, ok, holds ()]);
     val w = \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>;
     val rule =
       infer_instantiate lthy1
@@ -850,7 +892,9 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv, wenv, weq}, count,
 
 (*Operations on natural numbers: Lean constant, short name, the operation, the equations
   (ImplAux.NatOp), the rule that concludes which operation of HOL it is, with the variables
-  that stand for constants, and the operations that have to be known before.*)
+  that stand for constants, and the operations that have to be known before. A dependency
+  "=s" is only the constant of s, without the fact about it (div and mod are determined
+  together, each by the same equations).*)
 val natops =
   [("Nat.add", "add", SOME (\<^Const>\<open>OAdd\<close>, @{thm nat_op_eqs(1)}), ["add_zero", "add_succ"],
       @{thm nat_add_char}, ["f"], []),
@@ -864,23 +908,65 @@ val natops =
    ("ImplAux.NatOp.ble", "ble", SOME (\<^Const>\<open>OBle\<close>, @{thm nat_op_eqs(5)}),
       ["ble_zz", "ble_zs", "ble_sz", "ble_ss"], @{thm nat_ble_char}, ["f"], []),
    ("ImplAux.NatOp.beq", "beq", SOME (\<^Const>\<open>OBeq\<close>, @{thm nat_op_eqs(6)}),
-      ["beq_zz", "beq_zs", "beq_sz", "beq_ss"], @{thm nat_beq_char}, ["f"], [])];
+      ["beq_zz", "beq_zs", "beq_sz", "beq_ss"], @{thm nat_beq_char}, ["f"], []),
+   ("Nat.div", "div", SOME (\<^Const>\<open>ODiv\<close>, @{thm nat_op_eqs(7)}),
+      ["div_zero", "div_mod", "mod_lt"], @{thm nat_div_char}, ["f", "g", "a", "w", "b"],
+      ["=mod", "add", "mul", "ble"]),
+   ("Nat.mod", "mod", SOME (\<^Const>\<open>OMod\<close>, @{thm nat_op_eqs(8)}),
+      ["div_zero", "div_mod", "mod_lt"], @{thm nat_mod_char}, ["g", "f", "a", "w", "b"],
+      ["=div", "add", "mul", "ble"])];
+
+fun const_dep d = String.isPrefix "=" d;
+fun dep_name d = if const_dep d then String.extract (d, 1, NONE) else d;
 
 (*Constants that are rewritten on literals with an equation whose right side is in terms of
   one of the operations: Lean constant, short name of the operation, the equation.*)
 val nateqns =
   [("Nat.ble", "ble", "ble_eq"), ("Nat.beq", "beq", "beq_eq")];
 
-(*The operations whose equations are there, as the next links of the chain. The constants and
-  equations are ported together, once: an equation of one operation mentions another.*)
-fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, lthy = lthy0, ...}: state) =
+(*The operations whose equations are there, as the next links of the chain: those with an
+  equation in this module (eqs), with the operations they need, whose equations may be from
+  an earlier module of the chain. The constants and equations are ported together, once: an
+  equation of one operation mentions another.*)
+fun commit_natops name eqs (st0 as {chain = {env = env0, inv = inv0, ...}, count = count0, lthy = lthy0, ...}: state) =
   let
+    (*the equations of earlier modules, from the environment*)
+    val others =
+      distinct (op =) (maps #4 natops)
+      |> filter_out (fn l => member (op =) eqs (natop_prefix ^ l));
+    val earlier =
+      if null others then []
+      else
+        Code_Evaluation.dynamic_value_strict lthy0
+          (HOLogic.mk_list HOLogic.boolT (map (fn l =>
+            Envir.beta_norm
+              (\<^term>\<open>\<lambda>(E::senv) c. s_const E (Name c) \<noteq> None\<close> $ env0 $
+                lit_of_name (natop_prefix ^ l))) others))
+        |> HOLogic.dest_list
+        |> map2 (fn l => fn b => (l, b = \<^Const>\<open>True\<close>)) others
+        |> map_filter (fn (l, b) => if b then SOME l else NONE);
+    fun present l = member (op =) eqs (natop_prefix ^ l) orelse member (op =) earlier l;
+    fun new_here (_, _, _, lemmas, _, _, _) =
+      exists (fn l => member (op =) eqs (natop_prefix ^ l)) lemmas;
     (*the operations that have their equations, and what they need*)
-    val natops =
+    val natops0 =
       fold (fn (e as (_, s, _, lemmas, _, _, deps)) => fn acc =>
-        if forall (fn l => member (op =) eqs (natop_prefix ^ l)) lemmas andalso
-          forall (fn d => exists (fn (_, s', _, _, _, _, _) => s' = d) acc) deps
+        if forall present lemmas andalso
+          forall (fn d => const_dep d orelse exists (fn (_, s', _, _, _, _, _) => s' = d) acc) deps
         then acc @ [e] else acc) natops [];
+    val natops1 =
+      filter (fn (_, _, _, _, _, _, deps) =>
+        forall (fn d => not (const_dep d) orelse
+          exists (fn (_, s', _, _, _, _, _) => s' = dep_name d) natops0) deps) natops0;
+    (*only those with an equation here, and what they need*)
+    fun deps_of s =
+      maps (fn (_, s', _, _, _, _, deps) => if s' = s then map dep_name deps else []) natops1;
+    fun closure ss =
+      let val ss' = distinct (op =) (ss @ maps deps_of ss)
+      in if length ss' = length ss then ss else closure ss' end;
+    val needed = closure (map #2 (filter new_here natops1));
+    val natops = filter (fn e => member (op =) needed (#2 e)) natops1;
+    val _ = if exists new_here natops then () else error "no operation has its equations here";
     fun pn s = name ^ "_" ^ string_of_int count0 ^ "_" ^ s;
     val specs =
       maps (fn (c, s, _, lemmas, _, _, _) =>
@@ -893,11 +979,11 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
       let
         val inst =
           map2 (fn v => fn d => ((v, 0), Thm.cterm_of lthy1 (Syntax.read_term lthy1 (pn d))))
-            vars (s :: deps);
+            vars (s :: map dep_name deps);
         val th =
           (infer_instantiate lthy1 inst rule OF
             (map (Proof_Context.get_thm lthy1 o pn) lemmas @
-             map (fn d => the (AList.lookup (op =) done d)) deps))
+             map (fn d => the (AList.lookup (op =) done d)) (filter_out const_dep deps)))
           |> ALLGOALS (assume_tac lthy1) |> Seq.hd;
       in (s, th) :: done end;
     val chars = fold derive natops [];
@@ -965,10 +1051,10 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
     val {chain, count, kept, left, ...} = st0;
   in
     {chain = chain, count = count, kept = kept, left = left, lthy = lthy1}
-    |> fold (fn (c, short, opn, _, _, _, _) =>
+    |> fold (fn (e as (c, short, opn, _, _, _, _)) =>
       (case opn of
-        NONE => I
-      | SOME (opn, thm_eq) => op_link (c, short, opn, thm_eq))) natops
+        SOME (opn, thm_eq) => if new_here e then op_link (c, short, opn, thm_eq) else I
+      | NONE => I)) natops
     |> fold (fn (c, _, E) => eqn_link (c, natop_prefix ^ E)) eqns
   end;
 
@@ -1022,12 +1108,53 @@ fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv, wenv, weq}, cou
      count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
   end;
 
+(*Quot, as the next link of the chain*)
+fun commit_quot name ts ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
+  let
+    fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
+    val thy0 = Proof_Context.theory_of lthy;
+    val senvT = \<^typ>\<open>senv\<close>;
+    val modelT = \<^typ>\<open>model\<close>;
+    val env' = Const (Sign.full_name thy0 (Binding.name (nm "env")), senvT);
+    val model' = Const (Sign.full_name thy0 (Binding.name (nm "model")), modelT);
+    val wargs = map wexpr ts;
+    val args = map (fn w => \<^Const>\<open>tm_of_w for w\<close>) wargs;
+    val defs =
+      [(Binding.name (nm "env"), senvT, list_comb (\<^Const>\<open>ext_quot for env\<close>, args)),
+       (Binding.name (nm "model"), modelT, \<^Const>\<open>add_quot for model\<close>)];
+    fun define_all thy =
+      let
+        val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) defs) thy;
+        val (eqs, thy2) = thy1 |> fold_map (fn (b, T, rhs) =>
+          Global_Theory.add_def
+            (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) defs;
+      in (eqs, Code.declare_default_eqns_global [(hd eqs, true)] thy2) end;
+    val (eqs, lthy1) = lthy |> Local_Theory.background_theory_result define_all ||> reinit;
+    val [env_def, model_def] = map (Thm.transfer' lthy1) eqs;
+    val ok =
+      Goal.prove lthy1 [] []
+        (HOLogic.mk_Trueprop (list_comb (\<^Const>\<open>quot_ok for env\<close>, args)))
+        (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
+    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_quot} OF [inv, ok]);
+    val rule =
+      infer_instantiate lthy1
+        (map2 (fn x => fn w => ((x, 0), Thm.cterm_of lthy1 w)) ["a", "b", "c", "d", "e", "f"] wargs)
+        (@{thm wenv_quot} OF weq_parts (Thm.transfer' lthy1 weq));
+    val (wenv', weq', lthy2) =
+      wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv"))
+        (wexts wenv (list_comb (\<^Const>\<open>quot_wires\<close>, wargs))) rule [hd eqs] lthy1;
+  in
+    {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
+     count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
+  end;
+
 (*the batches up to an axiom together, then the axiom*)
 fun process name skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
       | is_ax [COps _] = true
       | is_ax [CAcc _] = true
+      | is_ax [CQuot _] = true
       | is_ax _ = false;
     fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
@@ -1046,8 +1173,18 @@ fun process name skip search seconds batches st =
             (log lthy ("Acc is not added: " ^
                (case exn of ERROR msg => msg | _ => Runtime.exn_message exn));
              {chain = chain, count = count, kept = kept, left = "Acc" :: left, lthy = lthy}));
+    fun quot ts (st as {chain, count, kept, left, lthy}: state) =
+      (case Exn.result (commit_quot name ts) st of
+        Exn.Res st' => (log lthy "Quot"; st')
+      | Exn.Exn exn =>
+          if Exn.is_interrupt exn then Exn.reraise exn
+          else
+            (log lthy ("Quot is not added: " ^
+               (case exn of ERROR msg => msg | _ => Runtime.exn_message exn));
+             {chain = chain, count = count, kept = kept, left = "Quot" :: left, lthy = lthy}));
     fun go [] st = st
       | go ([CAcc x] :: rest) st = go rest (acc x st)
+      | go ([CQuot ts] :: rest) st = go rest (quot ts st)
       | go ([CAx ax] :: rest) st = go rest (axiom ax st)
       | go ([COps eqs] :: rest) st = go rest (try_natops name eqs st)
       | go bs st =
@@ -1198,31 +1335,39 @@ fun diagnose path cname depth ctxt =
       | \<^Const_>\<open>LetE for A v b _\<close> =>
           "(let " ^ show (d - 1) A ^ " := " ^ show (d - 1) v ^ "; " ^ show (d - 1) b ^ ")"
       | \<^Const_>\<open>Lit for _\<close> => "<literal>"
-      | \<^Const_>\<open>Proj for _ i s\<close> => show d s ^ "." ^ string_of_int (num i)
+      | \<^Const_>\<open>Proj for \<^Const_>\<open>Name for S\<close> i s\<close> =>
+          show d s ^ ".(" ^ HOLogic.dest_literal S ^ " " ^ string_of_int (num i) ^ ")"
       | _ => "<?>");
-    fun walk [] t = t
-      | walk (i :: p) t =
+    (*the subterm at the path, with the binders around it, the innermost first (#0)*)
+    fun walk [] t bs = (t, bs)
+      | walk (i :: p) t bs =
           (case (i, t) of
-            (0, \<^Const_>\<open>App for f _\<close>) => walk p f
-          | (1, \<^Const_>\<open>App for _ a\<close>) => walk p a
-          | (0, \<^Const_>\<open>Lam for A _\<close>) => walk p A
-          | (1, \<^Const_>\<open>Lam for _ b\<close>) => walk p b
-          | (0, \<^Const_>\<open>ForallE for A _\<close>) => walk p A
-          | (1, \<^Const_>\<open>ForallE for _ b\<close>) => walk p b
-          | (0, \<^Const_>\<open>LetE for A _ _ _\<close>) => walk p A
-          | (1, \<^Const_>\<open>LetE for _ v _ _\<close>) => walk p v
-          | (2, \<^Const_>\<open>LetE for _ _ b _\<close>) => walk p b
-          | (0, \<^Const_>\<open>Proj for _ _ s\<close>) => walk p s
-          | _ => t);
+            (0, \<^Const_>\<open>App for f _\<close>) => walk p f bs
+          | (1, \<^Const_>\<open>App for _ a\<close>) => walk p a bs
+          | (0, \<^Const_>\<open>Lam for A _\<close>) => walk p A bs
+          | (1, \<^Const_>\<open>Lam for A b\<close>) => walk p b (A :: bs)
+          | (0, \<^Const_>\<open>ForallE for A _\<close>) => walk p A bs
+          | (1, \<^Const_>\<open>ForallE for A b\<close>) => walk p b (A :: bs)
+          | (0, \<^Const_>\<open>LetE for A _ _ _\<close>) => walk p A bs
+          | (1, \<^Const_>\<open>LetE for _ v _ _\<close>) => walk p v bs
+          | (2, \<^Const_>\<open>LetE for A _ b _\<close>) => walk p b (A :: bs)
+          | (0, \<^Const_>\<open>Proj for _ _ s\<close>) => walk p s bs
+          | _ => (t, bs));
+    fun binders bs =
+      map_index (fn (k, A) => "  #" ^ string_of_int k ^ " : " ^ show depth A) (take 4 bs)
+      |> cat_lines;
     val res =
       Code_Evaluation.dynamic_value_strict ctxt
         \<^Const>\<open>diag for \<open>HOLogic.mk_number \<^Type>\<open>nat\<close> 100000\<close> env \<^Const>\<open>Nil \<^typ>\<open>fvarId \<times> tm\<close>\<close> \<open>tm v\<close>\<close>;
   in
     (case res of
       \<^Const_>\<open>Some _ for p\<close> =>
-        let val path = map num (HOLogic.dest_list p) in
+        let
+          val path = map num (HOLogic.dest_list p);
+          val (t, bs) = walk path v [];
+        in
           writeln (cname ^ ": no type for the subterm at " ^ commas (map string_of_int path) ^
-            "\n" ^ show depth (walk path v))
+            "\n" ^ show depth t ^ "\nunder the binders\n" ^ binders bs)
         end
     | _ =>
         let
