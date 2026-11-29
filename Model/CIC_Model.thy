@@ -486,10 +486,46 @@ definition projs_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
         w \<in> elts (sem M \<sigma> \<rho> (tApps (tConst S us') as')) \<longrightarrow>
         (\<forall>i < nf. m_proj M S i v = m_proj M S i w) \<longrightarrow> v = w)"
 
+text \<open>
+  The constants that the environment takes for operations on natural numbers are declared, and
+  are those operations on literals.
+\<close>
+definition natops_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
+  "natops_ok M C \<equiv>
+     (\<forall>c opn. s_natop C c = Some opn \<longrightarrow> s_const C c \<noteq> None \<and>
+        (\<forall>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
+           m_lit M (literal.Nat (nat_op opn m n))))"
+
+lemma natops_ok_agree:
+  assumes no: "natops_ok M C" and "s_natop C' = s_natop C" and "m_lit M' = m_lit M"
+    and x: "\<And>x. s_const C x \<noteq> None \<Longrightarrow> m_const M' x = m_const M x \<and> s_const C' x \<noteq> None"
+  shows "natops_ok M' C'"
+  unfolding natops_ok_def
+proof (intro allI impI)
+  fix c opn assume "s_natop C' c = Some opn"
+  with assms(2) have "s_natop C c = Some opn" by simp
+  with no have dc: "s_const C c \<noteq> None"
+    and op: "\<And>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
+      m_lit M (literal.Nat (nat_op opn m n))"
+    unfolding natops_ok_def by blast+
+  from x[OF dc] op assms(3)
+  show "s_const C' c \<noteq> None \<and>
+    (\<forall>m n. aapp (aapp (m_const M' c []) (m_lit M' (literal.Nat m))) (m_lit M' (literal.Nat n)) =
+       m_lit M' (literal.Nat (nat_op opn m n)))"
+    by simp
+qed
+
 theorem smodel_base:
   assumes bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and pr: "projs_ok M C"
+    and no: "natops_ok M C"
   shows "smodel M C"
 proof
+  fix c opn m n
+  assume "s_natop C c = Some opn"
+  with no show "aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
+     m_lit M (literal.Nat (nat_op opn m n))"
+    unfolding natops_ok_def by blast
+next
   fix c ps \<tau> \<sigma> \<rho> and us :: "level list"
   assume "s_const C c = Some (ps, \<tau>)" "length us = length ps"
   with base_const_mem[OF bv be] d

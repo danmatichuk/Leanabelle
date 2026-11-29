@@ -72,7 +72,8 @@ definition closed_env :: "senv \<Rightarrow> bool" where
         (\<forall>ps cty. s_const C ctor = Some (ps, cty) \<longrightarrow> tele_closed C (Rep_tm cty) (np + nf)))"
 
 definition inv :: "model \<Rightarrow> senv \<Rightarrow> bool" where
-  "inv M C \<equiv> base_vals M \<and> base_env C \<and> defs_ok M C \<and> closed_env C \<and> structs_ok M C"
+  "inv M C \<equiv> base_vals M \<and> base_env C \<and> defs_ok M C \<and> closed_env C \<and> structs_ok M C \<and>
+     natops_ok M C"
 
 lemma inv_smodel: "inv M C \<Longrightarrow> smodel M C"
   unfolding inv_def by (blast intro: smodel_base structs_projs)
@@ -156,7 +157,7 @@ theorem inv_step:
 proof -
   let ?M = "add1 M (c, ps, ty, v, h)" and ?C = "ext1 C (c, ps, ty, v, h)"
   from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
-    and so: "structs_ok M C"
+    and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
   from ok have new: "s_const C c = None"
     and cv: "\<And>x. x \<in> list.set (tconsts v) \<Longrightarrow> s_const C x \<noteq> None"
@@ -335,7 +336,10 @@ proof -
       ultimately show ?thesis using b mc[of x] by simp
     qed
   qed
-  from bv' be' d' cl' so' show ?thesis by (simp add: inv_def)
+  have no': "natops_ok ?M ?C"
+    by (rule natops_ok_agree[OF no])
+      (use new in \<open>auto simp: add1_def ext1_def split: option.splits\<close>)
+  from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
 qed
 
 section \<open>Adding a list of declarations\<close>

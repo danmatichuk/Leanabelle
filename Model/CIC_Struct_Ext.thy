@@ -276,7 +276,7 @@ proof -
   let ?M = "add_struct M ?d" and ?C = "ext_struct C ?d"
   let ?e = "Rep_tm cty" and ?\<rho>0 = "\<lambda>_::fvarId. 0::V"
   from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
-    and so: "structs_ok M C"
+    and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
   from inv have sm: "smodel M C" by (rule inv_smodel)
   from ok obtain l where ne: "S \<noteq> ctor" and newS: "s_const C S = None" and newc: "s_const C ctor = None"
@@ -611,7 +611,9 @@ proof -
       qed
     qed
   qed
-  from bv' be' d' cl' so' show ?thesis by (simp add: inv_def)
+  have no': "natops_ok ?M ?C"
+    by (rule natops_ok_agree[OF no]) (use newS newc in \<open>auto simp: add_struct_def ext_struct_def\<close>)
+  from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
 qed
 
 section \<open>Lists of definitions and structures\<close>
@@ -676,7 +678,7 @@ theorem inv_ax:
 proof -
   let ?M = "add_ax M (c, ps, ty)" and ?C = "ext_ax C (c, ps, ty)"
   from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
-    and so: "structs_ok M C"
+    and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
   from ok have new: "s_const C c = None"
     and cty: "\<And>x. x \<in> list.set (tconsts ty) \<Longrightarrow> s_const C x \<noteq> None"
@@ -791,12 +793,45 @@ proof -
     fix x assume "s_const C x \<noteq> None"
     then show "m_const ?M x = m_const M x" "s_const ?C x = s_const C x" by (rule mc, rule sc)
   qed (simp_all add: add_ax_def ext_ax_def)
-  from bv' be' d' cl' so' show ?thesis by (simp add: inv_def)
+  have no': "natops_ok ?M ?C"
+    by (rule natops_ok_agree[OF no]) (use new in \<open>auto simp: add_ax_def ext_ax_def\<close>)
+  from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
+
+
 qed
 
 lemma inv_ax':
   assumes "inv M C" "ok_ax C d" "\<And>\<sigma> \<rho>. 0 \<in> elts (sem M \<sigma> \<rho> (snd (snd d)))"
   shows "inv (add_ax M d) (ext_ax C d)"
   using assms by (cases d) (auto intro: inv_ax)
+
+section \<open>Operations on natural numbers\<close>
+
+text \<open>
+  A declared constant that is an operation on natural numbers in the model may be taken for it
+  by the checker.
+\<close>
+definition ext_natop :: "senv \<Rightarrow> name \<Rightarrow> natop \<Rightarrow> senv" where
+  "ext_natop C c opn = C\<lparr>s_natop := (s_natop C)(c \<mapsto> opn)\<rparr>"
+
+theorem inv_natop:
+  assumes inv: "inv M C" and dc: "s_const C c \<noteq> None"
+    and op: "\<And>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
+      m_lit M (literal.Nat (nat_op opn m n))"
+  shows "inv M (ext_natop C c opn)"
+proof -
+  let ?C = "ext_natop C c opn"
+  from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
+    and so: "structs_ok M C" and no: "natops_ok M C"
+    by (simp_all add: inv_def)
+  have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
+    by (simp_all add: ext_natop_def)
+  from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
+  moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
+  moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
+  moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
+  moreover from no dc op have "natops_ok M ?C" by (auto simp: natops_ok_def ext_natop_def)
+  ultimately show ?thesis using bv by (simp add: inv_def)
+qed
 
 end

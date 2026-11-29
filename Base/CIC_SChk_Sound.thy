@@ -104,6 +104,10 @@ locale smodel =
      m_const M c (map (evalL \<sigma>) us) = sem M (\<lambda>p. evalL \<sigma> (inst_params ps us p)) \<rho> v"
   and nat_lit_ok: "m_lit M (literal.Nat n) \<in> elts (m_const M (Name STR ''Nat'') [])"
   and lit_unfold_ok: "sem M \<sigma> \<rho> (tLitUnfold (literal.Nat n)) = m_lit M (literal.Nat n)"
+  and natop_ok:
+    "s_natop C c = Some opn \<Longrightarrow>
+     aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
+     m_lit M (literal.Nat (nat_op opn m n))"
   and nat_rec_zero_ok:
     "s_const C (Name STR ''Nat.rec'') = Some (ps, cty) \<Longrightarrow> length us = length ps \<Longrightarrow>
      sem_spine M \<sigma> \<rho> (tInstL ps us cty) [mo, z, s, tConst (Name STR ''Nat.zero'') []] \<Longrightarrow>
@@ -499,19 +503,54 @@ next
   qed
 qed
 
+lemma tLitUnfold_zero: "tLitUnfold (literal.Nat 0) = tConst (Name STR ''Nat.zero'') []"
+  by transfer simp
+
+lemma nat_lit_sound: "nat_lit t = Some n \<Longrightarrow> sem M \<sigma> \<rho> t = m_lit M (literal.Nat n)"
+  unfolding nat_lit_def
+  using lit_unfold_ok[of \<sigma> \<rho> 0]
+  by (auto simp: tLitUnfold_zero split: view.splits literal.splits if_splits
+      dest!: tview_eqs(3) tview_eqs(8))
+
+lemma s_natop_red_sound:
+  assumes r: "s_natop_red C k \<Gamma> f b = Some (PTm t)" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "aapp (sem M \<sigma> \<rho> f) (sem M \<sigma> \<rho> b) = sem M \<sigma> \<rho> t"
+proof -
+  from r obtain g a cn opn a' b' m n where f: "tview f = VApp g a" and g: "tview g = VConst cn []"
+    and opn: "s_natop C cn = Some opn"
+    and a': "k (RWhnf True \<Gamma> a) = Some (PTm a')" and b': "k (RWhnf True \<Gamma> b) = Some (PTm b')"
+    and m: "nat_lit a' = Some m" and n: "nat_lit b' = Some n"
+    and t: "t = tLit (literal.Nat (nat_op opn m n))"
+    unfolding s_natop_red_def
+    by (auto split: view.splits option.splits if_splits elim!: bindT_E)
+  from K_whnf[OF a' c] nat_lit_sound[OF m] have "sem M \<sigma> \<rho> a = m_lit M (literal.Nat m)" by simp
+  moreover from K_whnf[OF b' c] nat_lit_sound[OF n] have "sem M \<sigma> \<rho> b = m_lit M (literal.Nat n)"
+    by simp
+  ultimately show ?thesis
+    using tview_eqs(4)[OF f] tview_eqs(3)[OF g] natop_ok[OF opn, of m n] t by simp
+qed
+
 lemma s_whnf_sound:
   assumes r: "s_whnf C k d \<Gamma> e = Some (PTm e')" and c: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> e = sem M \<sigma> \<rho> e'"
 proof (cases "tview e")
   case (VApp f a)
-  from r obtain f' where f': "k (RWhnf d \<Gamma> f) = Some (PTm f')"
-    and 2: "(case tview f' of
+  from r consider (op) "s_natop_red C k \<Gamma> f a = Some (PTm e')"
+    | (other) f' where "k (RWhnf d \<Gamma> f) = Some (PTm f')"
+      "(case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
             if r = PBool True then k (RWhnf d \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
         | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
             (case r of PTm t \<Rightarrow> k (RWhnf d \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))) = Some (PTm e')"
-    unfolding s_whnf_def VApp by (auto elim!: bindT_E)
-  from whnf_app[OF f' 2 c] tview_eqs(4)[OF VApp] show ?thesis by simp
+    unfolding s_whnf_def VApp by (auto elim!: bindT_E split: Option.bind_splits resp.splits)
+  then show ?thesis
+  proof cases
+    case op
+    from s_natop_red_sound[OF op c] tview_eqs(4)[OF VApp] show ?thesis by simp
+  next
+    case (other f')
+    from whnf_app[OF other c] tview_eqs(4)[OF VApp] show ?thesis by simp
+  qed
 next
   case (VLet A v b nd)
   with r have "k (RWhnf d \<Gamma> (bopen b v)) = Some (PTm e')" by (simp add: s_whnf_def)

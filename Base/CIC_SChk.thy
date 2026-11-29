@@ -23,10 +23,26 @@ text \<open>
   \<open>cenv\<close> but with closed terms. There is no table of computation rules: the rules of the
   recursors of \<open>Nat\<close> and \<open>Eq\<close> are built in.
 \<close>
+text \<open>
+  Operations on natural numbers that are computed on literals, as Lean's kernel does. An
+  environment says which of its constants are such operations (\<open>s_natop\<close>); a model has to
+  agree (\<open>natop_ok\<close> in \<open>CIC_SChk_Sound\<close>).
+\<close>
+datatype natop = OAdd | OSub | OMul | ODiv | OMod | OPow
+
+fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" where
+  "nat_op OAdd m n = m + n"
+| "nat_op OSub m n = m - n"
+| "nat_op OMul m n = m * n"
+| "nat_op ODiv m n = m div n"
+| "nat_op OMod m n = m mod n"
+| "nat_op OPow m n = m ^ n"
+
 record senv =
   s_const :: "name \<rightharpoonup> name list \<times> tm"
   s_defn :: "name \<rightharpoonup> name list \<times> tm \<times> nat"
   s_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
+  s_natop :: "name \<rightharpoonup> natop"
 
 type_synonym tctx = "(fvarId \<times> tm) list"
 
@@ -202,6 +218,35 @@ definition lit_ctor :: "tm \<Rightarrow> tm" where
       VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> tLitUnfold l | _ \<Rightarrow> t)
     | _ \<Rightarrow> t)"
 
+text \<open>The number that a literal or \<open>Nat.zero\<close> stands for.\<close>
+definition nat_lit :: "tm \<Rightarrow> nat option" where
+  "nat_lit t = (case tview t of
+      VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> Some n | _ \<Rightarrow> None)
+    | VConst c us \<Rightarrow> if c = (Name STR ''Nat.zero'') \<and> us = [] then Some 0 else None
+    | _ \<Rightarrow> None)"
+
+text \<open>
+  An operation on natural numbers, applied to two arguments (\<open>f\<close> is the operation applied to
+  the first) that normalise to literals: the literal of the result. The answer is something
+  that is not a term if this does not apply.
+\<close>
+definition s_natop_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_natop_red C k \<Gamma> f b = (case tview f of
+      VApp g a \<Rightarrow> (case tview g of
+          VConst c us \<Rightarrow> (case s_natop C c of
+              Some opn \<Rightarrow>
+                if us = [] then
+                  bindT (k (RWhnf True \<Gamma> a)) (\<lambda>a'. bindT (k (RWhnf True \<Gamma> b)) (\<lambda>b'.
+                    (case nat_lit a' of
+                      Some m \<Rightarrow> (case nat_lit b' of
+                          Some n \<Rightarrow> Some (PTm (tLit (literal.Nat (nat_op opn m n))))
+                        | None \<Rightarrow> failed)
+                    | None \<Rightarrow> failed)))
+                else failed
+            | None \<Rightarrow> failed)
+        | _ \<Rightarrow> failed)
+    | _ \<Rightarrow> failed)"
+
 text \<open>
   \<open>Nat.rec\<close> at levels \<open>us\<close> and of type \<open>T\<close>, applied to motive, the two minor premises and a major
   premise that is a constructor application. All arguments are checked against \<open>T\<close>.
@@ -265,16 +310,20 @@ definition s_proj_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow
 
 text \<open>
   Weak head normal form. If \<open>delta\<close>, definitions are unfolded. A step that cannot be justified
-  (an argument that does not check) leaves the term as it is.
+  (an argument that does not check) leaves the term as it is. An operation on literals is
+  computed first, also without \<open>delta\<close>: its definition is not unfolded.
 \<close>
 definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_whnf C k delta \<Gamma> e = (case tview e of
-      VApp f a \<Rightarrow> bindT (k (RWhnf delta \<Gamma> f)) (\<lambda>f'.
+      VApp f a \<Rightarrow> Option.bind (s_natop_red C k \<Gamma> f a) (\<lambda>r0.
+        (case r0 of
+          PTm t \<Rightarrow> Some (PTm t)
+        | _ \<Rightarrow> bindT (k (RWhnf delta \<Gamma> f)) (\<lambda>f'.
         (case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
             if r = PBool True then k (RWhnf delta \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
         | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
-            (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))))
+            (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))))))
     | VLet A v b nd \<Rightarrow> k (RWhnf delta \<Gamma> (bopen b v))
     | VProj S i s \<Rightarrow> bindT (k (RWhnf True \<Gamma> s)) (\<lambda>s'.
         Option.bind (s_proj_red C k \<Gamma> S i s') (\<lambda>r.
@@ -476,6 +525,9 @@ lemma s_iota_mono [partial_function_mono]: "mono_option (\<lambda>k. s_iota C k 
 
 lemma s_proj_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_proj_red C k \<Gamma> S i s)"
   unfolding s_proj_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_natop_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_natop_red C k \<Gamma> f b)"
+  unfolding s_natop_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_whnf_mono [partial_function_mono]: "mono_option (\<lambda>k. s_whnf C k delta \<Gamma> e)"
   unfolding s_whnf_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
