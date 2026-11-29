@@ -44,6 +44,8 @@
     batch), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
     least time for a part of a split batch), lean_skip_proofs, lean_module_log (a file for
     progress).
+    lean_skip_proofs is also a system option, which gives the default: the repository is an
+    Isabelle component for that (isabelle components -u <dir>).
 
     load_plan b path plan: the same with a plan, a file that lists the declarations to keep.
     If the file is there, the search is skipped: only the listed declarations are compiled, and
@@ -91,7 +93,10 @@ val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds
   time, but not less than this*)
 val min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_min_seconds\<close> (K 2);
 (*theorems by their statements only, on the word of an oracle*)
-val skip_proofs = Attrib.setup_config_bool \<^binding>\<open>lean_skip_proofs\<close> (K false);
+(*the default is the system option of the same name (etc/options), for a whole build:
+  isabelle build -o lean_skip_proofs ...*)
+val skip_proofs =
+  Attrib.setup_option_bool (\<^system_option>\<open>lean_skip_proofs\<close>, \<^here>);
 val (_, skip_oracle) =
   Context.>>> (Context.map_theory_result
     (Thm.add_oracle (\<^binding>\<open>lean_skip_proofs\<close>, fn ct: cterm => ct)));

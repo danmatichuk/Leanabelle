@@ -211,6 +211,11 @@ result.
     chain this way: 1:17 against 3:30, 3,006 declarations against 3,669; the lemma modules
     take 1 to 3 s each, `Init.Prelude` 25 s and `Init.Core` 17 s (mostly definitions).
     `Tests/Test_Module_Skip.thy` runs the slice this way. Proof terms are still parsed.
+    For a whole build it is the system option of the same name (`etc/options`):
+    `isabelle build -o lean_skip_proofs ...`. The repository has to be registered as a
+    component for that (`isabelle components -u <dir>`), also to build `CIC_Port` at all.
+    Isabelle does not rebuild a session because an option on the command line changed: add
+    `-c` to switch the mode of a session that is already built.
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
