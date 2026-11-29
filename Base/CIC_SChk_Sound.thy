@@ -654,15 +654,34 @@ proof -
   with proj_red_ok[OF st ct len s_spine_sound[OF spn c]] r show ?thesis by simp
 qed
 
+lemma tunfold_sound: "tunfold C t = Some t' \<Longrightarrow> sem M \<sigma> \<rho> t = sem M \<sigma> \<rho> t'"
+proof -
+  assume "tunfold C t = Some t'"
+  then obtain h as cn us ps v hh where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
+    and df: "s_defn C cn = Some (ps, v, hh)" and len: "length us = length ps"
+    and t': "t' = tApps (tInstL ps us v) as"
+    unfolding tunfold_def s_unf_def by (auto split: prod.splits view.splits option.splits if_splits)
+  from tspine_eq[OF sp] tview_eqs(3)[OF h] have "t = tApps (tConst cn us) as" by simp
+  with defn_ok[OF df len, of \<sigma> \<rho>] t' show ?thesis by (simp add: sem_tApps sem_tInstL)
+qed
+
 lemma whnf_app:
-  assumes f': "k (RWhnf d \<Gamma> f) = Some (PTm f')"
+  assumes f': "k (RWhnf False \<Gamma> f) = Some (PTm f')"
     and r: "(case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
             if r = PBool True then k (RWhnf d \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
-        | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
-            (case r of PTm t \<Rightarrow> k (RWhnf d \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))) = Some (PTm e')"
+        | _ \<Rightarrow>
+            if f' \<noteq> f then k (RWhnf d \<Gamma> (tApp f' a)) else
+            Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
+            (case r of
+              PTm t \<Rightarrow> k (RWhnf d \<Gamma> t)
+            | _ \<Rightarrow>
+                if d then
+                  (case tunfold C e of Some t \<Rightarrow> k (RWhnf d \<Gamma> t) | None \<Rightarrow> Some (PTm e))
+                else Some (PTm e)))) = Some (PTm e')"
+    and e: "sem M \<sigma> \<rho> e = aapp (sem M \<sigma> \<rho> f) (sem M \<sigma> \<rho> a)"
     and c: "ctxs M \<sigma> \<rho> \<Gamma>"
-  shows "aapp (sem M \<sigma> \<rho> f) (sem M \<sigma> \<rho> a) = sem M \<sigma> \<rho> e'"
+  shows "sem M \<sigma> \<rho> e = sem M \<sigma> \<rho> e'"
 proof (cases "\<exists>A b. tview f' = VLam A b")
   case True
   then obtain A b where lam: "tview f' = VLam A b" by blast
@@ -675,26 +694,30 @@ proof (cases "\<exists>A b. tview f' = VLam A b")
     from s_check_sound[OF conjunct1[OF *] c]
     have "aapp (sem M \<sigma> \<rho> f') (sem M \<sigma> \<rho> a) = sem M \<sigma> \<rho> (bopen b a)"
       using tview_eqs(5)[OF lam] by simp
-    with K_whnf[OF f' c] K_whnf[OF conjunct2[OF *] c] show ?thesis by simp
+    with K_whnf[OF f' c] K_whnf[OF conjunct2[OF *] c] e show ?thesis by simp
   next
     assume "e' = tApp f' a"
-    with K_whnf[OF f' c] show ?thesis by simp
+    with K_whnf[OF f' c] e show ?thesis by simp
   qed
 next
   case False
-  with r have "(\<exists>t. s_iota C k \<Gamma> (tApp f' a) = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')) \<or>
-      e' = tApp f' a"
-    by (cases "tview f'") (auto split: Option.bind_splits resp.splits)
+  with r have "(f' \<noteq> f \<and> k (RWhnf d \<Gamma> (tApp f' a)) = Some (PTm e')) \<or>
+      (\<exists>t. s_iota C k \<Gamma> (tApp f' a) = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')) \<or>
+      (\<exists>t. tunfold C e = Some t \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')) \<or>
+      e' = e"
+    by (cases "tview f'") (auto split: Option.bind_splits resp.splits if_splits option.splits)
   then show ?thesis
-  proof
-    assume "\<exists>t. s_iota C k \<Gamma> (tApp f' a) = Some (PTm t) \<and> k (RWhnf d \<Gamma> t) = Some (PTm e')"
-    then obtain t where t: "s_iota C k \<Gamma> (tApp f' a) = Some (PTm t)"
-      and e': "k (RWhnf d \<Gamma> t) = Some (PTm e')" by blast
-    from s_iota_sound[OF t c] K_whnf[OF e' c] K_whnf[OF f' c] show ?thesis by simp
+  proof (elim disjE exE conjE)
+    assume "k (RWhnf d \<Gamma> (tApp f' a)) = Some (PTm e')"
+    from K_whnf[OF this c] K_whnf[OF f' c] e show ?thesis by simp
   next
-    assume "e' = tApp f' a"
-    with K_whnf[OF f' c] show ?thesis by simp
-  qed
+    fix t assume t: "s_iota C k \<Gamma> (tApp f' a) = Some (PTm t)"
+      and e': "k (RWhnf d \<Gamma> t) = Some (PTm e')"
+    from s_iota_sound[OF t c] K_whnf[OF e' c] K_whnf[OF f' c] e show ?thesis by simp
+  next
+    fix t assume t: "tunfold C e = Some t" and e': "k (RWhnf d \<Gamma> t) = Some (PTm e')"
+    from tunfold_sound[OF t] K_whnf[OF e' c] show ?thesis by simp
+  qed simp
 qed
 
 lemma s_whnf_sound:
@@ -705,12 +728,19 @@ proof (cases "tview e")
   from r consider (op) t where "s_natop_red C k \<Gamma> f a = Some (PTm t)"
       "k (RWhnf d \<Gamma> t) = Some (PTm e')"
     | (rule) t where "s_rule_app C k \<Gamma> e = Some (PTm t)" "k (RWhnf d \<Gamma> t) = Some (PTm e')"
-    | (other) f' where "k (RWhnf d \<Gamma> f) = Some (PTm f')"
+    | (other) f' where "k (RWhnf False \<Gamma> f) = Some (PTm f')"
       "(case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
             if r = PBool True then k (RWhnf d \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
-        | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
-            (case r of PTm t \<Rightarrow> k (RWhnf d \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))) = Some (PTm e')"
+        | _ \<Rightarrow>
+            if f' \<noteq> f then k (RWhnf d \<Gamma> (tApp f' a)) else
+            Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
+            (case r of
+              PTm t \<Rightarrow> k (RWhnf d \<Gamma> t)
+            | _ \<Rightarrow>
+                if d then
+                  (case tunfold C e of Some t \<Rightarrow> k (RWhnf d \<Gamma> t) | None \<Rightarrow> Some (PTm e))
+                else Some (PTm e)))) = Some (PTm e')"
     unfolding s_whnf_def VApp by (auto elim!: bindT_E split: Option.bind_splits resp.splits)
   then show ?thesis
   proof cases
@@ -722,7 +752,8 @@ proof (cases "tview e")
     from s_rule_app_sound[OF rule(1) c] K_whnf[OF rule(2) c] show ?thesis by simp
   next
     case (other f')
-    from whnf_app[OF other c] tview_eqs(4)[OF VApp] show ?thesis by simp
+    from tview_eqs(4)[OF VApp] have "sem M \<sigma> \<rho> e = aapp (sem M \<sigma> \<rho> f) (sem M \<sigma> \<rho> a)" by simp
+    from whnf_app[OF other this c] show ?thesis .
   qed
 next
   case (VLet A v b nd)
@@ -763,17 +794,6 @@ next
 qed (use r in \<open>auto simp: s_whnf_def\<close>)
 
 subsection \<open>Definitional equality\<close>
-
-lemma tunfold_sound: "tunfold C t = Some t' \<Longrightarrow> sem M \<sigma> \<rho> t = sem M \<sigma> \<rho> t'"
-proof -
-  assume "tunfold C t = Some t'"
-  then obtain h as cn us ps v hh where sp: "tspine t = (h, as)" and h: "tview h = VConst cn us"
-    and df: "s_defn C cn = Some (ps, v, hh)" and len: "length us = length ps"
-    and t': "t' = tApps (tInstL ps us v) as"
-    unfolding tunfold_def s_unf_def by (auto split: prod.splits view.splits option.splits if_splits)
-  from tspine_eq[OF sp] tview_eqs(3)[OF h] have "t = tApps (tConst cn us) as" by simp
-  with defn_ok[OF df len, of \<sigma> \<rho>] t' show ?thesis by (simp add: sem_tApps sem_tInstL)
-qed
 
 lemma levels_eq: "list_all2 equivL_dec us vs \<Longrightarrow> map (evalL \<sigma>) us = map (evalL \<sigma>) vs"
   by (induction rule: list_all2_induct) (auto dest: equivL_dec_sound simp: equivL_def)

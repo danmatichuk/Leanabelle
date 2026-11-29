@@ -22,5 +22,7 @@ Char.isWhitespace
 Char.ofUInt8._proof_1
 Char.ofUInt8._proof_2
 Char.ofUInt8
+Char.toLower._proof_1
+Char.toLower
 Char.toNat
 Char.toUInt8
