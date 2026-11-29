@@ -341,6 +341,19 @@ result.
     (29 November 2026). `Init.Prelude` 1,925 kept (297 left out, nearly all syntax machinery:
     `Lean.Syntax`, `ParserDescr`, `Macro`), `Init.Core` 1,086 (70), `List.Basic` 712 (36),
     `GetElem` 53 (69), `Char.Basic` 26 (4: `toLower`, `toUpper` time out).
+  - Normalisation of an application (`s_whnf`): the function is normalised without unfolding
+    definitions, as in Lean's kernel; if that changed it, the application is normalised again,
+    so that an operation on literals or a rule is tried on what the head has become (an
+    instance projection that turns into `Nat.mod`) before that constant is unfolded; the head
+    is unfolded one step only when nothing else applies. `HMod` on two literals went from more
+    than 20 s to 0.4 s. `Char.toLower` and its proof now check; `Char.toUpper._proof_1` still
+    takes about 12 s, spent on character literals (`Char.ofNat n`, whose projections check
+    the arguments of `Char.mk` each time, as the semantic checker caches nothing). The chain:
+    6,314 declarations, nothing lost, 6:02 in full mode.
+  - Left out of `GetElem` and elsewhere, by cause: `_sparseCasesOn` helpers need
+    `Nat.land`/`Nat.shiftRight` on literals, which unfold through well-founded recursion
+    (`Nat.bitwise`); `LawfulGetElem` and everything with default tactic arguments needs
+    `autoParam`, so `Lean.Syntax`, a nested inductive type.
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
