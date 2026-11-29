@@ -196,6 +196,21 @@ result.
     fewer were kept than in the sequential run, at the 2 s floor).
   - Any change to the `Port` session rebuilds `Lean_Init`; the slice is for working on the
     loader (42 s searching, 7 s with its plan).
+  - Wider chain (`Modules/Lean_Div.thy`): `Init.Data.Nat.Div.Basic` (42 kept of 116) and
+    `Init.Data.Nat.Dvd` (46 of 61); `Init.WF` is not loaded, and most `/` and `%` lemmas are
+    left out (size limit, time limit, or they depend on those). `Lean_Targets` now ports 24
+    theorems, with powers, `min`/`max` and divisibility. `Nat.pow_le_pow_left` needs more than
+    the 2 s the search gave it; it is in by the plan. The session takes 3:30 with the plans.
+  - Options of the loader, all set in the loading theory: `lean_batch_size`,
+    `lean_batch_seconds`, `lean_min_seconds`, `lean_skip_proofs`, `lean_module_log`.
+  - Without proofs (`lean_skip_proofs`): only declarations with public names and what their
+    statements and bodies refer to; definitions and structures are checked, statements are
+    checked to be propositions, and that the theorems have proofs is taken from the oracle
+    `lean_skip_proofs` (`inv_entries_ex`), which shows in `thm_oracles` of what is ported. A
+    full-mode plan is used if there is one; otherwise the plan is `<plan>.skip`. The whole
+    chain this way: 1:17 against 3:30, 3,006 declarations against 3,674; the lemma modules
+    take 1 to 3 s each, `Init.Prelude` 25 s and `Init.Core` 17 s (mostly definitions).
+    `Tests/Test_Module_Skip.thy` runs the slice this way. Proof terms are still parsed.
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
