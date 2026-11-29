@@ -16,6 +16,8 @@ structure St where
   visited : NameSet := {}
   /-- If given, only these constants are written; references to others are left open. -/
   only : Option NameSet := none
+  /-- Values to write in place of the ones in the environment (`Modules.propProjOverrides`). -/
+  overrides : NameMap Expr := {}
 
 abbrev M := ReaderT (Environment × IO.FS.Handle) (StateT St IO)
 
@@ -121,18 +123,21 @@ partial def visit (n : Name) : M Unit := do
     mark n; visitImpl n; deps v.type
     emit s!"(axiom {nm n} {lps v.levelParams} {← dumpExpr v.type})"
   | .defnInfo v =>
-    mark n; visitImpl n; deps v.type; deps v.value
+    let val := ((← get).overrides.get? n).getD v.value
+    mark n; visitImpl n; deps v.type; deps val
     let hint := match v.hints with
       | .opaque => "opaque"
       | .abbrev => "abbrev"
       | .regular h => toString h.toNat
-    emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value} {hint})"
+    emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val} {hint})"
   | .thmInfo v =>
-    mark n; visitImpl n; deps v.type; deps v.value
-    emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value})"
+    let val := ((← get).overrides.get? n).getD v.value
+    mark n; visitImpl n; deps v.type; deps val
+    emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val})"
   | .opaqueInfo v =>
-    mark n; visitImpl n; deps v.type; deps v.value
-    emit s!"(opaque {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr v.value})"
+    let val := ((← get).overrides.get? n).getD v.value
+    mark n; visitImpl n; deps v.type; deps val
+    emit s!"(opaque {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val})"
 
 partial def visitQuot : M Unit := do
   let env := (← read).1
@@ -177,7 +182,8 @@ structure Extra where
 
 /-- Writes the named constants, the extra declarations, and everything they depend on. -/
 def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
-    (extras : List Extra := []) (only : Option NameSet := none) : IO NameSet := do
+    (extras : List Extra := []) (only : Option NameSet := none)
+    (overrides : NameMap Expr := {}) : IO NameSet := do
   let h ← IO.FS.Handle.mk out .write
   h.putStrLn "("
   let act : M Unit := do
@@ -187,7 +193,7 @@ def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
       for e in [x.type, x.value] do
         ((expandStr e).getUsedConstants.filter env.contains).forM visit
       emit s!"(thm {nm x.name} {lps x.levelParams} {← dumpExpr x.type} {← dumpExpr x.value})"
-  let (_, st) ← (act.run (env, h)).run { only }
+  let (_, st) ← (act.run (env, h)).run { only, overrides }
   h.putStrLn ")"
   return st.visited
 

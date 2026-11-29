@@ -78,6 +78,41 @@ def generate (ns : Array Name) : MetaM Unit := do
           try ImplGen.implStructRec n
           catch _ => setEnv env
 
+/-- Projections out of propositions that are implemented (`Impl.S` for a structure `S` in
+    `Prop`, `ImplGen.implPropStructure`): the checker has no projections for them, since they
+    are not structures there. They are written as applications of the projection functions,
+    which are implemented; the parameters are those of the type of the projected term. -/
+def unfoldPropProjs (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun x => do
+    match x with
+    | .proj S i s =>
+      let env ← getEnv
+      if env.contains (ImplGen.implName S) && (← ImplGen.isPropStructure S) then
+        let some info := getStructureInfo? env S | return .continue
+        let some fn := info.getProjFn? i | return .continue
+        let ty ← Meta.whnf (← Meta.inferType s)
+        let .const _ us := ty.getAppFn | return .continue
+        return .done (mkAppN (mkConst fn us) (ty.getAppArgs.push s))
+      else return .continue
+    | _ => return .continue)
+
+/-- The values of the given constants with such projections, in their new form. -/
+def propProjOverrides (ns : Array Name) : MetaM (NameMap Expr) := do
+  let env ← getEnv
+  let mut m : NameMap Expr := {}
+  for n in ns do
+    -- a projection function itself is implemented, and its value would become a call of itself
+    if (← getProjectionFnInfo? n).isSome then continue
+    let some v := (match env.find? n with
+        | some (.defnInfo d) => some d.value
+        | some (.thmInfo t) => some t.value
+        | some (.opaqueInfo o) => some o.value
+        | _ => none) | continue
+    if (v.find? (·.isProj)).isSome then
+      let v' ← unfoldPropProjs v
+      if v' != v then m := m.insert n v'
+  return m
+
 /-- The modules of the chain: what these import, and they themselves. -/
 def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Ops]
 
@@ -123,7 +158,11 @@ elab_rules : command
       let eqs := env.constants.fold (init := eqs) fun acc n _ =>
         if (`ImplAux.Iota).isPrefixOf n && own.contains (n.replacePrefix `ImplAux.Iota .anonymous)
         then n :: acc else acc
+      let overrides ← liftTermElabM <| Modules.propProjOverrides ns
+      unless overrides.isEmpty do
+        IO.println s!"{m}: projections out of propositions in {overrides.toList.map (·.1)}"
       let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) (ns.toList ++ eqs) [] (some only)
+        overrides
       writtenImpl := written.foldl (init := writtenImpl) fun acc n =>
         if Modules.isImplName n then acc.insert n else acc
       IO.println s!"{m}: {ns.size} constants"
