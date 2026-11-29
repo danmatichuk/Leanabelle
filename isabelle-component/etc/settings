@@ -1,0 +1,16 @@
+# -*- shell-script -*- :mode=shellscript:
+#
+# Settings of this repository as an Isabelle component. Only this directory is registered
+#   isabelle components -u <checkout>/isabelle-component
+# and not the checkout itself, so that its sessions are seen only where a build passes it
+# with -d. A second checkout of the repository then has sessions of the same names without
+# a clash; register the component of one checkout only (the option is declared once).
+#
+# Heap images: a build in a second checkout would write the heaps of the main one, since the
+# sessions have the same names. With CIC_HEAPS set to a directory, its heaps go there, and
+# the usual heaps (Pure, HOL, ZFC_in_HOL, and those of the main checkout) are only read.
+
+if [ -n "$CIC_HEAPS" ]; then
+  ISABELLE_HEAPS_SYSTEM="$ISABELLE_HEAPS"
+  ISABELLE_HEAPS="$CIC_HEAPS"
+fi
