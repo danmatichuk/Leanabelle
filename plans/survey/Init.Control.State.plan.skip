@@ -1,5 +1,8 @@
 StateT
+_private.Init.Control.State.0.ForM.forIn.match_1
 StateT.run
+_private.Init.Control.State.0.ForM.forIn.match_3
+ForM.forIn
 StateM
 StateT.bind.match_1
 StateT.bind
@@ -20,7 +23,9 @@ StateT.set
 instMonadStateOfStateTOfMonad
 StateT.monadControl
 StateT.run'
+StateT.tryFinally.match_1
 StateT.tryFinally.match_3
+StateT.tryFinally
 instMonadAttachStateTOfMonad.match_1
 instMonadAttachStateTOfMonad._proof_1
 instMonadAttachStateTOfMonad

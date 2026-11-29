@@ -1,48 +1,38 @@
-modules 55, declarations 9834, accessible 8027, kept 3875, left out 4152 (causes 38)
+modules 55, declarations 9837, accessible 8030, kept 4814, left out 3216 (causes 29)
 
 class of cause                            causes   blocked   only by
-inductive type: recursive                      2      3072      2457
-inductive type: several constructors          16      1493       936
-no result in time                             10       200        36
+inductive type: recursive                      2      3072      2900
+no result in time                             17       226        56
 quot                                           4        49        46
-inductive type: no constructor                 2        19        18
+inductive type: no constructor                 1         9         9
 axiom                                          2         3         1
 rejected: thm                                  1         3         0
-rec of a kept type                             1         0         0
+rec of a kept type                             2         0         0
 
 largest causes (declarations blocked; of these, blocked by nothing else)
- 3001  2386  List                                         inductive type: recursive  [Init.Prelude]
-  633   216  Option                                       inductive type: several constructors  [Init.Prelude]
-  283    96  Int                                          inductive type: several constructors  [Init.Data.Int.Basic]
-  206    20  Std.Format.FlattenBehavior                   inductive type: several constructors  [Init.Data.Format.Basic]
+ 3001  2829  List                                         inductive type: recursive  [Init.Prelude]
   181    26  Char.ofNatAux                                no result in time  [Init.Prelude]
-  147    59  Lean.Meta.EtaStructMode                      inductive type: several constructors  [Init.MetaTypes]
-  130    44  EStateM.Result                               inductive type: several constructors  [Init.Prelude]
-   81    75  Except                                       inductive type: several constructors  [Init.Prelude]
-   77    53  ForInStep                                    inductive type: several constructors  [Init.Core]
-   74    54  Lean.Meta.TransparencyMode                   inductive type: several constructors  [Init.MetaTypes]
    71    71  Acc                                          inductive type: recursive  [Init.WF]
-   56    38  Lean.Meta.ApplyNewGoals                      inductive type: several constructors  [Init.Meta.Defs]
    48     4  Quot                                         quot  [Init.Prelude]
    45     1  UInt8.ofNatLT                                no result in time  [Init.Prelude]
-   40    37  Sum                                          inductive type: several constructors  [Init.Core]
    38     0  Quot.mk                                      quot  [Init.Prelude]
-   34    34  DoResultPRBC                                 inductive type: several constructors  [Init.Core]
-   33    24  Std.Format.FlattenAllowability               inductive type: several constructors  [Init.Data.Format.Basic]
-   28    28  DoResultSBC                                  inductive type: several constructors  [Init.Core]
-   26    26  PSum                                         inductive type: several constructors  [Init.Core]
-   22    22  DoResultBC                                   inductive type: several constructors  [Init.Core]
-   22    22  DoResultPR                                   inductive type: several constructors  [Init.Core]
+   26     1  _private.Init.Meta.Defs.0.Lean.Syntax.getTrailingSize._sparseCasesOn_1 no result in time  [Init.Meta.Defs]
    21     0  Quot.lift                                    quot  [Init.Prelude]
-   10     9  Empty                                        inductive type: no constructor  [Init.Prelude]
     9     9  PEmpty                                       inductive type: no constructor  [Init.Prelude]
     7     2  UInt64.ofNatLT                               no result in time  [Init.Prelude]
     6     6  UInt32.ofNatLT                               no result in time  [Init.Prelude]
+    6     6  Lean.Meta.TransparencyMode.ctorElim          no result in time  [Init.MetaTypes]
+    5     0  _private.Init.Data.Format.Basic.0.Std.Format.instBEqFlattenAllowability.beq._sparseCasesOn_1 no result in time  [Init.Data.Format.Basic]
+    4     4  DoResultPRBC.noConfusion                     no result in time  [Init.Core]
+    4     1  Array.findSomeM?._sparseCasesOn_1            no result in time  [Init.Data.Array.Basic]
     3     1  Classical.choice                             axiom  [Init.Prelude]
+    3     3  DoResultSBC.noConfusion                      no result in time  [Init.Core]
     3     0  Quotient.lift₂._proof_1                      rejected: thm  [Init.Core]
+    3     0  _private.Init.Data.Format.Basic.0.Std.Format.instBEqFlattenAllowability.beq._sparseCasesOn_2 no result in time  [Init.Data.Format.Basic]
     2     0  _private.Init.Data.Format.Basic.0.Std.Format.FlattenAllowability.shouldFlatten._sparseCasesOn_1 no result in time  [Init.Data.Format.Basic]
     1     0  Quot.ind                                     quot  [Init.Prelude]
     1     1  UInt16.ofNatLT                               no result in time  [Init.Prelude]
+    0     0  ImplAux.DPair.rec                            rec of a kept type  [Init.Prelude]
     0     0  sorryAx                                      axiom  [Init.Prelude]
     0     0  UInt16.toFin                                 no result in time  [Init.Data.UInt.BasicAux]
     0     0  UInt32.toFin                                 no result in time  [Init.Data.UInt.BasicAux]
@@ -51,12 +41,12 @@ largest causes (declarations blocked; of these, blocked by nothing else)
     0     0  Lean.Meta.CheckTactic.CheckGoalType.rec      rec of a kept type  [Init.Meta.Defs]
 
 module                             access   kept    out
-Init.Prelude                         2045   1353    692
+Init.Prelude                         2048   1437    611
 Init.Coe                              146    143      3
 Init.Notation                         147     19    128
 Init.Tactics                          278     46    232
-Init.SizeOf                           163     79     84
-Init.Core                            1029    706    323
+Init.SizeOf                           163     91     72
+Init.Core                            1029    931     98
 Init.SimpLemmas                       165    165      0
 Init.Data.Zero                          9      9      0
 Init.Data.NeZero                       15     15      0
@@ -66,21 +56,21 @@ Init.Grind.Tactics                      8      0      8
 Init.Data.Nat.Basic                   342    342      0
 Init.ByCases                            8      7      1
 Init.BinderNameHint                     2      2      0
-Init.Control.Basic                     87     73     14
+Init.Control.Basic                     87     81      6
 Init.Control.MonadAttach               27     27      0
 Init.Control.Id                        12     10      2
-Init.Control.Except                    60      1     59
-Init.Data.Option.Basic                117      1    116
-Init.Control.Option                    22      0     22
-Init.Control.Do                        10      0     10
+Init.Control.Except                    60     60      0
+Init.Data.Option.Basic                117    115      2
+Init.Control.Option                    22     22      0
+Init.Control.Do                        10     10      0
 Init.Data.Cast                         14     14      0
-Init.Data.Int.Basic                   100      2     98
+Init.Data.Int.Basic                   100     99      1
 Init.Data.List.Notation                 2      0      2
-Init.Data.List.Basic                  584      5    579
+Init.Data.List.Basic                  584      7    577
 Init.Data.ByteArray.Bootstrap          10      0     10
 Init.Data.BitVec.BasicAux               8      8      0
 Init.WF                               121     49     72
-Init.MetaTypes                        302     41    261
+Init.MetaTypes                        302    229     73
 Init.WFTactics                          6      0      6
 Init.Data.Nat.Div.Basic                78     78      0
 Init.Data.Nat.Bitwise.Basic            32     32      0
@@ -88,17 +78,17 @@ Init.Data.Fin.Basic                    83     83      0
 Init.Data.UInt.BasicAux                76     69      7
 Init.Data.Char.Basic                   27     14     13
 Init.Data.String.Bootstrap             46      3     43
-Init.Control.State                     32     27      5
-Init.Data.Format.Basic                178      6    172
-Init.Data.Repr                        117     20     97
-Init.Data.ToString.Basic               46      3     43
+Init.Control.State                     32     32      0
+Init.Data.Format.Basic                178     47    131
+Init.Data.Repr                        117     24     93
+Init.Data.ToString.Basic               46      7     39
 Init.Util                              17     10      7
-Init.GetElem                           96     16     80
+Init.GetElem                           96     34     62
 Init.Data.List.ToArrayImpl              4      0      4
 Init.Data.Array.Set                     4      0      4
-Init.Data.Array.Basic                 278      7    271
+Init.Data.Array.Basic                 278     10    268
 Init.Data.Array.GetLit                 21      0     21
-Init.Meta.Defs                        423     40    383
+Init.Meta.Defs                        423     83    340
 Init.Syntax                             3      0      3
 Init.Meta                              13      0     13
 Init.Conv                              68      1     67
@@ -107,5 +97,5 @@ Init.PropLemmas                       272    272      0
 Init.Data.Nat.MinMax                   32     32      0
 Init.Data.Nat.Dvd                      39     39      0
 
-rec of a kept type: Lean.Meta.CheckTactic.CheckGoalType.rec
+rec of a kept type: ImplAux.DPair.rec, Lean.Meta.CheckTactic.CheckGoalType.rec
 rejected: thm: Quotient.lift₂._proof_1

@@ -1,3 +1,7 @@
+instReprExcept.match_1
 instToStringDecidable.match_1
+instToStringExcept.match_1
+instToStringOption.match_1
 instToStringProd.match_1
 instToStringSigma.match_1
+instToStringSum.match_1

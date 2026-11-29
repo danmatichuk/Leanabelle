@@ -27,6 +27,14 @@ Decidable._sizeOf_1
 Decidable._sizeOf_inst
 Decidable.intro.congr_simp
 Decidable.intro.sizeOf_spec
+EStateM.Result._sizeOf_1
+EStateM.Result._sizeOf_inst
+EStateM.Result.error.sizeOf_spec
+EStateM.Result.ok.sizeOf_spec
+Except._sizeOf_1
+Except._sizeOf_inst
+Except.error.sizeOf_spec
+Except.ok.sizeOf_spec
 Fin.mk.congr_simp
 Fin.mk.sizeOf_spec
 String.Pos.Raw._sizeOf_1
@@ -36,6 +44,10 @@ Prod._sizeOf_inst
 MProd._sizeOf_1
 MProd._sizeOf_inst
 MProd.mk.sizeOf_spec
+Option._sizeOf_1
+Option._sizeOf_inst
+Option.none.sizeOf_spec
+Option.some.sizeOf_spec
 PLift._sizeOf_1
 PLift._sizeOf_inst
 PLift.up.sizeOf_spec

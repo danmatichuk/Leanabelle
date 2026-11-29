@@ -2,6 +2,7 @@ _private.Init.Data.Repr.0.Bool.repr.match_1
 _private.Init.Data.Repr.0.Decidable.repr.match_1
 ReprAtom
 ReprAtom.rec
+_private.Init.Data.Repr.0.Option.repr.match_1
 _private.Init.Data.Repr.0.Prod.repr.match_1
 ReprAtom.casesOn
 ReprAtom.ctorIdx
@@ -9,11 +10,14 @@ ReprAtom.noConfusionType
 ReprAtom.noConfusion
 ReprAtom.recOn
 _private.Init.Data.Repr.0.Sigma.repr.match_1
+_private.Init.Data.Repr.0.Sum.repr.match_1
 instReprAtomBool
 instReprAtomChar
+instReprAtomInt
 instReprAtomNat
 instReprAtomUInt16
 instReprAtomUInt32
 instReprAtomUInt64
 instReprAtomUInt8
 instReprAtomUSize
+instReprEmpty.match_1

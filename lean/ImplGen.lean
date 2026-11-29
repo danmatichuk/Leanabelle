@@ -20,6 +20,14 @@ yet:
 * for a structure that is not in `Prop`: `rec`, by the primitive projections (`casesOn`, `recOn`
   and `noConfusion` are defined from it).
 
+* for an inductive type that is not a proposition, has no indices and no recursion, and has
+  several constructors or none: the type as the dependent pairs `⟨n, x⟩` of a number `n` and,
+  for `n` the number of a constructor, the fields `x` of that constructor (as nested pairs,
+  lifted to the universe of the type; for a number that is not one of a constructor there is
+  no `x`). The constructors; and `rec`, by `Nat.rec` on `n`, as often as there are
+  constructors. `rec` at a constructor computes to the minor premise by the computation of
+  `Nat.rec` and of projections; that `rec` has its type needs eta for the pairs.
+
 * for an inductive predicate that eliminates into `Prop` only (no mutual or nested recursion):
   the type as its impredicative encoding, the least predicate closed under the constructors;
   the constructors; and `rec`, which goes through the encoded pair of a proof and the motive at
@@ -157,6 +165,133 @@ def implStructRec (S : Name) : MetaM Unit := do
     let args := (Array.range ctor.numFields).map fun i => Expr.proj S i t
     mkLambdaFVars xs (mkAppN mk args)
   addDef (implName (mkRecName S)) rc.levelParams rc.type val
+
+/-! Types with several constructors -/
+
+/-- Is `I` an inductive type that is not a proposition, with several constructors or none, no
+    indices and no recursion? -/
+def isSumType (I : Name) : MetaM Bool := do
+  let .inductInfo ind ← getConstInfo I | return false
+  if ind.numIndices != 0 || ind.isRec || ind.ctors.length == 1 || ind.all.length != 1
+      || ind.isUnsafe then
+    return false
+  -- the pairs are in `Sort (max 1 s)`: not for `PEmpty : Sort u`
+  forallTelescope ind.type fun _ r => return r.isSort && r.sortLevel!.isNeverZero
+
+def succs : Nat → Expr → Expr
+  | 0, e => e
+  | k + 1, e => mkApp (mkConst ``Nat.succ) (succs k e)
+
+/-- The fields `fs` of a constructor as one type: `True` if there are none, the type of the
+    only one, or nested dependent pairs. -/
+partial def tupleTy (fs : Array Expr) (i : Nat := 0) : MetaM Expr := do
+  if fs.size == 0 then return mkConst ``True
+  if i + 1 == fs.size then inferType fs[i]!
+  else
+    let rest ← tupleTy fs (i + 1)
+    mkAppM ``ImplAux.DPair #[← mkLambdaFVars #[fs[i]!] rest]
+
+partial def tupleVal (fs : Array Expr) (i : Nat := 0) : MetaM Expr := do
+  if fs.size == 0 then return mkConst ``True.intro
+  if i + 1 == fs.size then return fs[i]!
+  else
+    let β ← mkLambdaFVars #[fs[i]!] (← tupleTy fs (i + 1))
+    mkAppOptM ``ImplAux.DPair.mk #[none, some β, some fs[i]!, some (← tupleVal fs (i + 1))]
+
+/-- The `n` fields, from a value of their type. -/
+def tupleProjs (n : Nat) (d : Expr) : Array Expr := Id.run do
+  if n == 0 then return #[]
+  let mut d := d
+  let mut out := #[]
+  for _ in [0:n - 1] do
+    out := out.push (.proj ``ImplAux.DPair 0 d)
+    d := .proj ``ImplAux.DPair 1 d
+  return out.push d
+
+/-- The implementation of a type with several constructors. -/
+def implSumType (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let np := ind.numParams
+  let lvls := ind.levelParams
+  let ctors ← ind.ctors.mapM getConstInfo
+  let nc := ctors.length
+  let recName := mkRecName I
+  let names : NameSet := ind.ctors.foldl (·.insert ·) (({} : NameSet).insert I |>.insert recName)
+  let imp := toImpl names
+  let nat := mkConst ``Nat
+  let s ← forallTelescope ind.type fun _ r => return r.sortLevel!
+  let junk := mkApp (.const ``PULift [s, Level.zero]) (mkConst ``False)
+  -- at given parameters: for every constructor the type of its fields, lifted to the sort of I
+  let lifted (ps : Array Expr) : MetaM (Array Expr) :=
+    ctors.toArray.mapM fun c => do
+      forallTelescope (← instantiateForall c.type ps) fun fs _ => do
+        let F ← tupleTy fs
+        return mkApp (.const ``PULift [s, ← getLevel F]) F
+  -- `sels[j] = fun n => ` the type of what goes with the number `n + j`; `sels[0]` is for the pairs
+  let selFns (Ls : Array Expr) : MetaM (Array Expr) := do
+    let mut fns := #[mkLambda `n .default nat junk]
+    for i in [0:nc] do
+      let j := nc - 1 - i
+      let next := fns[0]!
+      let f ← withLocalDeclD `n nat fun n => do
+        let sc ← withLocalDeclD `m nat fun m => withLocalDeclD `ih (mkSort s) fun ih =>
+          mkLambdaFVars #[m, ih] (mkApp next m).headBeta
+        mkLambdaFVars #[n]
+          (mkApp4 (.const ``Nat.rec [Level.succ s]) (mkLambda `n .default nat (mkSort s)) Ls[j]! sc n)
+      fns := #[f] ++ fns
+    return fns
+  let pairC (sel n x : Expr) := mkApp4 (.const ``ImplAux.DPair.mk [Level.one, s]) nat sel n x
+  -- the type
+  let tyVal ← forallTelescope ind.type fun ps _ => do
+    let sels ← selFns (← lifted ps)
+    mkLambdaFVars ps (mkApp2 (.const ``ImplAux.DPair [Level.one, s]) nat sels[0]!)
+  addDef (implName I) lvls ind.type tyVal
+  -- the constructors: `fun ps fs => ⟨j, fs⟩`
+  for j in [0:nc] do
+    let c := ctors[j]!
+    let .ctorInfo cv := c | throwError "not a constructor: {c.name}"
+    let ty := imp c.type
+    let val ← forallBoundedTelescope ty (some (np + cv.numFields)) fun xs _ => do
+      let ps := xs.extract 0 np
+      let fs := xs.extract np xs.size
+      let Ls ← lifted ps
+      let sels ← selFns Ls
+      let x := mkApp2 (.const ``PULift.up Ls[j]!.appFn!.constLevels!) Ls[j]!.appArg! (← tupleVal fs)
+      mkLambdaFVars xs (pairC sels[0]! (succs j (mkConst ``Nat.zero)) x)
+    addDef (implName c.name) c.levelParams ty val
+  -- `rec`: by cases on the number, for the pairs with it
+  let rc ← getConstInfo recName
+  let rty := imp rc.type
+  let rval ← forallBoundedTelescope rty (some (np + 1 + nc + 1)) fun xs _ => do
+    let ps := xs.extract 0 np
+    let motive := xs[np]!
+    let mins := xs.extract (np + 1) (np + 1 + nc)
+    let t := xs[np + 1 + nc]!
+    let Ls ← lifted ps
+    let sels ← selFns Ls
+    -- `fun n => (x : sels[j] n) → motive ⟨n + j, x⟩`
+    let goal (j : Nat) : MetaM Expr := withLocalDeclD `n nat fun n =>
+      withLocalDeclD `x (mkApp sels[j]! n).headBeta fun x => do
+        mkLambdaFVars #[n] (← mkForallFVars #[x] (mkApp motive (pairC sels[0]! (succs j n) x)))
+    let mut r ← withLocalDeclD `n nat fun n => withLocalDeclD `x junk fun x => do
+      let mot ← withLocalDeclD `h (mkConst ``False) fun h =>
+        mkLambdaFVars #[h] (mkApp motive (pairC sels[0]! (succs nc n) x))
+      mkLambdaFVars #[n, x] (← mkAppM ``False.rec #[mot, .proj ``PULift 0 x])
+    for i in [0:nc] do
+      let j := nc - 1 - i
+      let next := r
+      let .ctorInfo cv := ctors[j]! | throwError "not a constructor"
+      let g ← goal j
+      r ← withLocalDeclD `n nat fun n => do
+        let z ← withLocalDeclD `x Ls[j]! fun x =>
+          mkLambdaFVars #[x] (mkAppN mins[j]! (tupleProjs cv.numFields (.proj ``PULift 0 x)))
+        let sc ← withLocalDeclD `m nat fun m => withLocalDeclD `ih (mkApp g m).headBeta fun ih =>
+          mkLambdaFVars #[m, ih] (mkApp next m).headBeta
+        mkLambdaFVars #[n] (← mkAppOptM ``Nat.rec #[some g, some z, some sc, some n])
+    let fst := Expr.proj ``ImplAux.DPair 0 t
+    let snd := Expr.proj ``ImplAux.DPair 1 t
+    mkLambdaFVars xs (mkApp (mkApp r fst).headBeta snd)
+  addDef (implName recName) rc.levelParams rty rval
 
 /-! Inductive predicates -/
 
@@ -415,6 +550,12 @@ def prepare (roots : List Name) : MetaM (List Name) := do
       else if ← isIndPred n then
         let env ← getEnv
         try implIndPred n
+        catch e =>
+          setEnv env
+          logWarning m!"no implementation generated for {n}: {e.toMessageData}"
+      else if ← isSumType n then
+        let env ← getEnv
+        try implSumType n
         catch e =>
           setEnv env
           logWarning m!"no implementation generated for {n}: {e.toMessageData}"

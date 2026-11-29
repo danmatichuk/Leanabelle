@@ -12,6 +12,10 @@ Alternative.toApplicative
 Bind.bindLeft
 Bind.kleisliLeft
 Bind.kleisliRight
+ForInStep.value.match_1
+ForInStep.value
+ForInStep.value_done
+ForInStep.value_yield
 ForM
 ForM.rec
 ForM.casesOn
@@ -59,10 +63,14 @@ andM
 bool
 controlAt
 control
+instForInOfForIn'
+forIn'_eq_forIn
+forIn_eq_forIn'
 guard
 instMonadControlTOfMonadControl
 instMonadControlTOfPure
 instOrElseOfAlternative
 instToBoolBool
 notM
+optional
 orM

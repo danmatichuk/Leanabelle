@@ -53,6 +53,12 @@ def generate (ns : Array Name) : MetaM Unit := do
         let env ← getEnv
         try ImplGen.implIndPred n
         catch _ => setEnv env
+      else if ← ImplGen.isSumType n then
+        let env ← getEnv
+        try ImplGen.implSumType n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
       else if ← ImplGen.isPlainStructure n then
         unless (← getEnv).contains (ImplGen.implName (mkRecName n)) do
           let env ← getEnv

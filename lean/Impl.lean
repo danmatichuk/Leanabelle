@@ -10,9 +10,20 @@ Propositions are implemented by their impredicative encodings. Large elimination
 goes through a cast along an equation between types, which `Eq.rec` provides. `Bool` is a
 subtype of `Nat`.
 
+Other types with several constructors (or none), no indices and no recursion, like `Option`,
+`Sum`, `Int` and enumerations, get their implementations from `ImplGen.implSumType`: the number
+of the constructor, paired with the fields of that constructor.
+
   lean -o Impl.olean Impl.lean
 -/
 set_option linter.defProp false
+
+/-- Dependent pairs, for the implementations of types with several constructors
+    (`ImplGen.implSumType`); as `PSigma`, which comes too late in Lean's library for the types
+    of `Init.Prelude`. -/
+structure ImplAux.DPair.{u, v} {α : Sort u} (β : α → Sort v) : Sort (max 1 u v) where
+  fst : α
+  snd : β fst
 
 namespace Impl
 
