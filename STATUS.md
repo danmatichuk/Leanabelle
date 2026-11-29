@@ -356,6 +356,16 @@ result.
     recursive equation of `schk`. The chain: 6,314 declarations in 5:14 (`Lean_Init`).
     `Char.toUpper._proof_1`, more than 14 s before, now checks: `Char.Basic` keeps all 30,
     searched in 2.7 s.
+  - Checking a few declarations on their own (`lean/ConeExport.lean`): `#port_cone "file" c...`
+    writes them with everything they depend on, from all modules of the chain, as one module
+    file (implementations, projections rewritten, the equations of the operations on numbers,
+    the rules of the types that are reached). It is loaded on top of `CIC_Port` with
+    `lean_skip_proofs` and the names in `lean_check_names`: only those keep their proofs, the
+    rest is taken as statements, and the log says what became of each. With generous
+    `lean_batch_seconds`/`lean_min_seconds`, the time of a slow one is seen. The cone of
+    `List.get?Internal._sparseCasesOn_1` has 395 declarations and loads in under a minute;
+    the helper checks, in about 11 s (it needs `Nat.land` and `Nat.shiftRight` on literals,
+    which unfold through `WellFounded.Nat.fix`).
   - Left out of `GetElem` and elsewhere, by cause: `_sparseCasesOn` helpers need
     `Nat.land`/`Nat.shiftRight` on literals, which unfold through well-founded recursion
     (`Nat.bitwise`); `LawfulGetElem` and everything with default tactic arguments needs

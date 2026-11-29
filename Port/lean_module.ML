@@ -134,6 +134,11 @@ val (_, skip_oracle) =
 (*a file to which progress is written, one line per evaluation; none if empty*)
 val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<close> (K "");
 
+(*Theorems that are checked with their proofs also without proofs (lean_skip_proofs), names
+  separated by spaces: for checking a few declarations on top of what they need, taken as
+  statements (lean/ConeExport.lean).*)
+val check_names = Attrib.setup_config_string \<^binding>\<open>lean_check_names\<close> (K "");
+
 
 (* candidates *)
 
@@ -490,18 +495,22 @@ fun cand_refs c =
 fun internal c =
   exists (fn s => String.isPrefix "_" s orelse String.isPrefix "match_" s) (space_explode "." c);
 
-val no_proofs = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c);
+(*The theorems named in checked keep their proofs (lean_check_names).*)
+fun no_proofs checked =
+  map (fn c as CThm (n, ps, ty, _) => if member (op =) checked n then c else CStmt (n, ps, ty)
+        | c => c);
 
-fun statements cands =
+fun statements checked cands =
   let
-    val cands' = no_proofs cands;
+    val cands' = no_proofs checked cands;
     val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands');
     fun visit c seen =
       if Symtab.defined seen (cand_name c) then seen
       else
         fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I))
           (cand_refs c) (Symtab.insert_set (cand_name c) seen);
-    val seen = fold (fn c => if internal (cand_name c) then I else visit c) cands' Symtab.empty;
+    fun root c = not (internal (cand_name c)) orelse member (op =) checked (cand_name c);
+    val seen = fold (fn c => if root c then visit c else I) cands' Symtab.empty;
   in filter (Symtab.defined seen o cand_name) cands' end;
 
 fun elapsed start = Time.toString (#elapsed (Timing.result start)) ^ "s";
@@ -1280,9 +1289,10 @@ fun gen_load plan b path lthy0 =
       statements: the environment then has the same constants as in the full mode, also the
       ones that only proofs refer to, and a later module can be loaded with its proofs.*)
     val by_full_plan = (case full_path of SOME p => File.exists p | NONE => false);
+    val checked = space_explode " " (Config.get lthy0 check_names) |> filter_out (fn s => s = "");
     val all_cands =
       candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
-      |> skip ? (if by_full_plan then no_proofs else statements);
+      |> skip ? (if by_full_plan then no_proofs checked else statements checked);
     val plan_path =
       (case full_path of
         SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p
@@ -1366,6 +1376,15 @@ fun gen_load plan b path lthy0 =
          else "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)") ^
         " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
+    (*what became of the declarations that were to be checked with their proofs*)
+    val _ =
+      checked |> List.app (fn c =>
+        let
+          val st =
+            if member (op =) left c then "left out"
+            else if exists (fn d => cand_name d = c) cands then "kept"
+            else "not a candidate"
+        in log lthy0 ("checked " ^ c ^ ": " ^ st) end);
     val _ =
       writeln (summary ^
         (if null left then ""
