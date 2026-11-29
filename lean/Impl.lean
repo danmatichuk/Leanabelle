@@ -233,6 +233,13 @@ theorem ImplAux.Iota.Acc.intro.{u_1, u} {α : Sort u} {r : α → α → Prop}
     @Acc.rec α r motive intro x (Acc.intro x h) =
       intro x h (fun y a => @Acc.rec α r motive intro y (h y a)) := rfl
 
+/-- How `Quot.lift` computes. The quotient constants are not implemented either: the Isabelle
+    side has them in its model (`Model/CIC_Quot.thy`), where this equation holds; it is taken
+    as a rule there in the same way. -/
+theorem ImplAux.Iota.Quot.mk.{u, v} {α : Sort u} {r : α → α → Prop} {β : Sort v}
+    (f : α → β) (h : ∀ (a b : α), r a b → f a = f b) (a : α) :
+    @Quot.lift α r β f h (Quot.mk r a) = f a := rfl
+
 /-- The equations, with the constant whose module they are exported with. -/
 def natOpEqs : List (Lean.Name × List Lean.Name) :=
   [(``Nat.add, [``ImplAux.NatOp.add_zero, ``ImplAux.NatOp.add_succ]),
