@@ -492,7 +492,7 @@ text \<open>
 \<close>
 definition natops_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
   "natops_ok M C \<equiv>
-     (\<forall>c opn. s_natop C c = Some opn \<longrightarrow> s_const C c \<noteq> None \<and>
+     (\<forall>c opn. s_natop C c = Some (FOp opn) \<longrightarrow> s_const C c \<noteq> None \<and>
         (\<forall>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
            m_lit M (literal.Nat (nat_op opn m n))))"
 
@@ -502,8 +502,8 @@ lemma natops_ok_agree:
   shows "natops_ok M' C'"
   unfolding natops_ok_def
 proof (intro allI impI)
-  fix c opn assume "s_natop C' c = Some opn"
-  with assms(2) have "s_natop C c = Some opn" by simp
+  fix c opn assume "s_natop C' c = Some (FOp opn)"
+  with assms(2) have "s_natop C c = Some (FOp opn)" by simp
   with no have dc: "s_const C c \<noteq> None"
     and op: "\<And>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
       m_lit M (literal.Nat (nat_op opn m n))"
@@ -541,7 +541,7 @@ proof
   qed
 next
   fix c opn m n
-  assume "s_natop C c = Some opn"
+  assume "s_natop C c = Some (FOp opn)"
   with no show "aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
      m_lit M (literal.Nat (nat_op opn m n))"
     unfolding natops_ok_def by blast

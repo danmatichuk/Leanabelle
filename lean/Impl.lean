@@ -198,6 +198,28 @@ theorem sub_succ (n m : Nat) : Nat.sub n (Nat.succ m) = Nat.pred (Nat.sub n m) :
 theorem pow_zero (n : Nat) : Nat.pow n Nat.zero = Nat.succ Nat.zero := rfl
 theorem pow_succ (n m : Nat) : Nat.pow n (Nat.succ m) = Nat.mul (Nat.pow n m) n := rfl
 
+/-! Comparisons have a result in `Bool`. They go through a function into `Nat` that the Isabelle
+    side takes for an operation, and an equation that the checker rewrites with when both
+    arguments are literals. -/
+noncomputable def ofBool (b : Bool) : Nat := @Bool.rec (fun _ => Nat) Nat.zero (Nat.succ Nat.zero) b
+noncomputable def toBool (n : Nat) : Bool := @Nat.rec (fun _ => Bool) false (fun _ _ => true) n
+theorem toBool_ofBool (b : Bool) : toBool (ofBool b) = b :=
+  @Bool.rec (fun b => toBool (ofBool b) = b) rfl rfl b
+
+noncomputable def ble (n m : Nat) : Nat := ofBool (Nat.ble n m)
+theorem ble_zz : ble Nat.zero Nat.zero = Nat.succ Nat.zero := rfl
+theorem ble_zs (m : Nat) : ble Nat.zero (Nat.succ m) = Nat.succ Nat.zero := rfl
+theorem ble_sz (n : Nat) : ble (Nat.succ n) Nat.zero = Nat.zero := rfl
+theorem ble_ss (n m : Nat) : ble (Nat.succ n) (Nat.succ m) = ble n m := rfl
+theorem ble_eq (n m : Nat) : Nat.ble n m = toBool (ble n m) := Eq.symm (toBool_ofBool _)
+
+noncomputable def beq (n m : Nat) : Nat := ofBool (Nat.beq n m)
+theorem beq_zz : beq Nat.zero Nat.zero = Nat.succ Nat.zero := rfl
+theorem beq_zs (m : Nat) : beq Nat.zero (Nat.succ m) = Nat.zero := rfl
+theorem beq_sz (n : Nat) : beq (Nat.succ n) Nat.zero = Nat.zero := rfl
+theorem beq_ss (n m : Nat) : beq (Nat.succ n) (Nat.succ m) = beq n m := rfl
+theorem beq_eq (n m : Nat) : Nat.beq n m = toBool (beq n m) := Eq.symm (toBool_ofBool _)
+
 end ImplAux.NatOp
 
 /-- How `Acc.rec` computes. `Acc` is not implemented: the Isabelle side has it in its model
@@ -217,7 +239,11 @@ def natOpEqs : List (Lean.Name × List Lean.Name) :=
    (``Nat.mul, [``ImplAux.NatOp.mul_zero, ``ImplAux.NatOp.mul_succ]),
    (``Nat.pred, [``ImplAux.NatOp.pred_zero, ``ImplAux.NatOp.pred_succ]),
    (``Nat.sub, [``ImplAux.NatOp.sub_zero, ``ImplAux.NatOp.sub_succ]),
-   (``Nat.pow, [``ImplAux.NatOp.pow_zero, ``ImplAux.NatOp.pow_succ])]
+   (``Nat.pow, [``ImplAux.NatOp.pow_zero, ``ImplAux.NatOp.pow_succ]),
+   (``Nat.ble, [``ImplAux.NatOp.ble_zz, ``ImplAux.NatOp.ble_zs, ``ImplAux.NatOp.ble_sz,
+      ``ImplAux.NatOp.ble_ss, ``ImplAux.NatOp.ble_eq]),
+   (``Nat.beq, [``ImplAux.NatOp.beq_zz, ``ImplAux.NatOp.beq_zs, ``ImplAux.NatOp.beq_sz,
+      ``ImplAux.NatOp.beq_ss, ``ImplAux.NatOp.beq_eq])]
 
 /-- What to export along with the targets. -/
 def implRoots : List Lean.Name :=

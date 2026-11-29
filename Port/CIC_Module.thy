@@ -21,6 +21,7 @@ lemma some_neq_None: "(case x of None \<Rightarrow> False | Some y \<Rightarrow>
 
 lemma nat_op_eqs:
   "(+) = nat_op OAdd" "(-) = nat_op OSub" "(*) = nat_op OMul" "(^) = nat_op OPow"
+  "(\<lambda>n m. if n \<le> m then 1 else 0) = nat_op OBle" "(\<lambda>n m. if n = m then 1 else 0) = nat_op OBeq"
   by (intro HOL.ext; simp)+
 
 lemma natop_emb:

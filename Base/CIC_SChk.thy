@@ -26,9 +26,12 @@ text \<open>
 text \<open>
   Operations on natural numbers that are computed on literals, as Lean's kernel does. An
   environment says which of its constants are such operations (\<open>s_natop\<close>); a model has to
-  agree (\<open>natop_ok\<close> in \<open>CIC_SChk_Sound\<close>).
+  agree (\<open>natop_ok\<close> in \<open>CIC_SChk_Sound\<close>). The comparisons are here as functions into the
+  numbers (one for true); Lean's comparisons have a result in \<open>Bool\<close> and are constants of the
+  other kind (\<open>FEqn\<close>): on literals they are rewritten with an equation of the environment,
+  whose right side is in terms of such a function.
 \<close>
-datatype natop = OAdd | OSub | OMul | ODiv | OMod | OPow
+datatype natop = OAdd | OSub | OMul | ODiv | OMod | OPow | OBle | OBeq
 
 fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" where
   "nat_op OAdd m n = m + n"
@@ -37,6 +40,10 @@ fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" wher
 | "nat_op ODiv m n = m div n"
 | "nat_op OMod m n = m mod n"
 | "nat_op OPow m n = m ^ n"
+| "nat_op OBle m n = (if m \<le> n then 1 else 0)"
+| "nat_op OBeq m n = (if m = n then 1 else 0)"
+
+datatype natfn = FOp natop | FEqn name
 
 text \<open>
   Computation rules by equations (\<open>s_rule\<close>). For a constant \<open>R\<close>, like a recursor that is
@@ -53,7 +60,7 @@ record senv =
   s_const :: "name \<rightharpoonup> name list \<times> tm"
   s_defn :: "name \<rightharpoonup> name list \<times> tm \<times> nat"
   s_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
-  s_natop :: "name \<rightharpoonup> natop"
+  s_natop :: "name \<rightharpoonup> natfn"
   s_rule :: "name \<rightharpoonup> nat \<times> (name \<times> nat \<times> name) list"
 
 type_synonym tctx = "(fvarId \<times> tm) list"
@@ -65,6 +72,7 @@ datatype req =
   | RSort tctx tm          \<comment> \<open>a level \<open>u\<close> such that the term has type \<open>Sort u\<close>\<close>
   | RDefeq tctx tm tm      \<comment> \<open>are the terms definitionally equal?\<close>
   | RWhnf bool tctx tm     \<comment> \<open>weak head normal form, with or without unfolding definitions\<close>
+  | RNat tctx tm           \<comment> \<open>the literal of the number that the term normalises to\<close>
 
 datatype resp = PTm tm | PLvl level | PBool bool | PFail
 
@@ -245,9 +253,62 @@ definition nat_lit :: "tm \<Rightarrow> nat option" where
     | _ \<Rightarrow> None)"
 
 text \<open>
+  The literal that a term normalises to: its weak head normal form is a literal, \<open>Nat.zero\<close>, or
+  \<open>Nat.succ\<close> of a term with a literal. This is not part of normalisation, where a successor
+  stays one; it is what the operations on literals ask of their arguments.
+\<close>
+definition s_nat :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_nat k \<Gamma> e = bindT (k (RWhnf True \<Gamma> e)) (\<lambda>e'.
+     (case nat_lit e' of
+       Some n \<Rightarrow> Some (PTm (tLit (literal.Nat n)))
+     | None \<Rightarrow> (case tview e' of
+           VApp f b \<Rightarrow> (case tview f of
+               VConst c us \<Rightarrow>
+                 if c = (Name STR ''Nat.succ'') \<and> us = [] then
+                   bindT (k (RNat \<Gamma> b)) (\<lambda>l.
+                     (case nat_lit l of
+                       Some n \<Rightarrow> Some (PTm (tLit (literal.Nat (Suc n))))
+                     | None \<Rightarrow> failed))
+                 else failed
+             | _ \<Rightarrow> failed)
+         | _ \<Rightarrow> failed)))"
+
+text \<open>The two sides of an equation.\<close>
+definition eq_sides :: "tm \<Rightarrow> (tm \<times> tm) option" where
+  "eq_sides t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
+      VConst c us \<Rightarrow>
+        if c = (Name STR ''Eq'') \<and> length us = 1 \<and> length as = 3 then Some (as ! 1, as ! 2)
+        else None
+    | _ \<Rightarrow> None))"
+
+text \<open>
+  A constant \<open>c\<close> applied to the literals of \<open>m\<close> and \<open>n\<close>, rewritten with the theorem \<open>E\<close> of the
+  environment: the literals are checked against the binders of its statement, the instance of
+  the left side has to be the term, and the result is the instance of the right side.
+\<close>
+definition s_nateqn_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> resp option" where
+  "s_nateqn_red C k \<Gamma> c E m n = (case s_const C E of
+      Some (psE, tyE) \<Rightarrow>
+        if psE = [] then
+          Option.bind (s_spine k \<Gamma> (tInstL psE [] tyE)
+              [tLit (literal.Nat m), tLit (literal.Nat n)]) (\<lambda>r.
+            if r = PBool True then
+              (case tforalls [tLit (literal.Nat m), tLit (literal.Nat n)] (tInstL psE [] tyE) of
+                Some body \<Rightarrow> (case eq_sides body of
+                    Some (l, rr) \<Rightarrow>
+                      Option.bind (k (RDefeq \<Gamma>
+                          (tApps (tConst c []) [tLit (literal.Nat m), tLit (literal.Nat n)]) l)) (\<lambda>d.
+                        if d = PBool True then Some (PTm rr) else failed)
+                  | None \<Rightarrow> failed)
+              | None \<Rightarrow> failed)
+            else failed)
+        else failed
+    | None \<Rightarrow> failed)"
+
+text \<open>
   An operation on natural numbers, applied to two arguments (\<open>f\<close> is the operation applied to
-  the first) that normalise to literals: the literal of the result. The answer is something
-  that is not a term if this does not apply.
+  the first) that normalise to literals: the literal of the result, or what the equation of
+  the constant gives. The answer is something that is not a term if this does not apply.
 \<close>
 definition s_natop_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_natop_red C k \<Gamma> f b = (case tview f of
@@ -255,10 +316,12 @@ definition s_natop_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarro
           VConst c us \<Rightarrow> (case s_natop C c of
               Some opn \<Rightarrow>
                 if us = [] then
-                  bindT (k (RWhnf True \<Gamma> a)) (\<lambda>a'. bindT (k (RWhnf True \<Gamma> b)) (\<lambda>b'.
+                  bindT (k (RNat \<Gamma> a)) (\<lambda>a'. bindT (k (RNat \<Gamma> b)) (\<lambda>b'.
                     (case nat_lit a' of
                       Some m \<Rightarrow> (case nat_lit b' of
-                          Some n \<Rightarrow> Some (PTm (tLit (literal.Nat (nat_op opn m n))))
+                          Some n \<Rightarrow> (case opn of
+                              FOp opr \<Rightarrow> Some (PTm (tLit (literal.Nat (nat_op opr m n))))
+                            | FEqn E \<Rightarrow> s_nateqn_red C k \<Gamma> c E m n)
                         | None \<Rightarrow> failed)
                     | None \<Rightarrow> failed)))
                 else failed
@@ -291,14 +354,6 @@ definition s_nat_rec :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> l
             | _ \<Rightarrow> failed)
         | _ \<Rightarrow> failed)
     | _ \<Rightarrow> failed)"
-
-text \<open>The two sides of an equation.\<close>
-definition eq_sides :: "tm \<Rightarrow> (tm \<times> tm) option" where
-  "eq_sides t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
-      VConst c us \<Rightarrow>
-        if c = (Name STR ''Eq'') \<and> length us = 1 \<and> length as = 3 then Some (as ! 1, as ! 2)
-        else None
-    | _ \<Rightarrow> None))"
 
 text \<open>
   A constant with rules (\<open>s_rule\<close>) at levels \<open>us\<close>, applied to \<open>as\<close>. The argument that is looked
@@ -383,7 +438,7 @@ definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tc
   "s_whnf C k delta \<Gamma> e = (case tview e of
       VApp f a \<Rightarrow> Option.bind (s_natop_red C k \<Gamma> f a) (\<lambda>r0.
         (case r0 of
-          PTm t \<Rightarrow> Some (PTm t)
+          PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
         | _ \<Rightarrow> Option.bind (s_rule_app C k \<Gamma> e) (\<lambda>r1.
         (case r1 of
           PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
@@ -556,7 +611,8 @@ definition s_step :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow> res
       RInfer \<Gamma> e \<Rightarrow> s_infer C k \<Gamma> e
     | RSort \<Gamma> T \<Rightarrow> s_sort k \<Gamma> T
     | RDefeq \<Gamma> a b \<Rightarrow> s_defeq C k \<Gamma> a b
-    | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e)"
+    | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e
+    | RNat \<Gamma> e \<Rightarrow> s_nat k \<Gamma> e)"
 
 subsection \<open>Every part is monotone in the recursive calls\<close>
 
@@ -586,6 +642,9 @@ lemma s_infer_mono [partial_function_mono]: "mono_option (\<lambda>k. s_infer C 
 lemma s_sort_mono [partial_function_mono]: "mono_option (\<lambda>k. s_sort k \<Gamma> T)"
   unfolding s_sort_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
+lemma s_nat_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat k \<Gamma> e)"
+  unfolding s_nat_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
 lemma s_nat_rec_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat_rec k \<Gamma> T us as)"
   unfolding s_nat_rec_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
@@ -602,7 +661,7 @@ lemma s_proj_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_proj_
   unfolding s_proj_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_natop_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_natop_red C k \<Gamma> f b)"
-  unfolding s_natop_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+  unfolding s_natop_red_def s_nateqn_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_whnf_mono [partial_function_mono]: "mono_option (\<lambda>k. s_whnf C k delta \<Gamma> e)"
   unfolding s_whnf_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)

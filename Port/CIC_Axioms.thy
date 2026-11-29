@@ -320,6 +320,26 @@ proof (intro HOL.ext)
   fix n m show "w n m = n ^ m" by (induction m) (simp_all add: assms)
 qed
 
+lemma nat_ble_char:
+  fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "f 0 0 = Suc 0" "\<And>m. f 0 (Suc m) = Suc 0" "\<And>n. f (Suc n) 0 = 0"
+    "\<And>n m. f (Suc n) (Suc m) = f n m"
+  shows "f = (\<lambda>n m. if n \<le> m then 1 else 0)"
+proof (intro HOL.ext)
+  fix n m show "f n m = (if n \<le> m then 1 else 0)"
+    by (induction n arbitrary: m; case_tac m) (simp_all add: assms)
+qed
+
+lemma nat_beq_char:
+  fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes "f 0 0 = Suc 0" "\<And>m. f 0 (Suc m) = 0" "\<And>n. f (Suc n) 0 = 0"
+    "\<And>n m. f (Suc n) (Suc m) = f n m"
+  shows "f = (\<lambda>n m. if n = m then 1 else 0)"
+proof (intro HOL.ext)
+  fix n m show "f n m = (if n = m then 1 else 0)"
+    by (induction n arbitrary: m; case_tac m) (simp_all add: assms)
+qed
+
 lemma nat_min_char:
   fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
   assumes "\<And>n m. l n m \<Longrightarrow> f n m = n" "\<And>n m. l m n \<Longrightarrow> f n m = m" "l = (\<le>)"

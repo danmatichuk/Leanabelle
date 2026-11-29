@@ -47,4 +47,4 @@ elab_rules : command
 #port_sample "../export/prelude_sample.sexp" Init.Prelude
   Prod.casesOn And.casesOn Nat.le_trans Nat.lt_irrefl Decidable.decide instDecidableEqNat
   Nat.sub Nat.pred_le_pred Eq.mpr funext absurd Or.elim instLTNat Nat.le_antisymm
-  List.length UInt32.ofNatLT
+  List.length UInt32.ofNatLT Nat.decLe Char.ofNat

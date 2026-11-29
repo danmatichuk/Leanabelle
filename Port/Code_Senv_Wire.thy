@@ -25,11 +25,18 @@ section \<open>Environments over the wire types\<close>
 
 type_synonym 'v wtab = "(String.literal, 'v) RBT_Impl.rbt"
 
+text \<open>What a constant is for the operations on numbers, with the name as a literal.\<close>
+datatype wnatfn = WOp natop | WEqn String.literal
+
+fun natfn_of_w :: "wnatfn \<Rightarrow> natfn" where
+  "natfn_of_w (WOp opn) = FOp opn"
+| "natfn_of_w (WEqn E) = FEqn (Name E)"
+
 datatype wenv = WEnv
   (w_const: "(String.literal list \<times> wexpr) wtab")
   (w_defn: "(String.literal list \<times> wexpr \<times> integer) wtab")
   (w_struct: "(String.literal \<times> integer \<times> integer) wtab")
-  (w_natop: "natop wtab")
+  (w_natop: "wnatfn wtab")
   (w_rule: "(integer \<times> (String.literal \<times> integer \<times> String.literal) list) wtab")
 
 definition wenv_ok :: "wenv \<Rightarrow> bool" where
@@ -50,7 +57,7 @@ definition senv_of_wenv :: "wenv \<Rightarrow> senv" where
        (rbt_lookup (w_defn W) (name_lit x))),
      s_struct = (\<lambda>x. map_option (\<lambda>(ctor, np, nf). (Name ctor, nat_of_integer np, nat_of_integer nf))
        (rbt_lookup (w_struct W) (name_lit x))),
-     s_natop = (\<lambda>x. rbt_lookup (w_natop W) (name_lit x)),
+     s_natop = (\<lambda>x. map_option natfn_of_w (rbt_lookup (w_natop W) (name_lit x))),
      s_rule = (\<lambda>x. map_option wrule_of (rbt_lookup (w_rule W) (name_lit x)))\<rparr>"
 
 text \<open>Extending it by an entry, as \<open>ext_entry\<close> does with the entry that it stands for.\<close>
@@ -68,7 +75,7 @@ fun wenv_ext :: "wenv \<Rightarrow> wentry \<Rightarrow> wenv" where
           old = (case rbt_lookup r cn of Some x \<Rightarrow> x | None \<Rightarrow> (0, []))
       in WEnv c d s n (rbt_insert R (k, (cn, np, E) # rs) (rbt_insert cn old r)))"
 
-fun wenv_natop :: "wenv \<Rightarrow> String.literal \<Rightarrow> natop \<Rightarrow> wenv" where
+fun wenv_natop :: "wenv \<Rightarrow> String.literal \<Rightarrow> wnatfn \<Rightarrow> wenv" where
   "wenv_natop (WEnv c d s n r) cn opn = WEnv c d s (rbt_insert cn opn n) r"
 
 lemma name_eq_lit: "(x = Name l) = (name_lit x = l)" "(Name l = x) = (name_lit x = l)"
@@ -130,7 +137,7 @@ lemma wenv_ax:
 lemma wenv_natop_sound:
   "wenv_ok W \<Longrightarrow> E = senv_of_wenv W \<Longrightarrow>
    wenv_ok (wenv_natop W cn opn) \<and>
-   ext_natop E (Name cn) opn = senv_of_wenv (wenv_natop W cn opn)"
+   ext_natop E (Name cn) (natfn_of_w opn) = senv_of_wenv (wenv_natop W cn opn)"
   by (cases W)
     (auto simp: wenv_ok_def senv_of_wenv_def ext_natop_def rbt_lookup_rbt_insert fun_eq_iff
       name_eq_lit)
@@ -140,7 +147,7 @@ section \<open>The representation in code\<close>
 definition Senv ::
   "wenv \<Rightarrow> (String.literal, name list \<times> tm) mapping \<Rightarrow>
    (String.literal, name list \<times> tm \<times> nat) mapping \<Rightarrow>
-   (String.literal, name \<times> nat \<times> nat) mapping \<Rightarrow> (String.literal, natop) mapping \<Rightarrow>
+   (String.literal, name \<times> nat \<times> nat) mapping \<Rightarrow> (String.literal, natfn) mapping \<Rightarrow>
    (String.literal, nat \<times> (name \<times> nat \<times> name) list) mapping \<Rightarrow> 'z \<Rightarrow> 'z senv_scheme" where
   "Senv W c d s n r z = \<lparr>
      s_const = (\<lambda>x. case Mapping.lookup c (name_lit x) of
@@ -169,7 +176,7 @@ lemma Senv_sel [code]:
    | None \<Rightarrow> map_option (\<lambda>(ctor, np, nf). (Name ctor, nat_of_integer np, nat_of_integer nf))
        (rbt_lookup (w_struct W) (name_lit x)))"
   "s_natop (Senv W c d s n r z) x = (case Mapping.lookup n (name_lit x) of
-     Some v \<Rightarrow> Some v | None \<Rightarrow> rbt_lookup (w_natop W) (name_lit x))"
+     Some v \<Rightarrow> Some v | None \<Rightarrow> map_option natfn_of_w (rbt_lookup (w_natop W) (name_lit x)))"
   "s_rule (Senv W c d s n r z) x = (case Mapping.lookup r (name_lit x) of
      Some v \<Rightarrow> Some v | None \<Rightarrow> map_option wrule_of (rbt_lookup (w_rule W) (name_lit x)))"
   by (auto simp: Senv_def senv_of_wenv_def split: option.splits)
@@ -251,6 +258,6 @@ lemmas base_senv_code [code] = base_wenv[THEN conjunct2, THEN senv_code]
 
 text \<open>The types of the base, for compiled environments.\<close>
 code_reflect Lean_Wenv
-  datatypes wenv = _ and RBT_Impl.rbt = _ and RBT_Impl.color = _ and natop = _
+  datatypes wenv = _ and RBT_Impl.rbt = _ and RBT_Impl.color = _ and natop = _ and wnatfn = _
 
 end

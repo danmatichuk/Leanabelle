@@ -828,16 +828,16 @@ text \<open>
   A declared constant that is an operation on natural numbers in the model may be taken for it
   by the checker.
 \<close>
-definition ext_natop :: "senv \<Rightarrow> name \<Rightarrow> natop \<Rightarrow> senv" where
+definition ext_natop :: "senv \<Rightarrow> name \<Rightarrow> natfn \<Rightarrow> senv" where
   "ext_natop C c opn = C\<lparr>s_natop := (s_natop C)(c \<mapsto> opn)\<rparr>"
 
 theorem inv_natop:
   assumes inv: "inv M C" and dc: "s_const C c \<noteq> None"
     and op: "\<And>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
       m_lit M (literal.Nat (nat_op opn m n))"
-  shows "inv M (ext_natop C c opn)"
+  shows "inv M (ext_natop C c (FOp opn))"
 proof -
-  let ?C = "ext_natop C c opn"
+  let ?C = "ext_natop C c (FOp opn)"
   from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
     and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
@@ -848,6 +848,28 @@ proof -
   moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
   moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
   moreover from no dc op have "natops_ok M ?C" by (auto simp: natops_ok_def ext_natop_def)
+  ultimately show ?thesis using bv by (simp add: inv_def)
+qed
+
+text \<open>
+  A constant may be taken for one that is rewritten with an equation on literals: the checker
+  looks at the equation when it uses it.
+\<close>
+theorem inv_nateqn:
+  assumes inv: "inv M C"
+  shows "inv M (ext_natop C c (FEqn E))"
+proof -
+  let ?C = "ext_natop C c (FEqn E)"
+  from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
+    and so: "structs_ok M C" and no: "natops_ok M C"
+    by (simp_all add: inv_def)
+  have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
+    by (simp_all add: ext_natop_def)
+  from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
+  moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
+  moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
+  moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
+  moreover from no have "natops_ok M ?C" by (auto simp: natops_ok_def ext_natop_def)
   ultimately show ?thesis using bv by (simp add: inv_def)
 qed
 

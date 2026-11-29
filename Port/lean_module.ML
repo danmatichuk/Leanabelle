@@ -859,7 +859,16 @@ val natops =
    ("Nat.sub", "sub", SOME (\<^Const>\<open>OSub\<close>, @{thm nat_op_eqs(2)}), ["sub_zero", "sub_succ"],
       @{thm nat_sub_char}, ["s", "p"], ["pred"]),
    ("Nat.pow", "pow", SOME (\<^Const>\<open>OPow\<close>, @{thm nat_op_eqs(4)}), ["pow_zero", "pow_succ"],
-      @{thm nat_pow_char}, ["w", "g"], ["mul"])];
+      @{thm nat_pow_char}, ["w", "g"], ["mul"]),
+   ("ImplAux.NatOp.ble", "ble", SOME (\<^Const>\<open>OBle\<close>, @{thm nat_op_eqs(5)}),
+      ["ble_zz", "ble_zs", "ble_sz", "ble_ss"], @{thm nat_ble_char}, ["f"], []),
+   ("ImplAux.NatOp.beq", "beq", SOME (\<^Const>\<open>OBeq\<close>, @{thm nat_op_eqs(6)}),
+      ["beq_zz", "beq_zs", "beq_sz", "beq_ss"], @{thm nat_beq_char}, ["f"], [])];
+
+(*Constants that are rewritten on literals with an equation whose right side is in terms of
+  one of the operations: Lean constant, short name of the operation, the equation.*)
+val nateqns =
+  [("Nat.ble", "ble", "ble_eq"), ("Nat.beq", "beq", "beq_eq")];
 
 (*The operations whose equations are there, as the next links of the chain. The constants and
   equations are ported together, once: an equation of one operation mentions another.*)
@@ -892,19 +901,14 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
       in (s, th) :: done end;
     val chars = fold derive natops [];
 
-    (*one operation*)
-    fun link (c, short, opn, thm_eq) ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
+    (*one constant, as fn; the fact for the next environment is made by prove*)
+    fun link (c, fnt, wfn, prove) ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
       let
-        val holds =
-          @{thm natop_emb} OF
-            [Proof_Context.get_thm lthy (pn short ^ "_emb"),
-             Thm.transfer' lthy (the (AList.lookup (op =) chars short)), thm_eq,
-             inv RS @{thm inv_base_vals}];
         val thy0 = Proof_Context.theory_of lthy;
         val senvT = \<^typ>\<open>senv\<close>;
         val b = Binding.name (name ^ "_" ^ string_of_int count ^ "_env");
         val env' = Const (Sign.full_name thy0 b, senvT);
-        val rhs = \<^Const>\<open>ext_natop for env \<^Const>\<open>Name for \<open>lit_of_name c\<close>\<close> opn\<close>;
+        val rhs = \<^Const>\<open>ext_natop for env \<^Const>\<open>Name for \<open>lit_of_name c\<close>\<close> fnt\<close>;
         fun define thy =
           let
             val thy1 = Sign.add_consts [(b, senvT, NoSyn)] thy;
@@ -913,36 +917,58 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
           in (eq, Code.declare_default_eqns_global [(eq, true)] thy2) end;
         val (eq, lthy') = lthy |> Local_Theory.background_theory_result define ||> reinit;
         val env_def = Thm.transfer' lthy' eq;
-        val declared =
-          Goal.prove lthy' [] []
-            (HOLogic.mk_Trueprop (Envir.beta_norm
-              (\<^term>\<open>\<lambda>(C::senv) c. (case s_const C c of None \<Rightarrow> False | Some y \<Rightarrow> True)\<close> $
-                env $ Lean_Exec.mk_name c)))
-            (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
-          RS @{thm some_neq_None};
-        val inv' =
-          Local_Defs.fold lthy' [env_def]
-            (@{thm inv_natop} OF [Thm.transfer' lthy' inv, declared, Thm.transfer' lthy' holds]);
+        val inv' = Local_Defs.fold lthy' [env_def] (prove lthy' (Thm.transfer' lthy' inv) env);
         val _ = log lthy ("operation " ^ c);
         val rule =
           infer_instantiate lthy'
-            [(("cn", 0), Thm.cterm_of lthy' (lit_of_name c)), (("opn", 0), Thm.cterm_of lthy' opn)]
+            [(("cn", 0), Thm.cterm_of lthy' (lit_of_name c)), (("opn", 0), Thm.cterm_of lthy' wfn)]
             (@{thm wenv_natop_sound} OF weq_parts (Thm.transfer' lthy' weq));
         val wname = name ^ "_" ^ string_of_int count ^ "_wenv";
         val (wenv', weq', lthy'') =
           wlink ("Lean_Module_" ^ wname) (Binding.name wname)
-            \<^Const>\<open>wenv_natop for wenv \<open>lit_of_name c\<close> opn\<close> rule [eq] lthy';
+            \<^Const>\<open>wenv_natop for wenv \<open>lit_of_name c\<close> wfn\<close>
+              (Local_Defs.unfold lthy' @{thms natfn_of_w.simps} rule) [eq] lthy';
       in
         {chain = {env = env', model = model, inv = Thm.transfer' lthy'' inv', wenv = wenv', weq = weq'},
          count = count + 1, kept = kept, left = left, lthy = lthy''}: state
       end;
+    (*an operation that is computed*)
+    fun op_link (c, short, opn, thm_eq) =
+      link (c, \<^Const>\<open>FOp for opn\<close>, \<^Const>\<open>WOp for opn\<close>, fn lthy' => fn inv => fn env =>
+        let
+          val holds =
+            @{thm natop_emb} OF
+              [Proof_Context.get_thm lthy' (pn short ^ "_emb"),
+               Thm.transfer' lthy' (the (AList.lookup (op =) chars short)), thm_eq,
+               inv RS @{thm inv_base_vals}];
+          val declared =
+            Goal.prove lthy' [] []
+              (HOLogic.mk_Trueprop (Envir.beta_norm
+                (\<^term>\<open>\<lambda>(C::senv) c. (case s_const C c of None \<Rightarrow> False | Some y \<Rightarrow> True)\<close> $
+                  env $ Lean_Exec.mk_name c)))
+              (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
+            RS @{thm some_neq_None};
+        in @{thm inv_natop} OF [inv, declared, holds] end);
+    (*a constant that is rewritten with an equation*)
+    fun eqn_link (c, E) =
+      link (c, \<^Const>\<open>FEqn for \<^Const>\<open>Name for \<open>lit_of_name E\<close>\<close>\<close>, \<^Const>\<open>WEqn for \<open>lit_of_name E\<close>\<close>,
+          fn lthy' => fn inv => fn _ =>
+        infer_instantiate lthy'
+          [(("c", 0), Thm.cterm_of lthy' \<^Const>\<open>Name for \<open>lit_of_name c\<close>\<close>),
+           (("E", 0), Thm.cterm_of lthy' \<^Const>\<open>Name for \<open>lit_of_name E\<close>\<close>)]
+          (@{thm inv_nateqn} OF [inv]));
+    val eqns =
+      filter (fn (_, s, E) =>
+        exists (fn (_, s', _, _, _, _, _) => s' = s) natops andalso
+        member (op =) eqs (natop_prefix ^ E)) nateqns;
     val {chain, count, kept, left, ...} = st0;
   in
-    fold (fn (c, short, opn, _, _, _, _) =>
+    {chain = chain, count = count, kept = kept, left = left, lthy = lthy1}
+    |> fold (fn (c, short, opn, _, _, _, _) =>
       (case opn of
         NONE => I
-      | SOME (opn, thm_eq) => link (c, short, opn, thm_eq))) natops
-      {chain = chain, count = count, kept = kept, left = left, lthy = lthy1}
+      | SOME (opn, thm_eq) => op_link (c, short, opn, thm_eq))) natops
+    |> fold (fn (c, _, E) => eqn_link (c, natop_prefix ^ E)) eqns
   end;
 
 (*all of them, or none if that fails*)
