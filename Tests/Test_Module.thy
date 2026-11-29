@@ -12,7 +12,13 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module_sample.log"]]
 
-local_setup \<open>Lean_Module.load \<^binding>\<open>Sample\<close> "../export/prelude_sample.sexp"\<close>
+text \<open>
+  With a plan: the file lists the declarations to keep, so that the search for what checks is
+  skipped. Without the file, the search is done and the file is written.
+\<close>
+local_setup \<open>
+  Lean_Module.load_plan \<^binding>\<open>Sample\<close> "../export/prelude_sample.sexp"
+    "../plans/prelude_sample.plan"\<close>
 
 thm Sample_inv
 

@@ -9,8 +9,8 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_Coe\<close> "../export/mod/Init.Coe.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_SizeOf\<close> "../export/mod/Init.SizeOf.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_Core\<close> "../export/mod/Init.Core.sexp"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Coe\<close> "../export/mod/Init.Coe.sexp" "../plans/Init.Coe.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_SizeOf\<close> "../export/mod/Init.SizeOf.sexp" "../plans/Init.SizeOf.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Core\<close> "../export/mod/Init.Core.sexp" "../plans/Init.Core.plan"\<close>
 
 end

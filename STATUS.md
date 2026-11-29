@@ -165,32 +165,39 @@ result.
     before. Targets are restated in a Lean module of their own (`lean/Targets.lean`,
     `#restate`), the last of the chain, so that adding one changes only that module.
   - Result (`Modules/Lean_Targets.thy`): the 14 theorems of `Test_Ops`, ported from the chain.
-    The session takes 17.5 minutes, once:
+    The session takes 6:45 when it searches (17.5 minutes before the batches ran in parallel):
 
     | Module | Kept | Left out | Time |
     |---|---|---|---|
-    | `Init.Prelude` | 1,431 | 678 | 379 s |
-    | `Init.Coe` | 143 | 3 | 10 s |
-    | `Init.SizeOf` | 79 | 92 | 14 s |
-    | `Init.Core` | 758 | 333 | 165 s |
-    | `Init.SimpLemmas` | 187 | 16 | 35 s |
-    | `Init.Data.Zero`, `Init.Data.NeZero` | 35 | 0 | 25 s |
-    | `Init.Data.Nat.Basic` | 468 | 6 | 242 s |
-    | `Init.ByCases` | 8 | 3 | 6 s |
-    | `Init.PropLemmas` | 378 | 67 | 108 s |
-    | `Init.Data.Nat.MinMax` | 43 | 0 | 37 s |
-    | `Ops`, `Targets` | 49 | 4 | 9 s |
+    | `Init.Prelude` | 1,431 | 678 | 154 s |
+    | `Init.Coe` | 143 | 3 | 4 s |
+    | `Init.SizeOf` | 79 | 92 | 6 s |
+    | `Init.Core` | 758 | 333 | 76 s |
+    | `Init.SimpLemmas` | 187 | 16 | 12 s |
+    | `Init.Data.Zero`, `Init.Data.NeZero` | 35 | 0 | 13 s |
+    | `Init.Data.Nat.Basic` | 468 | 6 | 59 s |
+    | `Init.ByCases` | 8 | 3 | 4 s |
+    | `Init.PropLemmas` | 374 | 71 | 43 s |
+    | `Init.Data.Nat.MinMax` | 43 | 0 | 10 s |
+    | `Ops`, `Targets` | 49 | 4 | 8 s |
 
     Left out in `Init.Prelude`: Lean's syntax and macro types (228), `List`, `Array`, `String`,
     the recursors of inductive types that are not structures, and declarations that hit the
     time limit (`UInt32`, `Char`, `BitVec` with large numerals).
   - `Tests/Test_Module.thy` runs the loader on a slice of `Init.Prelude` (250 constants,
     `lean/ModuleSample.lean`; 51 s, of which about 30 s is one declaration timing out).
-  - Any change to the `Port` session rebuilds `Lean_Init` (17.5 minutes); the slice is for
-    working on the loader.
-  - Not done: parallel evaluation of batches; a faster way past declarations that time out;
-    the modules that were skipped (notation, tactics, `List`, ...); the log keeps only the
-    last module.
+  - Parallel phases: a run of batches is compiled first (all candidates, in order), then the
+    batches are searched in parallel, each against the environment of everything before it;
+    what refers to something rejected is dropped, and the batches are certified in parallel.
+  - Plans (`Lean_Module.load_plan`, `plans/<module>.plan`): the list of declarations a search
+    kept. With a plan the search is skipped and only the listed declarations are compiled and
+    certified; a plan that does not check is an error. Deleting a plan searches again. A plan
+    also fixes what timed out at the time of the search (in `Init.PropLemmas` four declarations
+    fewer were kept than in the sequential run, at the 2 s floor).
+  - Any change to the `Port` session rebuilds `Lean_Init`; the slice is for working on the
+    loader (42 s searching, 7 s with its plan).
+  - Not done: a faster way past declarations that time out; the modules that were skipped
+    (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -203,7 +210,7 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, 17.5 minutes): modules of Lean's library as a chain.
+  - `Modules/` (`Lean_Init`, image, 6:45 when searching): modules of Lean's library as a chain.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of
     another session is imported by its qualified name (`CIC_Port.CIC_Axioms`), and tests refer

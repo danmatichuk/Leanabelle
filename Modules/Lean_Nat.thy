@@ -8,12 +8,12 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_SimpLemmas\<close> "../export/mod/Init.SimpLemmas.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_Data_Zero\<close> "../export/mod/Init.Data.Zero.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_Data_NeZero\<close> "../export/mod/Init.Data.NeZero.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_Data_Nat_Basic\<close> "../export/mod/Init.Data.Nat.Basic.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_ByCases\<close> "../export/mod/Init.ByCases.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_PropLemmas\<close> "../export/mod/Init.PropLemmas.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Init_Data_Nat_MinMax\<close> "../export/mod/Init.Data.Nat.MinMax.sexp"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_SimpLemmas\<close> "../export/mod/Init.SimpLemmas.sexp" "../plans/Init.SimpLemmas.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_Zero\<close> "../export/mod/Init.Data.Zero.sexp" "../plans/Init.Data.Zero.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_NeZero\<close> "../export/mod/Init.Data.NeZero.sexp" "../plans/Init.Data.NeZero.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_Nat_Basic\<close> "../export/mod/Init.Data.Nat.Basic.sexp" "../plans/Init.Data.Nat.Basic.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_ByCases\<close> "../export/mod/Init.ByCases.sexp" "../plans/Init.ByCases.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_PropLemmas\<close> "../export/mod/Init.PropLemmas.sexp" "../plans/Init.PropLemmas.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_Nat_MinMax\<close> "../export/mod/Init.Data.Nat.MinMax.sexp" "../plans/Init.Data.Nat.MinMax.plan"\<close>
 
 end

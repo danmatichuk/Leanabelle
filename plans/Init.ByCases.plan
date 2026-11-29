@@ -1,0 +1,8 @@
+_private.Init.ByCases.0.dif_eq_if.match_1_1
+apply_dite
+apply_ite
+dif_eq_if
+dite_eq_ite
+if_false
+if_true
+ite_id

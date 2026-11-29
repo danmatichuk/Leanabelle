@@ -103,4 +103,9 @@ fun accepted :: "senv \<Rightarrow> entry list \<Rightarrow> tm list \<Rightarro
      (if ok_thm C d p then True # accepted (ext_ax C d) es ps else False # accepted C es ps)"
 | "accepted C (EThm d # es) [] = False # accepted C es []"
 
+text \<open>The elements of a list that are marked.\<close>
+fun pick :: "bool list \<Rightarrow> 'a list \<Rightarrow> 'a list" where
+  "pick (b # bs) (x # xs) = (if b then x # pick bs xs else pick bs xs)"
+| "pick _ _ = []"
+
 end

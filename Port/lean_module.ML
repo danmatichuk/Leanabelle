@@ -2,21 +2,26 @@
 
     The environment is a chain: an environment and a model with the theorem that the model is
     valid (CIC_Model_Ext.inv). load b path extends the chain by the module exported at path
-    (lean/Modules.lean), under the name b. The declarations of the module are taken in the
-    order of the file, in batches. For a batch:
-      - one evaluation finds which declarations check, each on top of the chain and of the
-        ones before it that do (CIC_Entries.accepted);
-      - those become entries: definitions and structures with their bodies, theorems with
-        their statements only. The entries are defined as a constant, in the form of CIC_Wire,
-        and compiled into an ML structure (code_reflect), so that later evaluations cost no
-        code generation for them;
-      - one more evaluation proves that the entries check, given the proofs of the theorems
-        among them (CIC_Entries.ok_entries), and with that the model extended by the entries
-        is valid (inv_entries).
-    The proof terms occur in the terms of these two evaluations and in the theorem that the
-    second one yields, and nowhere else: no constant is defined for them, and the compiled
-    entries do not have them. A later proof that uses a theorem refers to it by name, and
-    finds its statement in the environment.
+    (lean/Modules.lean), under the name b. The declarations of the module are sorted by
+    dependency and taken in batches. For a run of batches:
+      - all the declarations are written as entries (definitions and structures with their
+        bodies, theorems with their statements only), in the form of CIC_Wire, defined as
+        constants and compiled into an ML structure (code_reflect), so that later evaluations
+        cost no code generation for them. This gives, for every batch, the environment in
+        which everything before it is assumed to check;
+      - for every batch, in parallel, an evaluation finds which of its declarations check in
+        that environment (CIC_Entries.accepted). This is a search only. What refers to a
+        declaration that does not check is then left out as well;
+      - the entries of a batch are the ones that are kept (CIC_Entries.pick), and the
+        environments are the ones built from those;
+      - for every batch, in parallel, an evaluation proves that its entries check on top of
+        the batches before it, given the proofs of the theorems among them
+        (CIC_Entries.ok_entries). From these the model of the chain extended by the batches is
+        valid (inv_entries).
+    The proof terms occur in the terms of these evaluations and in the theorems that the last
+    ones yield, and nowhere else: no constant is defined for them, and the compiled entries do
+    not have them. A later proof that uses a theorem refers to it by name, and finds its
+    statement in the environment.
 
     The axiom propext, and funext (which Lean proves from quotients, that the model does not
     have), are added as axioms, each in a link of its own, with the proof that the statement
@@ -24,7 +29,14 @@
 
     A declaration that does not check is left out, and so is then whatever depends on it; that
     is how what the model does not support is passed over, and why modules can be skipped. A
-    batch whose evaluation fails or takes too long is split, down to single declarations.
+    batch whose search fails or takes too long is searched in halves, down to single
+    declarations.
+
+    load_plan b path plan: the same with a plan, a file that lists the declarations to keep.
+    If the file is there, the search is skipped: only the listed declarations are compiled, and
+    they are certified as before, so a plan cannot make anything wrong hold; if they do not
+    check, that is an error, and the plan has to be deleted to search again. If the file is not
+    there, the search is done and the plan is written.
 
     current ctxt: the chain so far.
 *)
@@ -36,6 +48,7 @@ sig
   val batch_size: int Config.T
   val batch_seconds: int Config.T
   val load: binding -> string -> local_theory -> local_theory
+  val load_plan: binding -> string -> string -> local_theory -> local_theory
 end;
 
 structure Lean_Module: LEAN_MODULE =
@@ -288,77 +301,195 @@ fun log ctxt line =
 
 val reinit = Local_Theory.exit_global #> Named_Target.theory_init;
 
-(*which of the candidates check; NONE if that cannot be evaluated in time*)
-fun flags seconds lthy env cands =
+(*the names that the terms of a candidate refer to*)
+fun cand_refs c =
   let
-    val t =
-      \<^Const>\<open>accepted for env \<open>HOLogic.mk_list entryT (map entry_tm cands)\<close>
-        \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>;
-  in
-    (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy)) t of
-      Exn.Res res =>
-        SOME (map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res))
-    | Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else NONE)
-  end;
+    fun add_names \<^Const_>\<open>Name for l\<close> =
+          (case try HOLogic.dest_literal l of
+            SOME c => Symtab.insert_set (unimpl c)
+          | NONE => I)
+      | add_names (f $ x) = add_names f #> add_names x
+      | add_names _ = I;
+  in Symtab.keys (fold add_names (cand_terms c) Symtab.empty) end;
 
-(*the candidates, which all check, as the next link of the chain*)
-fun commit name cands ({chain = {env, model, inv}, count, kept, left, lthy}: state) : state =
+fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
+  | cand_names c = [cand_name c];
+
+fun elapsed start = Time.toString (#elapsed (Timing.result start)) ^ "s";
+
+(*A run of batches, as the next links of the chain; see above.*)
+fun commit_batches name search seconds (batches: cand list list)
+    ({chain = {env, model, inv}, count, kept, left, lthy}: state) : state =
   let
-    fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
+    val n = length batches;
+    val idx = map (fn k => count + k) (0 upto n - 1);
+    fun nm i s = name ^ "_" ^ string_of_int i ^ "_" ^ s;
     val thy0 = Proof_Context.theory_of lthy;
-    fun const s T = Const (Sign.full_name thy0 (Binding.name (nm s)), T);
-
-    (*the entries, in the types of CIC_Wire, with repeated expressions as constants of their
-      own; compiled, and from then on taken from the compiled structure*)
-    val wire = const "wire" (HOLogic.listT wentryT);
-    val defs =
-      Lean_Exec.share wexprT (Config.get lthy Lean_Exec.share_min)
-        (fn k => (Binding.name (nm ("w" ^ string_of_int k)), const ("w" ^ string_of_int k) wexprT))
-        [(Binding.name (nm "wire"), HOLogic.listT wentryT,
-          HOLogic.mk_list wentryT (map wire_tm cands))];
-    val entries = const "entries" (HOLogic.listT entryT);
-    val env' = const "env" \<^typ>\<open>senv\<close>;
-    val model' = const "model" \<^typ>\<open>model\<close>;
-    val defs' =
-      [(Binding.name (nm "entries"), \<^Const>\<open>map wentryT entryT for \<^Const>\<open>entry_of_w\<close> wire\<close>),
-       (Binding.name (nm "env"), \<^Const>\<open>foldl \<^typ>\<open>senv\<close> entryT for \<^Const>\<open>ext_entry\<close> env entries\<close>),
-       (Binding.name (nm "model"),
-        \<^Const>\<open>foldl \<^typ>\<open>model\<close> entryT for \<^Const>\<open>add_entry\<close> model entries\<close>)];
+    fun const i s T = Const (Sign.full_name thy0 (Binding.name (nm i s)), T);
+    val entriesT = HOLogic.listT entryT;
+    val wiresT = HOLogic.listT wentryT;
+    val senvT = \<^typ>\<open>senv\<close>;
+    val modelT = \<^typ>\<open>model\<close>;
     fun add_defs ds thy =
-      let
-        val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) ds) thy;
-      in
+      let val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) ds) thy in
         thy1 |> fold_map (fn (b, T, rhs) =>
           Global_Theory.add_def
             (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) ds
       end;
-    (*everything in one update of the theory; the equations of the last three definitions*)
-    fun define_all thy =
+    fun entries_of w = \<^Const>\<open>map wentryT entryT for \<^Const>\<open>entry_of_w\<close> w\<close>;
+    fun extend E es = \<^Const>\<open>foldl senvT entryT for \<^Const>\<open>ext_entry\<close> E es\<close>;
+
+    (*1. all candidates, compiled; the environments in which everything is taken to check*)
+    val start1 = Timing.start ();
+    val wires = map (fn i => const i "cwire" wiresT) idx;
+    val wire_defs =
+      Lean_Exec.share wexprT (Config.get lthy Lean_Exec.share_min)
+        (fn k =>
+          let val s = "w" ^ string_of_int k
+          in (Binding.name (nm count s), const count s wexprT) end)
+        (map2 (fn i => fn cands =>
+          (Binding.name (nm i "cwire"), wiresT, HOLogic.mk_list wentryT (map wire_tm cands)))
+          idx batches);
+    val cands_cs = map (fn i => const i "cands" entriesT) idx;
+    val cenvs = map (fn i => const i "cenv" senvT) idx;
+    val envs_before = env :: cenvs;   (*the environment before the k-th batch*)
+    val cand_defs =
+      maps (fn (k, i) =>
+        [(Binding.name (nm i "cands"), entriesT, entries_of (nth wires k)),
+         (Binding.name (nm i "cenv"), senvT, extend (nth envs_before k) (nth cands_cs k))])
+        (map_index I idx);
+    fun phase1 thy =
       let
-        val (eqs, thy1) = add_defs defs thy;
-        val cs = map (fn (b, _, _) => Sign.full_name thy0 b) defs;
+        val (eqs, thy1) = add_defs wire_defs thy;
+        val cs = map (fn (b, _, _) => Sign.full_name thy0 b) wire_defs;
         val (eqs', thy2) =
           thy1
           |> Code.declare_default_eqns_global (map (rpair true) eqs)
-          |> Code_Runtime.code_reflect [] [dest_Const_name wire]
+          |> Code_Runtime.code_reflect [] (map dest_Const_name wires)
               ("Lean_Module_" ^ name ^ "_" ^ string_of_int count) NONE
           |> fold Code.declare_unimplemented_global cs
-          |> add_defs (map (fn (b, rhs) => (b, fastype_of rhs, rhs)) defs');
-      in (eqs', Code.declare_default_eqns_global (map (rpair true) (take 2 eqs')) thy2) end;
-    val (eqs', lthy1) = lthy |> Local_Theory.background_theory_result define_all ||> reinit;
-    val [_, env_def, model_def] = map (Thm.transfer' lthy1) eqs';
+          |> add_defs cand_defs;
+      in Code.declare_default_eqns_global (map (rpair true) eqs') thy2 end;
+    val lthy1 = lthy |> Local_Theory.background_theory phase1 |> reinit;
+    val _ =
+      log lthy (string_of_int n ^ " batches from " ^ cand_name (hd (hd batches)) ^
+        ": compiled (" ^ elapsed start1 ^ ")");
 
-    (*the entries check, given the proofs; so the model is valid*)
-    val ok =
-      Goal.prove lthy1 [] []
-        (HOLogic.mk_Trueprop
-          \<^Const>\<open>ok_entries for env entries \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>)
-        (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
-    val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_entries} OF [inv, ok]);
-    val lthy4 = lthy1;
+    (*2. which candidates check, in those environments*)
+    val start2 = Timing.start ();
+    val nat = HOLogic.mk_number natT;
+    fun find (k, cands) =
+      let
+        val prev = nth envs_before k;
+        val es = nth cands_cs k;
+        (*the candidates from a up to b*)
+        fun range a b seconds =
+          let
+            val sub = take (b - a) (drop a cands);
+            val E = if a = 0 then prev else extend prev \<^Const>\<open>take entryT for \<open>nat a\<close> es\<close>;
+            val es' =
+              if a = 0 andalso b = length cands then es
+              else \<^Const>\<open>take entryT for \<open>nat (b - a)\<close> \<^Const>\<open>drop entryT for \<open>nat a\<close> es\<close>\<close>;
+            val t =
+              \<^Const>\<open>accepted for E es' \<open>HOLogic.mk_list tmT (map_filter proof_tm sub)\<close>\<close>;
+            val start = Timing.start ();
+          in
+            (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1)) t of
+              Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
+            | Exn.Exn exn =>
+                if Exn.is_interrupt exn then Exn.reraise exn
+                else if b - a = 1 then
+                  (log lthy ("  no result in " ^ elapsed start ^ ": " ^ cand_name (hd sub)); [false])
+                else
+                  let
+                    val m = (a + b) div 2;
+                    val seconds' = Time.max (Time.fromSeconds 2, Time.scale 0.5 seconds);
+                  in range a m seconds' @ range m b seconds' end)
+          end;
+      in range 0 (length cands) seconds end;
+    val found =
+      if search then Par_List.map find (map_index I batches)
+      else map (map (K true)) batches;
+    val _ = if search then log lthy ("  searched (" ^ elapsed start2 ^ ")") else ();
+
+    (*3. what refers to something that is left out is left out as well*)
+    fun settle bad flagss =
+      let
+        val bad' =
+          fold2 (fold2 (fn c => fn ok =>
+            if ok then I else fold Symtab.insert_set (cand_names c))) batches flagss bad;
+        val flagss' =
+          map2 (map2 (fn c => fn ok =>
+            ok andalso not (exists (Symtab.defined bad') (cand_refs c)))) batches flagss;
+      in if flagss' = flagss then flagss else settle bad' flagss' end;
+    val flagss = settle Symtab.empty found;
+    val no = flat (map2 (fn cands => fn fl =>
+      map_filter (fn (c, ok) => if ok then NONE else SOME (cand_name c)) (cands ~~ fl))
+      batches flagss);
+    val keep =
+      filter (fn (_, _, fl) => exists I fl)
+        (map2 (fn (k, i) => fn fl => (k, i, fl)) (map_index I idx) flagss);
+
+    (*the entries that are kept, and the environments and models with them*)
+    val start3 = Timing.start ();
+    fun chain_consts E M [] = []
+      | chain_consts E M ((k, i, fl) :: rest) =
+          let
+            val es = const i "entries" entriesT;
+            val E' = const i "env" senvT;
+            val M' = const i "model" modelT;
+            val defs =
+              [(Binding.name (nm i "entries"), entriesT,
+                entries_of \<^Const>\<open>pick wentryT for
+                  \<open>HOLogic.mk_list HOLogic.boolT
+                    (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) fl)\<close> \<open>nth wires k\<close>\<close>),
+               (Binding.name (nm i "env"), senvT, extend E es),
+               (Binding.name (nm i "model"), modelT,
+                \<^Const>\<open>foldl modelT entryT for \<^Const>\<open>add_entry\<close> M es\<close>)];
+          in {k = k, fl = fl, prev = E, es = es, env = E', model = M', defs = defs} ::
+            chain_consts E' M' rest end;
+    val links = chain_consts env model keep;
+    fun phase3 thy =
+      let
+        val (eqs, thy') = add_defs (maps #defs links) thy;
+        val code = flat (map (take 2) (chop_groups 3 eqs));
+      in (eqs, Code.declare_default_eqns_global (map (rpair true) code) thy') end
+    and chop_groups _ [] = []
+      | chop_groups m xs = take m xs :: chop_groups m (drop m xs);
+    val (eqs, lthy2) = lthy1 |> Local_Theory.background_theory_result phase3 ||> reinit;
+    val link_defs = chop_groups 3 (map (Thm.transfer' lthy2) eqs);
+
+    (*4. the entries check, given the proofs*)
+    fun certify {k, fl, prev, es, ...} =
+      let
+        val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ fl);
+      in
+        Goal.prove lthy2 [] []
+          (HOLogic.mk_Trueprop
+            \<^Const>\<open>ok_entries for prev es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>)
+          (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)
+        handle ERROR msg =>
+          error ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
+            " does not check with what was kept before it\n" ^ msg)
+      end;
+    val oks = Par_List.map certify links;
+
+    (*5. the model is valid*)
+    val inv' =
+      fold2 (fn ok => fn [_, env_def, model_def] => fn inv =>
+        Local_Defs.fold lthy2 [env_def, model_def] (@{thm inv_entries} OF [inv, ok]))
+        oks link_defs inv;
+    val chain' =
+      (case try List.last links of
+        SOME {env, model, ...} => {env = env, model = model, inv = inv'}
+      | NONE => {env = env, model = model, inv = inv});
+    val n_kept = length (filter I (flat flagss));
+    val _ =
+      log lthy ("  " ^ string_of_int n_kept ^ " of " ^ string_of_int (length (flat batches)) ^
+        " kept, certified (" ^ elapsed start3 ^ ")" ^
+        (if null no then "" else "\n  left out: " ^ commas no));
   in
-    {chain = {env = env', model = model', inv = inv'}, count = count + 1,
-     kept = kept + length cands, left = left, lthy = lthy4}
+    {chain = chain', count = count + n, kept = kept + n_kept, left = rev no @ left, lthy = lthy2}
   end;
 
 (*an axiom, as the next link of the chain; NONE if it cannot be justified here*)
@@ -434,62 +565,47 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left
      kept = kept + 1, left = left, lthy = lthy1}: state
   end;
 
-(*seconds: the time one evaluation of these candidates may take. If it fails or takes longer,
-  the candidates are tried in two halves, each with half the time but at least 2 seconds; a
-  single candidate is then left out.*)
-fun process _ _ [] st = st
-  | process name _ [CAx ax] (st as {chain, count, kept, left, lthy}: state) =
+(*the batches up to an axiom together, then the axiom*)
+fun process name search seconds batches st =
+  let
+    fun is_ax [CAx _] = true
+      | is_ax _ = false;
+    fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
-        Exn.Res st' => (log lthy ("axiom " ^ #1 ax); st')
+        Exn.Res st' => (log lthy ("axiom " ^ c); st')
       | Exn.Exn exn =>
           if Exn.is_interrupt exn then Exn.reraise exn
           else
-            (log lthy ("axiom " ^ #1 ax ^ " cannot be justified here, left out");
-             {chain = chain, count = count, kept = kept, left = #1 ax :: left, lthy = lthy}))
-  | process name seconds cands (st as {chain, count, kept, left, lthy}: state) =
-      let
-        val start = Timing.start ();
-        val res = flags seconds lthy (#env chain) cands;
-        fun elapsed () = Time.toString (#elapsed (Timing.result start)) ^ "s";
-        val here = string_of_int (length cands) ^ " from " ^ cand_name (hd cands);
-      in
-        (case res of
-          SOME fl =>
-            let
-              val ok = map_filter (fn (c, b) => if b then SOME c else NONE) (cands ~~ fl);
-              val no =
-                map_filter (fn (c, b) => if b then NONE else SOME (cand_name c)) (cands ~~ fl);
-              val st' =
-                {chain = chain, count = count, kept = kept, left = rev no @ left, lthy = lthy};
-              val t1 = elapsed ();
-              val st'' = if null ok then st' else commit name ok st';
-              val _ =
-                log lthy (here ^ ": " ^ string_of_int (length ok) ^ " check (" ^ t1 ^
-                  ", done after " ^ elapsed () ^ ")" ^
-                  (if null no then "" else "\n  rejected: " ^ commas no));
-            in st'' end
-        | NONE =>
-            (case cands of
-              [c] =>
-                (log lthy ("no result in " ^ elapsed () ^ ", left out: " ^ cand_name c);
-                 {chain = chain, count = count, kept = kept, left = cand_name c :: left,
-                  lthy = lthy})
-            | _ =>
-                let
-                  val _ = log lthy (here ^ ": no result in " ^ elapsed () ^ ", splitting");
-                  val (cands1, cands2) = chop (length cands div 2) cands;
-                  val seconds' = Time.max (Time.fromSeconds 2, Time.scale 0.5 seconds);
-                in st |> process name seconds' cands1 |> process name seconds' cands2 end))
-      end;
+            (log lthy ("axiom " ^ c ^ " cannot be justified here, left out");
+             {chain = chain, count = count, kept = kept, left = c :: left, lthy = lthy}));
+    fun go [] st = st
+      | go ([CAx ax] :: rest) st = go rest (axiom ax st)
+      | go bs st =
+          let val (run, rest) = chop_prefix (not o is_ax) bs
+          in go rest (commit_batches name search seconds run st) end;
+  in go batches st end;
 
 
 (* a module *)
 
-fun load b path lthy0 =
+fun gen_load plan b path lthy0 =
   let
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
-    val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
+    val all_cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
+
+    (*with a plan that is there: only what it lists, and no search*)
+    val plan_path = Option.map (fn p => Path.append master (Path.explode p)) plan;
+    val planned =
+      (case plan_path of
+        SOME p =>
+          if File.exists p then SOME (Symtab.make_set (File.read_lines p)) else NONE
+      | NONE => NONE);
+    val search = is_none planned;
+    val cands =
+      (case planned of
+        SOME names => filter (Symtab.defined names o cand_name) all_cands
+      | NONE => all_cands);
 
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
     val limit = Config.get lthy0 batch_size;
@@ -511,7 +627,6 @@ fun load b path lthy0 =
           else batches rest (c :: cur) (total + n);
 
     val bs = batches sized [] 0;
-    val _ = log_reset ();
     val _ =
       log lthy0 ("Lean module " ^ name ^ ": " ^ string_of_int (length cands) ^ " candidates in " ^
         string_of_int (length bs) ^ " batches" ^
@@ -519,13 +634,32 @@ fun load b path lthy0 =
     val seconds = Time.fromSeconds (Config.get lthy0 batch_seconds);
     val start = Timing.start ();
     val {chain, kept, left, lthy, count, ...} =
-      fold (process name seconds) bs
+      process name search seconds bs
         {chain = current lthy0, count = 0, kept = 0, left = [], lthy = reinit lthy0};
+    val _ =
+      if search then ()
+      else if null left andalso null too_large then ()
+      else
+        error ("Lean_Module: the plan lists declarations that do not check: " ^
+          commas (too_large @ rev left) ^ "\nDelete " ^ Path.print (the plan_path) ^
+          " to search again.");
     val left = too_large @ rev left;
+    (*a new plan: what was kept*)
+    val _ =
+      (case (search, plan_path) of
+        (true, SOME p) =>
+          let val gone = Symtab.make_set left in
+            Isabelle_System.make_directory (Path.dir p);
+            File.write_list p
+              (map (suffix "\n") (filter_out (Symtab.defined gone) (map cand_name cands)))
+          end
+      | _ => ());
     val summary =
       "Lean module " ^ quote name ^ ": " ^ string_of_int kept ^ " declarations in " ^
-        string_of_int count ^ " links, " ^ string_of_int (length left) ^ " left out (" ^
-        Time.toString (#elapsed (Timing.result start)) ^ "s)";
+        string_of_int count ^ " links, " ^
+        (if search then string_of_int (length left) ^ " left out"
+         else "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)") ^
+        " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
     val _ =
       writeln (summary ^
@@ -539,5 +673,8 @@ fun load b path lthy0 =
           {env = Morphism.term phi (#env chain), model = Morphism.term phi (#model chain),
            inv = Morphism.thm phi (#inv chain)}))
   end;
+
+fun load b path = gen_load NONE b path;
+fun load_plan b path plan = gen_load (SOME plan) b path;
 
 end;

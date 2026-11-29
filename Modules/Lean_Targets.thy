@@ -11,8 +11,8 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-local_setup \<open>Lean_Module.load \<^binding>\<open>Ops\<close> "../export/mod/Ops.sexp"\<close>
-local_setup \<open>Lean_Module.load \<^binding>\<open>Targets\<close> "../export/mod/Targets.sexp"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Ops\<close> "../export/mod/Ops.sexp" "../plans/Ops.plan"\<close>
+local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Targets\<close> "../export/mod/Targets.sexp" "../plans/Targets.plan"\<close>
 
 text \<open>The connectives of the chain, and its operations of \<open>Nat\<close> as those of HOL.\<close>
 local_setup \<open>fn lthy => Lean_Setup.chain \<^binding>\<open>L\<close> (#inv (Lean_Module.current lthy)) lthy\<close>
