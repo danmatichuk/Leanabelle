@@ -60,8 +60,9 @@
     refer to; and of a theorem only the statement. Definitions and structures are checked as
     before, and statements are checked to be propositions; that the theorems have proofs that
     check is not established but taken from the oracle lean_skip_proofs, which what is ported
-    from the chain then depends on. A plan of the full mode is used if there is one, so that
-    both modes keep the same declarations; otherwise the plan is <plan>.skip.
+    from the chain then depends on. A plan of the full mode is used if there is one, and then
+    everything it lists is taken, so that both modes keep the same declarations (and a later
+    module can be loaded with its proofs on top); otherwise the plan is <plan>.skip.
 
     Options, set in the theory that loads (declare [[...]]): lean_batch_size (nodes of a
     batch), lean_max_size (nodes of a declaration; a larger one is left out), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
@@ -462,9 +463,11 @@ fun cand_refs c =
 fun internal c =
   exists (fn s => String.isPrefix "_" s orelse String.isPrefix "match_" s) (space_explode "." c);
 
+val no_proofs = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c);
+
 fun statements cands =
   let
-    val cands' = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c) cands;
+    val cands' = no_proofs cands;
     val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands');
     fun visit c seen =
       if Symtab.defined seen (cand_name c) then seen
@@ -1033,13 +1036,16 @@ fun gen_load plan b path lthy0 =
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
     val skip = Config.get lthy0 skip_proofs;
-    val all_cands =
-      candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
-      |> skip ? statements;
-
     (*with a plan that is there: only what it lists, and no search; without proofs, the plan
       of the full mode if there is one, and one of its own otherwise*)
     val full_path = Option.map (fn p => Path.append master (Path.explode p)) plan;
+    (*Without proofs and with a plan of the full mode, everything it lists is taken, as
+      statements: the environment then has the same constants as in the full mode, also the
+      ones that only proofs refer to, and a later module can be loaded with its proofs.*)
+    val by_full_plan = (case full_path of SOME p => File.exists p | NONE => false);
+    val all_cands =
+      candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
+      |> skip ? (if by_full_plan then no_proofs else statements);
     val plan_path =
       (case full_path of
         SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p

@@ -15,8 +15,20 @@ Nat.toUSize
 UInt16.instOfNat
 UInt16.ofNatClamp
 UInt16.ofNatTruncate
+UInt16.toFin
+UInt16.toNat
+UInt16.toUInt8
 UInt32.add
+UInt32.instOfNat
+_private.Init.Data.UInt.BasicAux.0.UInt32.lt_ofNatLT_of_lt._simp_1_7
 UInt32.ofNat.eq_1
+UInt32.ofNatClamp
+UInt32.ofNatLT.eq_1
+_private.Init.Data.UInt.BasicAux.0.UInt32.ofNatLT_lt_of_lt._simp_1_7
+UInt32.ofNatTruncate
+UInt32.sub
+UInt32.toFin
+UInt32.toUInt16
 UInt32.toUInt8
 UInt64.instOfNat
 UInt64.ofNatClamp
@@ -57,4 +69,5 @@ USize.toFin
 USize.toNat
 instAddUInt32
 instAddUSize
+instSubUInt32
 instSubUSize

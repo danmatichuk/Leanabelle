@@ -274,6 +274,24 @@ result.
     orders); it is not in the chain's theories yet.
   - Survey after string literals: 6,381 of 8,096 kept. Timeouts that remain at a 10 s floor:
     `_sparseCasesOn` helpers and `noConfusion` of the `DoResult` types (146 blocked).
+  - Environments in generated code (`Port/Code_Senv_Wire.thy`; the logic is unchanged). A
+    profile showed that looking up a constant took most of the time: the tables of `senv` are
+    functions, one closure per declaration. Now an environment is a base of search trees
+    over the compiled entry types (`wenv`, converted at lookup) with an overlay for what an
+    evaluation adds (`Senv`, a constructor for code). Every link defines its base from the
+    one before, compiles it once, and has the theorem that its environment is the one of the
+    base (`wenv_exts`) as the environment's code equation; so an evaluation does not build
+    the chain's environments again. `DoResultPRBC.noConfusion` alone: 63 s to 5 s; `Targets`
+    at the end of the chain: 10 s to 1.6 s.
+  - The chain (`Modules/Lean_Data.thy` added: monads, `Option`, `Int`, `List.Basic`,
+    `Init.WF`, `Fin`, fixed-width integers, `Char`, `GetElem`): 34 modules, about 6,100
+    declarations with proofs, 5:34 in full mode by the plans, 24 targets. What still runs
+    into the 2 s limit there is mostly comparisons of large numerals in proofs (`Nat.ble`,
+    `Nat.beq` are not computed on literals yet).
+  - Without proofs and with a plan of the full mode, the loader keeps everything the plan
+    lists, so that a module can be loaded with proofs on top of a base without them: the
+    way to try something on a late module (`declare [[lean_skip_proofs = false]]` there and
+    `-o lean_skip_proofs`).
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
