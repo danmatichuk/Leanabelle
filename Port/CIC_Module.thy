@@ -1,5 +1,5 @@
 theory CIC_Module
-  imports CIC_Axioms CIC_Wire CIC_Acc_Port Code_Senv_Mapping
+  imports CIC_Axioms CIC_Wire CIC_Acc_Port Code_Senv_Wire
 begin
 
 text \<open>Lean modules as a chain of environments, each compiled once (\<open>lean_module.ML\<close>).\<close>
@@ -35,6 +35,20 @@ proof -
   from EMB_app[OF EMB_app[OF e l tyemb_fun[OF tyemb_nat tyemb_nat]] l tyemb_nat]
   show ?thesis using bv by (simp add: EMB_def base_vals_def f g)
 qed
+
+text \<open>The entries that \<open>ext_acc\<close> adds, for a compiled base (\<open>Code_Senv_Wire\<close>).\<close>
+definition acc_wires :: "wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wentry list" where
+  "acc_wires a b c d =
+     [WThm STR ''Acc'' [STR ''u''] a, WThm STR ''Acc.intro'' [STR ''u''] b,
+      WThm STR ''Acc.rec'' [STR ''u_1'', STR ''u''] c,
+      WThm STR ''ImplAux.Iota.Acc.intro'' [STR ''u_1'', STR ''u''] d]"
+
+lemma wenv_acc:
+  "wenv_ok W \<Longrightarrow> E = senv_of_wenv W \<Longrightarrow>
+   wenv_ok (foldl wenv_ext W (acc_wires a b c d)) \<and>
+   ext_acc E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) =
+     senv_of_wenv (foldl wenv_ext W (acc_wires a b c d))"
+  using wenv_exts[of W E "acc_wires a b c d"] by (simp add: acc_wires_def ext_acc_def)
 
 ML_file \<open>lean_module.ML\<close>
 

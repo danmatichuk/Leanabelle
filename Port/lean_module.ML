@@ -40,6 +40,12 @@
     is not checked: the equation holds in the model) are a link of their own (inv_acc), and
     the equation is then recorded as a rule like the others.
 
+    Compiled environments (Code_Senv_Wire): every link also has a base for its environment in
+    a form that is compiled once (wenv, defined from the base before it and the compiled
+    entries, by code_reflect), with the theorem that the environment is the one of that base
+    (wenv_exts). That theorem is the code equation of the environment; so an evaluation does
+    not build the environments of the chain again, and a constant is found in a search tree.
+
     The axiom propext, and funext (which Lean proves from quotients, that the model does not
     have), are added as axioms, each in a link of its own, with the proof that the statement
     holds in the model (CIC_Axioms).
@@ -75,7 +81,7 @@
 
 signature LEAN_MODULE =
 sig
-  type chain = {env: term, model: term, inv: thm}
+  type chain = {env: term, model: term, inv: thm, wenv: term, weq: thm}
   val current: Proof.context -> chain
   val batch_size: int Config.T
   val max_size: int Config.T
@@ -89,7 +95,8 @@ end;
 structure Lean_Module: LEAN_MODULE =
 struct
 
-type chain = {env: term, model: term, inv: thm};
+(*wenv, weq: the compiled base of the environment, and "wenv_ok wenv \<and> env = senv_of_wenv wenv"*)
+type chain = {env: term, model: term, inv: thm, wenv: term, weq: thm};
 
 structure Data = Generic_Data
 (
@@ -102,7 +109,9 @@ structure Data = Generic_Data
 fun current ctxt =
   (case Data.get (Context.Proof ctxt) of
     SOME c => c
-  | NONE => {env = \<^Const>\<open>base_senv\<close>, model = \<^Const>\<open>base_model\<close>, inv = @{thm inv_base}});
+  | NONE =>
+      {env = \<^Const>\<open>base_senv\<close>, model = \<^Const>\<open>base_model\<close>, inv = @{thm inv_base},
+       wenv = \<^Const>\<open>base_wenv\<close>, weq = @{thm base_wenv}});
 
 (*the size of a batch, in nodes of its terms, and the time one evaluation of it may take*)
 val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 30000);
@@ -467,9 +476,65 @@ fun statements cands =
 
 fun elapsed start = Time.toString (#elapsed (Timing.result start)) ^ "s";
 
+(* compiled environments *)
+
+val wenvT = \<^typ>\<open>wenv\<close>;
+fun wexts W ws = \<^Const>\<open>foldl wenvT wentryT for \<^Const>\<open>wenv_ext\<close> W ws\<close>;
+
+fun add_defs thy0 ds thy =
+  let val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) ds) thy in
+    thy1 |> fold_map (fn (b, T, rhs) =>
+      Global_Theory.add_def
+        (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) ds
+  end;
+
+(*constants that are compiled once into the ML structure sname; the main ones are given, the
+  others are what they are defined from*)
+fun compile sname main ds thy =
+  let
+    val thy0 = thy;
+    val (eqs, thy1) = add_defs thy0 ds thy;
+    val cs = map (fn (b, _, _) => Sign.full_name thy0 b) ds;
+    val thy2 =
+      thy1
+      |> Code.declare_default_eqns_global (map (rpair true) eqs)
+      |> Code_Runtime.code_reflect [] (map (Sign.full_name thy0) main) sname NONE
+      |> fold Code.declare_unimplemented_global cs;
+  in (eqs, thy2) end;
+
+(*the code equations of environments, from "wenv_ok W \<and> E = senv_of_wenv W"*)
+fun env_code weqs =
+  Code.declare_eqns_global
+    (map (fn th => ((th RS @{thm conjunct2}) RS @{thm senv_code}, true)) weqs);
+
+fun weq_parts weq = [weq RS @{thm conjunct1}, weq RS @{thm conjunct2}];
+
+(*the next base in a chain of them: from the fact weq of the base before, for the entries ws,
+  with the definitions of the new base, of the entries and of the new environment, which are
+  folded in this order (a later one is stated with the constants of the earlier ones)*)
+fun fold_defs ctxt defs th = fold (fn d => Local_Defs.fold ctxt [d]) defs th;
+
+fun wstep ctxt weq ws defs =
+  fold_defs ctxt defs
+    (infer_instantiate ctxt [(("ws", 0), Thm.cterm_of ctxt ws)]
+      (@{thm wenv_exts} OF weq_parts weq));
+
+(*a link whose environment is not made of entries of a batch: its base wrhs is compiled, and
+  rule (an instance of a fact like wenv_exts) with the definitions gives the fact for it*)
+fun wlink sname b wrhs rule defs lthy =
+  let
+    val thy0 = Proof_Context.theory_of lthy;
+    val wenv' = Const (Sign.full_name thy0 b, wenvT);
+    val (eqs, lthy1) =
+      lthy |> Local_Theory.background_theory_result (compile sname [b] [(b, wenvT, wrhs)]) ||> reinit;
+    val weq' =
+      fold_defs lthy1 (map (Thm.transfer' lthy1) (eqs @ defs)) (Thm.transfer' lthy1 rule);
+    val lthy2 = lthy1 |> Local_Theory.background_theory (env_code [weq']) |> reinit;
+  in (wenv', Thm.transfer' lthy2 weq', lthy2) end;
+
 (*A run of batches, as the next links of the chain; see above.*)
 fun commit_batches name skip search seconds (batches: cand list list)
-    ({chain = {env, model, inv}, count, kept, left, lthy}: state) : state =
+    ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) : state =
   let
     val n = length batches;
     val idx = map (fn k => count + k) (0 upto n - 1);
@@ -480,12 +545,7 @@ fun commit_batches name skip search seconds (batches: cand list list)
     val wiresT = HOLogic.listT wentryT;
     val senvT = \<^typ>\<open>senv\<close>;
     val modelT = \<^typ>\<open>model\<close>;
-    fun add_defs ds thy =
-      let val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) ds) thy in
-        thy1 |> fold_map (fn (b, T, rhs) =>
-          Global_Theory.add_def
-            (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) ds
-      end;
+    val add_defs = add_defs thy0;
     fun entries_of w = \<^Const>\<open>map wentryT entryT for \<^Const>\<open>entry_of_w\<close> w\<close>;
     fun extend E es = \<^Const>\<open>foldl senvT entryT for \<^Const>\<open>ext_entry\<close> E es\<close>;
 
@@ -503,24 +563,41 @@ fun commit_batches name skip search seconds (batches: cand list list)
     val cands_cs = map (fn i => const i "cands" entriesT) idx;
     val cenvs = map (fn i => const i "cenv" senvT) idx;
     val envs_before = env :: cenvs;   (*the environment before the k-th batch*)
+    (*and its compiled base*)
+    val cwenvs = map (fn i => const i "cwenv" wenvT) idx;
+    val wenvs_before = wenv :: cwenvs;
+    val cwenv_defs =
+      map (fn (k, i) =>
+        (Binding.name (nm i "cwenv"), wenvT, wexts (nth wenvs_before k) (nth wires k)))
+        (map_index I idx);
     val cand_defs =
       maps (fn (k, i) =>
         [(Binding.name (nm i "cands"), entriesT, entries_of (nth wires k)),
          (Binding.name (nm i "cenv"), senvT, extend (nth envs_before k) (nth cands_cs k))])
         (map_index I idx);
+    fun chop_groups _ [] = []
+      | chop_groups m xs = take m xs :: chop_groups m (drop m xs);
     fun phase1 thy =
       let
-        val (eqs, thy1) = add_defs wire_defs thy;
-        val cs = map (fn (b, _, _) => Sign.full_name thy0 b) wire_defs;
-        val (eqs', thy2) =
-          thy1
-          |> Code.declare_default_eqns_global (map (rpair true) eqs)
-          |> Code_Runtime.code_reflect [] (map dest_Const_name wires)
-              ("Lean_Module_" ^ name ^ "_" ^ string_of_int count) NONE
-          |> fold Code.declare_unimplemented_global cs
-          |> add_defs cand_defs;
-      in Code.declare_default_eqns_global (map (rpair true) eqs') thy2 end;
-    val lthy1 = lthy |> Local_Theory.background_theory phase1 |> reinit;
+        val (weqs, thy1) =
+          compile ("Lean_Module_" ^ name ^ "_" ^ string_of_int count)
+            (map (fn i => Binding.name (nm i "cwire")) idx @ map #1 cwenv_defs)
+            (wire_defs @ cwenv_defs) thy;
+        val (ceqs, thy2) = add_defs cand_defs thy1;
+        (*code for the candidate entries; the environments get theirs below*)
+        val thy3 =
+          Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 2 ceqs)) thy2;
+      in ((drop (length wire_defs) weqs, chop_groups 2 ceqs), thy3) end;
+    val ((cwenv_eqs, cand_eqs), lthy1a) =
+      lthy |> Local_Theory.background_theory_result phase1 ||> reinit;
+    (*the candidate environments are the ones of their bases*)
+    val cweqs =
+      rev (#2 (fold (fn (k, (wdef, defs)) => fn (prev, acc) =>
+        let
+          val th = wstep lthy1a prev (nth wires k) (map (Thm.transfer' lthy1a) (wdef :: defs));
+        in (th, th :: acc) end)
+        (map_index I (cwenv_eqs ~~ cand_eqs)) (Thm.transfer' lthy1a weq, [])));
+    val lthy1 = lthy1a |> Local_Theory.background_theory (env_code cweqs) |> reinit;
     val _ =
       log lthy (string_of_int n ^ " batches from " ^ cand_name (hd (hd batches)) ^
         ": compiled (" ^ elapsed start1 ^ ")");
@@ -583,32 +660,56 @@ fun commit_batches name skip search seconds (batches: cand list list)
 
     (*the entries that are kept, and the environments and models with them*)
     val start3 = Timing.start ();
-    fun chain_consts E M [] = []
-      | chain_consts E M ((k, i, fl) :: rest) =
+    fun chain_consts E M W [] = []
+      | chain_consts E M W ((k, i, fl) :: rest) =
           let
             val es = const i "entries" entriesT;
             val E' = const i "env" senvT;
             val M' = const i "model" modelT;
+            val W' = const i "wenv" wenvT;
+            val picked =
+              \<^Const>\<open>pick wentryT for
+                \<open>HOLogic.mk_list HOLogic.boolT
+                  (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) fl)\<close> \<open>nth wires k\<close>\<close>;
             val defs =
-              [(Binding.name (nm i "entries"), entriesT,
-                entries_of \<^Const>\<open>pick wentryT for
-                  \<open>HOLogic.mk_list HOLogic.boolT
-                    (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) fl)\<close> \<open>nth wires k\<close>\<close>),
+              [(Binding.name (nm i "entries"), entriesT, entries_of picked),
                (Binding.name (nm i "env"), senvT, extend E es),
                (Binding.name (nm i "model"), modelT,
                 \<^Const>\<open>foldl modelT entryT for \<^Const>\<open>add_entry\<close> M es\<close>)];
-          in {k = k, fl = fl, prev = E, es = es, env = E', model = M', defs = defs} ::
-            chain_consts E' M' rest end;
-    val links = chain_consts env model keep;
+            val wdef = (Binding.name (nm i "wenv"), wenvT, wexts W picked);
+          in
+            {k = k, fl = fl, prev = E, es = es, env = E', model = M', defs = defs, wenv = W',
+             wdef = wdef, picked = picked} ::
+            chain_consts E' M' W' rest
+          end;
+    val links = chain_consts env model wenv keep;
     fun phase3 thy =
       let
-        val (eqs, thy') = add_defs (maps #defs links) thy;
-        val code = flat (map (take 2) (chop_groups 3 eqs));
-      in (eqs, Code.declare_default_eqns_global (map (rpair true) code) thy') end
-    and chop_groups _ [] = []
-      | chop_groups m xs = take m xs :: chop_groups m (drop m xs);
-    val (eqs, lthy2) = lthy1 |> Local_Theory.background_theory_result phase3 ||> reinit;
-    val link_defs = chop_groups 3 (map (Thm.transfer' lthy2) eqs);
+        val (eqs, thy1) = add_defs (maps #defs links) thy;
+        (*code for the entries; the environments get theirs below*)
+        val thy2 =
+          Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 3 eqs)) thy1;
+        val (weqs, thy3) =
+          if null links then ([], thy2)
+          else
+            compile ("Lean_Module_" ^ name ^ "_" ^ string_of_int count ^ "k")
+              (map (#1 o #wdef) links) (map #wdef links) thy2;
+      in ((eqs, weqs), thy3) end;
+    val ((eqs, wenv_eqs), lthy2a) =
+      lthy1 |> Local_Theory.background_theory_result phase3 ||> reinit;
+    val link_defs = chop_groups 3 (map (Thm.transfer' lthy2a) eqs);
+    (*the environments of the links are the ones of their bases*)
+    val weqs =
+      rev (#2 (fold (fn ((link, wdef), [entries_def, env_def, _]) => fn (prev, acc) =>
+          let
+            val th =
+              wstep lthy2a prev (#picked link)
+                [Thm.transfer' lthy2a wdef, entries_def, env_def];
+          in (th, th :: acc) end
+        | _ => raise Match)
+        ((links ~~ wenv_eqs) ~~ link_defs) (Thm.transfer' lthy2a weq, [])));
+    val lthy2 = lthy2a |> Local_Theory.background_theory (env_code weqs) |> reinit;
+    val link_defs = map (map (Thm.transfer' lthy2)) link_defs;
 
     (*4. the entries check, given the proofs; without proofs: they check apart from the
       proofs, and the oracle has it that there are proofs*)
@@ -644,8 +745,10 @@ fun commit_batches name skip search seconds (batches: cand list list)
         oks link_defs inv;
     val chain' =
       (case try List.last links of
-        SOME {env, model, ...} => {env = env, model = model, inv = inv'}
-      | NONE => {env = env, model = model, inv = inv});
+        SOME {env, model, wenv, ...} =>
+          {env = env, model = model, inv = inv', wenv = wenv,
+           weq = Thm.transfer' lthy2 (List.last weqs)}
+      | NONE => {env = env, model = model, inv = inv, wenv = wenv, weq = weq});
     val n_kept = length (filter I (flat flagss));
     val _ =
       log lthy ("  " ^ string_of_int n_kept ^ " of " ^ string_of_int (length (flat batches)) ^
@@ -656,7 +759,7 @@ fun commit_batches name skip search seconds (batches: cand list list)
   end;
 
 (*an axiom, as the next link of the chain; NONE if it cannot be justified here*)
-fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left, lthy}: state) =
+fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
   let
     fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
     val thy0 = Proof_Context.theory_of lthy;
@@ -666,7 +769,11 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left
     val env' = const "env" \<^typ>\<open>senv\<close>;
     val model' = const "model" \<^typ>\<open>model\<close>;
     val defs =
-      [(Binding.name (nm "ax"), HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]),
+      [(Binding.name (nm "ax"),
+        (*in the form of the entry of a compiled base (wenv_ax)*)
+        HOLogic.mk_tuple
+          [\<^Const>\<open>Name for \<open>lit_of_name c\<close>\<close>, \<^Const>\<open>map litT nameT for \<^Const>\<open>Name\<close> \<open>lits ps\<close>\<close>,
+           \<^Const>\<open>tm_of_w for \<open>wexpr ty\<close>\<close>]),
        (Binding.name (nm "env"), \<^Const>\<open>ext_ax for env ax\<close>),
        (Binding.name (nm "model"), \<^Const>\<open>add_ax for model ax\<close>)];
     fun define_all thy =
@@ -723,9 +830,18 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv}, count, kept, left
                  map (fn th => inv RS th) @{thms inv_base_consts})) 1)
         end;
     val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_ax'} OF [inv, ok, holds]);
+    val w = \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>;
+    val rule =
+      infer_instantiate lthy1
+        [(("c", 0), Thm.cterm_of lthy1 (lit_of_name c)), (("ps", 0), Thm.cterm_of lthy1 (lits ps)),
+         (("ty", 0), Thm.cterm_of lthy1 (wexpr ty))]
+        (@{thm wenv_ax} OF weq_parts (Thm.transfer' lthy1 weq));
+    val (wenv', weq', lthy2) =
+      wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv")) \<^Const>\<open>wenv_ext for wenv w\<close>
+        rule (take 2 eqs) lthy1;
   in
-    {chain = {env = env', model = model', inv = inv'}, count = count + 1,
-     kept = kept + 1, left = left, lthy = lthy1}: state
+    {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
+     count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
   end;
 
 (*Operations on natural numbers: Lean constant, short name, the operation, the equations
@@ -774,7 +890,7 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
     val chars = fold derive natops [];
 
     (*one operation*)
-    fun link (c, short, opn, thm_eq) ({chain = {env, model, inv}, count, kept, left, lthy}: state) =
+    fun link (c, short, opn, thm_eq) ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
       let
         val holds =
           @{thm natop_emb} OF
@@ -785,7 +901,7 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
         val senvT = \<^typ>\<open>senv\<close>;
         val b = Binding.name (name ^ "_" ^ string_of_int count ^ "_env");
         val env' = Const (Sign.full_name thy0 b, senvT);
-        val rhs = \<^Const>\<open>ext_natop for env \<open>Lean_Exec.mk_name c\<close> opn\<close>;
+        val rhs = \<^Const>\<open>ext_natop for env \<^Const>\<open>Name for \<open>lit_of_name c\<close>\<close> opn\<close>;
         fun define thy =
           let
             val thy1 = Sign.add_consts [(b, senvT, NoSyn)] thy;
@@ -805,9 +921,17 @@ fun commit_natops name eqs (st0 as {chain = {inv = inv0, ...}, count = count0, l
           Local_Defs.fold lthy' [env_def]
             (@{thm inv_natop} OF [Thm.transfer' lthy' inv, declared, Thm.transfer' lthy' holds]);
         val _ = log lthy ("operation " ^ c);
+        val rule =
+          infer_instantiate lthy'
+            [(("cn", 0), Thm.cterm_of lthy' (lit_of_name c)), (("opn", 0), Thm.cterm_of lthy' opn)]
+            (@{thm wenv_natop_sound} OF weq_parts (Thm.transfer' lthy' weq));
+        val wname = name ^ "_" ^ string_of_int count ^ "_wenv";
+        val (wenv', weq', lthy'') =
+          wlink ("Lean_Module_" ^ wname) (Binding.name wname)
+            \<^Const>\<open>wenv_natop for wenv \<open>lit_of_name c\<close> opn\<close> rule [eq] lthy';
       in
-        {chain = {env = env', model = model, inv = inv'}, count = count + 1,
-         kept = kept, left = left, lthy = lthy'}: state
+        {chain = {env = env', model = model, inv = Thm.transfer' lthy'' inv', wenv = wenv', weq = weq'},
+         count = count + 1, kept = kept, left = left, lthy = lthy''}: state
       end;
     val {chain, count, kept, left, ...} = st0;
   in
@@ -829,7 +953,7 @@ fun try_natops name eqs (st as {lthy, ...}: state) =
            (case exn of ERROR msg => msg | _ => Runtime.exn_message exn)); st));
 
 (*Acc, as the next link of the chain*)
-fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv}, count, kept, left, lthy}: state) =
+fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
   let
     fun nm s = name ^ "_" ^ string_of_int count ^ "_" ^ s;
     val thy0 = Proof_Context.theory_of lthy;
@@ -837,7 +961,8 @@ fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv}, count, kept, l
     val modelT = \<^typ>\<open>model\<close>;
     val env' = Const (Sign.full_name thy0 (Binding.name (nm "env")), senvT);
     val model' = Const (Sign.full_name thy0 (Binding.name (nm "model")), modelT);
-    val args = map tm [tA, tI, tR, tE];
+    val wargs = map wexpr [tA, tI, tR, tE];
+    val args = map (fn w => \<^Const>\<open>tm_of_w for w\<close>) wargs;
     val defs =
       [(Binding.name (nm "env"), senvT, list_comb (\<^Const>\<open>ext_acc for env\<close>, args)),
        (Binding.name (nm "model"), modelT, \<^Const>\<open>add_acc for model\<close>)];
@@ -855,9 +980,16 @@ fun commit_acc name (tA, tI, tR, tE) ({chain = {env, model, inv}, count, kept, l
         (HOLogic.mk_Trueprop (list_comb (\<^Const>\<open>acc_ok for env\<close>, args)))
         (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
     val inv' = Local_Defs.fold lthy1 [env_def, model_def] (@{thm inv_acc} OF [inv, ok]);
+    val rule =
+      infer_instantiate lthy1
+        (map2 (fn x => fn w => ((x, 0), Thm.cterm_of lthy1 w)) ["a", "b", "c", "d"] wargs)
+        (@{thm wenv_acc} OF weq_parts (Thm.transfer' lthy1 weq));
+    val (wenv', weq', lthy2) =
+      wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv"))
+        (wexts wenv (list_comb (\<^Const>\<open>acc_wires\<close>, wargs))) rule [hd eqs] lthy1;
   in
-    {chain = {env = env', model = model', inv = inv'}, count = count + 1,
-     kept = kept + 1, left = left, lthy = lthy1}: state
+    {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
+     count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
   end;
 
 (*the batches up to an axiom together, then the axiom*)
@@ -1001,7 +1133,8 @@ fun gen_load plan b path lthy0 =
     |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
         (fn phi => Data.put (SOME
           {env = Morphism.term phi (#env chain), model = Morphism.term phi (#model chain),
-           inv = Morphism.thm phi (#inv chain)}))
+           inv = Morphism.thm phi (#inv chain), wenv = Morphism.term phi (#wenv chain),
+           weq = Morphism.thm phi (#weq chain)}))
   end;
 
 fun load b path = gen_load NONE b path;
