@@ -968,10 +968,11 @@ fun commit_natops name eqs (st0 as {chain = {env = env0, inv = inv0, ...}, count
     val natops = filter (fn e => member (op =) needed (#2 e)) natops1;
     val _ = if exists new_here natops then () else error "no operation has its equations here";
     fun pn s = name ^ "_" ^ string_of_int count0 ^ "_" ^ s;
+    (*the constants first: an equation may mention an operation that comes later (div, mod)*)
     val specs =
-      maps (fn (c, s, _, lemmas, _, _, _) =>
-        (Lean_Port.Constant, c, Binding.name (pn s)) ::
-        map (fn l => (Lean_Port.Theorem, natop_prefix ^ l, Binding.name (pn l))) lemmas) natops;
+      map (fn (c, s, _, _, _, _, _) => (Lean_Port.Constant, c, Binding.name (pn s))) natops @
+      map (fn l => (Lean_Port.Theorem, natop_prefix ^ l, Binding.name (pn l)))
+        (distinct (op =) (maps #4 natops));
     (*out of the local theory, so that the ported constants are constants of the theory*)
     val lthy1 = Lean_Port.port inv0 specs lthy0 |> reinit;
     (*which operations of HOL the ported constants are*)
