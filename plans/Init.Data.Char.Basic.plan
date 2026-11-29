@@ -1,0 +1,10 @@
+Char.le
+Char.instLE
+Char.instDecidableLe
+Char.lt
+Char.instLT
+Char.instDecidableLt
+Char.isValidCharNat
+_private.Init.Data.Char.Basic.0.Char.isValidUInt32.match_1_1
+_private.Init.Data.Char.Basic.0.Char.isValidChar_of_isValidCharNat.match_1_1
+Char.toNat

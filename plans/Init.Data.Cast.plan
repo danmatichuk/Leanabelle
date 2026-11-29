@@ -1,0 +1,14 @@
+NatCast
+NatCast.rec
+NatCast.natCast
+Nat.cast
+NatCast.casesOn
+NatCast.ctorIdx
+NatCast.mk._flat_ctor
+NatCast.noConfusionType
+NatCast.noConfusion
+NatCast.mk.noConfusion
+NatCast.recOn
+instCoeHTCTNatOfNatCast
+instCoeTailNatOfNatCast
+instNatCastNat
