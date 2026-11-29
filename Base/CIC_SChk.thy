@@ -433,6 +433,12 @@ text \<open>
   (an argument that does not check) leaves the term as it is. An operation on literals is
   computed first, and then a rule of the head is tried (\<open>s_rule\<close>), also without \<open>delta\<close>: the
   definition of the head is not unfolded.
+
+  For an application, the function is normalised without unfolding definitions, as in Lean's
+  kernel; if that changes it, the application is normalised again, so that an operation on
+  literals or a rule is tried on what the head has become (an instance projection that turns
+  into \<open>Nat.mod\<close>, say) before that constant is unfolded. Only when nothing else applies is the
+  definition at the head of the application unfolded, one step.
 \<close>
 definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_whnf C k delta \<Gamma> e = (case tview e of
@@ -442,12 +448,19 @@ definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tc
         | _ \<Rightarrow> Option.bind (s_rule_app C k \<Gamma> e) (\<lambda>r1.
         (case r1 of
           PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
-        | _ \<Rightarrow> bindT (k (RWhnf delta \<Gamma> f)) (\<lambda>f'.
+        | _ \<Rightarrow> bindT (k (RWhnf False \<Gamma> f)) (\<lambda>f'.
         (case tview f' of
           VLam A b \<Rightarrow> Option.bind (s_check k \<Gamma> a A) (\<lambda>r.
             if r = PBool True then k (RWhnf delta \<Gamma> (bopen b a)) else Some (PTm (tApp f' a)))
-        | _ \<Rightarrow> Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
-            (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tApp f' a))))))))))
+        | _ \<Rightarrow>
+            if f' \<noteq> f then k (RWhnf delta \<Gamma> (tApp f' a)) else
+            Option.bind (s_iota C k \<Gamma> (tApp f' a)) (\<lambda>r.
+            (case r of
+              PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
+            | _ \<Rightarrow>
+                if delta then
+                  (case tunfold C e of Some t \<Rightarrow> k (RWhnf delta \<Gamma> t) | None \<Rightarrow> Some (PTm e))
+                else Some (PTm e)))))))))
     | VLet A v b nd \<Rightarrow> k (RWhnf delta \<Gamma> (bopen b v))
     | VProj S i s \<Rightarrow> bindT (k (RWhnf True \<Gamma> s)) (\<lambda>s'.
         Option.bind (s_proj_red C k \<Gamma> S i s') (\<lambda>r.
