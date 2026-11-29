@@ -563,6 +563,12 @@ fun wlink sname b wrhs rule defs lthy =
   in (wenv', Thm.transfer' lthy2 weq', lthy2) end;
 
 (*A run of batches, as the next links of the chain; see above.*)
+(*The candidates of a batch that the search kept but that do not check in the environment of
+  what was kept before them. The search takes the environment with all candidates of the
+  batches before; whatever refers by name to a candidate that is left out is left out as well
+  (settle), but some effects are not by name: a rule changes how its constant computes.*)
+exception Recheck of string list;
+
 fun commit_batches name skip search seconds (batches: cand list list)
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) : state =
   let
@@ -762,10 +768,29 @@ fun commit_batches name skip search seconds (batches: cand list list)
           eval_prove
             \<^Const>\<open>ok_entries for prev es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>)
         handle ERROR msg =>
-          error ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
-            " does not check with what was kept before it\n" ^ msg)
+          let
+            (*which of them do not check there*)
+            val t =
+              if skip then \<^Const>\<open>accepted_stmts for prev es\<close>
+              else \<^Const>\<open>accepted for prev es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>;
+            val flags =
+              (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy2)) t of
+                Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
+              | Exn.Exn exn =>
+                  if Exn.is_interrupt exn then Exn.reraise exn else map (K false) cands);
+            val bad = map_filter (fn (c, ok) => if ok then NONE else SOME (cand_name c)) (cands ~~ flags);
+          in
+            if null bad then
+              error ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
+                " does not check with what was kept before it\n" ^ msg)
+            else raise Recheck bad
+          end
       end;
-    val oks = Par_List.map certify links;
+    val oks =
+      let
+        val res = Par_List.map (Exn.result certify) links;
+        val bad = maps (fn Exn.Exn (Recheck bad) => bad | _ => []) res;
+      in if null bad then map Exn.release res else raise Recheck bad end;
 
     (*5. the model is valid*)
     val inv' =
@@ -1210,6 +1235,25 @@ fun process name skip search seconds batches st =
             (log lthy ("Quot is not added: " ^
                (case exn of ERROR msg => msg | _ => Runtime.exn_message exn));
              {chain = chain, count = count, kept = kept, left = "Quot" :: left, lthy = lthy}));
+    (*the batches; if some of what the search kept does not check where it is certified, again
+      without it (each round leaves out more, so this ends)*)
+    fun commit_rechecked excluded run (st: state) =
+      let
+        val run' =
+          filter_out null (map (filter_out (fn c => member (op =) excluded (cand_name c))) run);
+        fun add_left ({chain, count, kept, left, lthy}: state) =
+          {chain = chain, count = count, kept = kept, left = rev excluded @ left, lthy = lthy}: state;
+      in
+        if null run' then add_left st
+        else
+          (case Exn.result (commit_batches name skip search seconds run') st of
+            Exn.Res st' => add_left st'
+          | Exn.Exn (Recheck bad) =>
+              (log (#lthy st) ("  do not check where certified, left out and the batches again: " ^
+                 commas bad);
+               commit_rechecked (excluded @ bad) run st)
+          | Exn.Exn exn => Exn.reraise exn)
+      end;
     fun go [] st = st
       | go ([CAcc (a, b, c, d)] :: rest) st = go rest (model_link acc_link "Acc" [a, b, c, d] st)
       | go ([CPEmpty (a, b)] :: rest) st = go rest (model_link pempty_link "PEmpty" [a, b] st)
@@ -1218,7 +1262,7 @@ fun process name skip search seconds batches st =
       | go ([COps eqs] :: rest) st = go rest (try_natops name eqs st)
       | go bs st =
           let val (run, rest) = chop_prefix (not o is_ax) bs
-          in go rest (commit_batches name skip search seconds run st) end;
+          in go rest (commit_rechecked [] run st) end;
   in go batches st end;
 
 

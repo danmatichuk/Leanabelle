@@ -291,13 +291,48 @@ result.
     at the end of the chain: 10 s to 1.6 s.
   - The chain (`Modules/Lean_Data.thy` added: monads, `Option`, `Int`, `List.Basic`,
     `Init.WF`, `Fin`, fixed-width integers, `Char`, `GetElem`): 34 modules, about 6,100
-    declarations with proofs, 5:34 in full mode by the plans, 24 targets. What still runs
-    into the 2 s limit there is mostly comparisons of large numerals in proofs (`Nat.ble`,
-    `Nat.beq` are not computed on literals yet).
+    declarations with proofs, 5:34 in full mode by the plans, 24 targets. What then still ran
+    into the 2 s limit was mostly comparisons of large numerals in proofs (since computed on
+    literals, below).
   - Without proofs and with a plan of the full mode, the loader keeps everything the plan
     lists, so that a module can be loaded with proofs on top of a base without them: the
     way to try something on a late module (`declare [[lean_skip_proofs = false]]` there and
     `-o lean_skip_proofs`).
+  - Comparisons on literals: `Nat.ble` and `Nat.beq` have a result in `Bool`, so they go
+    through functions into the numbers (`ImplAux.NatOp.ble`, `beq`: one for true), which are
+    operations like the others; on literals, `Nat.ble`/`Nat.beq` are rewritten with a checked
+    equation in terms of them (`natfn = FOp | FEqn`, `s_nateqn_red`). The literal of a number
+    is a request of its own (`RNat`: a literal, `Nat.zero`, or `Nat.succ` of one), so that
+    `succ` of a computed literal counts as a literal. `UInt.BasicAux` 73 to 84 of 84.
+  - `div` and `mod` on literals: determined together by `m * (n / m) + n % m = n`,
+    `n / 0 = 0` and the remainder below the divisor (`nat_divmod_char`), from the library's
+    lemmas; those are in `Init.Data.Nat.Div.Basic`, later than the operations, so the loader
+    takes an operation's equations from the module they come in, with what it needs ported
+    again from the chain. Operations in general: constants first, then the equations.
+  - Projections out of propositions: proofs use `h.1` on `And`, `Iff`, `Equivalence` and the
+    like, which are not structures for the checker (they are implemented, as
+    `∀ p, (a → b → p) → p` and so on). The export now writes such a projection as an
+    application of the projection function, with the parameters from the type of the
+    projected term (`Modules.unfoldPropProjs`, in Lean's elaborator). This was what blocked
+    `Nat.div_add_mod` and about 60 declarations behind it: `Div.Basic` 97 to 119 of 119,
+    `Bitwise` 23 to 43 of 45, `Fin.Basic` 78 to 90 of 90, `Dvd` 47 to 61 of 61.
+  - The chain follows Lean's order of modules: division after `Init.WF` (it is defined by
+    well-founded recursion), divisibility last.
+  - `Classical.choice`: data, not a proposition, so it has a value in the model, the choice
+    of HOL on the type; `Nonempty α` (implemented as `∀ P, (α → P) → P`) has an element only
+    if `α` does (`inv_choice`). With it `Classical.ofNonempty` and two `Nonempty` instances.
+  - Quotients (`Model/CIC_Quot.thy`, `Port/CIC_Quot_Port.thy`): `Quot r` is the set of
+    representatives of the classes of the equivalence closure of `r` (in `Prop`, the
+    proposition itself); `Quot.lift` computes at `Quot.mk` (a rule, `ImplAux.Iota.Quot.mk`),
+    `Quot.ind` and the axiom `Quot.sound` hold (`inv_quot`). Added as one link in
+    `Init.Prelude`.
+  - Why a declaration is rejected: `Lean_Module.diagnose` finds a smallest subterm without a
+    type, with the types of the binders around it (`diag` in `Port/CIC_Module.thy`; nothing
+    is proved about it).
+  - A second checkout (for work in parallel): only `isabelle-component/` is registered as a
+    component, so the sessions of a checkout are seen only where a build passes it with
+    `-d`; with `CIC_HEAPS=<dir>`, a build writes its heaps there and reads the usual ones
+    (`isabelle-component/etc/settings`).
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
@@ -362,8 +397,8 @@ this size fails without a message; evaluation that generates code dynamically wo
 - The bridge handles only constants without universe parameters.
 - The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
-- Strings and quotients are not modelled (only `funext` is available, as above). The semantic
-  checker has no cache.
+- The semantic checker has no cache. (Strings are literals expanded to lists of characters;
+  quotients are in the model, see above.)
 - The bridge cannot describe an equation between propositions, or a statement that quantifies
   over predicates and compares them.
 
