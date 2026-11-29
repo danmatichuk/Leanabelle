@@ -1918,3 +1918,8 @@ rule:ImplAux.Iota.Lean.Name.num._impl
 rule:ImplAux.Iota.Except.ok
 rule:ImplAux.Iota.List.nil
 rule:ImplAux.Iota.Quot.mk
+PEmpty
+PEmpty.casesOn
+PEmpty.noConfusionType
+PEmpty.noConfusion
+PEmpty.recOn

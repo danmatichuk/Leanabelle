@@ -1,5 +1,5 @@
 theory CIC_Module
-  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port Code_Senv_Wire
+  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port CIC_PEmpty_Port Code_Senv_Wire
 begin
 
 text \<open>Lean modules as a chain of environments, each compiled once (\<open>lean_module.ML\<close>).\<close>
@@ -66,6 +66,17 @@ lemma wenv_quot:
    ext_quot E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) (tm_of_w e) (tm_of_w f) =
      senv_of_wenv (foldl wenv_ext W (quot_wires a b c d e f))"
   using wenv_exts[of W E "quot_wires a b c d e f"] by (simp add: quot_wires_def ext_quot_def)
+
+text \<open>The entries that \<open>ext_pempty\<close> adds.\<close>
+definition pempty_wires :: "wexpr \<Rightarrow> wexpr \<Rightarrow> wentry list" where
+  "pempty_wires a b =
+     [WThm STR ''PEmpty'' [STR ''u''] a, WThm STR ''PEmpty.rec'' [STR ''u_1'', STR ''u''] b]"
+
+lemma wenv_pempty:
+  "wenv_ok W \<Longrightarrow> E = senv_of_wenv W \<Longrightarrow>
+   wenv_ok (foldl wenv_ext W (pempty_wires a b)) \<and>
+   ext_pempty E (tm_of_w a) (tm_of_w b) = senv_of_wenv (foldl wenv_ext W (pempty_wires a b))"
+  using wenv_exts[of W E "pempty_wires a b"] by (simp add: pempty_wires_def ext_pempty_def)
 
 text \<open>
   For finding out why a declaration is not accepted (\<open>Lean_Module.diagnose\<close>): the path to a
