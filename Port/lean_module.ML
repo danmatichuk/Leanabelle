@@ -53,7 +53,7 @@
     both modes keep the same declarations; otherwise the plan is <plan>.skip.
 
     Options, set in the theory that loads (declare [[...]]): lean_batch_size (nodes of a
-    batch), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
+    batch), lean_max_size (nodes of a declaration; a larger one is left out), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
     least time for a part of a split batch), lean_skip_proofs, lean_module_log (a file for
     progress).
     lean_skip_proofs is also a system option, which gives the default: the repository is an
@@ -73,6 +73,7 @@ sig
   type chain = {env: term, model: term, inv: thm}
   val current: Proof.context -> chain
   val batch_size: int Config.T
+  val max_size: int Config.T
   val batch_seconds: int Config.T
   val min_seconds: int Config.T
   val skip_proofs: bool Config.T
@@ -100,6 +101,8 @@ fun current ctxt =
 
 (*the size of a batch, in nodes of its terms, and the time one evaluation of it may take*)
 val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 30000);
+(*a declaration that is larger than a batch is a batch of its own, up to this size*)
+val max_size = Attrib.setup_config_int \<^binding>\<open>lean_max_size\<close> (K 300000);
 val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 12);
 (*the least time for a part of a batch that is searched in halves: each half gets half the
   time, but not less than this*)
@@ -861,15 +864,16 @@ fun gen_load plan b path lthy0 =
 
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
     val limit = Config.get lthy0 batch_size;
-    fun size c = fold (fn t => fn n => n + size_upto limit t) (cand_terms c) 0;
+    val max = Config.get lthy0 max_size;
+    fun size c = fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0;
     val sized0 = map (fn c => (c, size c)) cands;
     val too_large =
-      map_filter (fn (c, n) => if n > limit then SOME (cand_name c) else NONE) sized0;
+      map_filter (fn (c, n) => if n > max then SOME (cand_name c) else NONE) sized0;
     val sizes = Symtab.make (map (fn (c, n) => (cand_name c, n)) sized0);
     (*the equations for operations on numbers first, with what they need; after the last of
       them the operations are recorded*)
     val sorted =
-      map_filter (fn (c, n) => if n > limit then NONE else SOME c) sized0
+      map_filter (fn (c, n) => if n > max then NONE else SOME c) sized0
       |> List.partition is_early |> (op @) |> sort_cands;
     val last_eq = find_index is_natop_eq (rev sorted);
     val sorted' =
@@ -884,7 +888,7 @@ fun gen_load plan b path lthy0 =
     fun batches [] [] _ = []
       | batches [] cur _ = [rev cur]
       | batches ((c, n) :: rest) cur total =
-          if n > limit then batches rest cur total
+          if n > max then batches rest cur total
           else if is_axiom c then
             (if null cur then [] else [rev cur]) @ [c] :: batches rest [] 0
           else if total + n > limit andalso not (null cur) then rev cur :: batches rest [c] n

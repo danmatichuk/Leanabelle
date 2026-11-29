@@ -307,6 +307,7 @@ Nat.mul_le_mul_right_iff
 Nat.mul_left_comm
 Nat.mul_lt_mul_of_pos_right
 Nat.pow_succ
+Nat.mul_pow
 Nat.zero_le._simp_1
 Nat.pred_succ
 Nat.pred_mul

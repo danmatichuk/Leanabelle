@@ -228,6 +228,37 @@ result.
     Not `PEmpty` (its sort can be `Prop`). With them the chain keeps 1,515 in `Init.Prelude`
     (was 1,431) and 968 in `Init.Core` (was 758). `noConfusion` of types with four or more
     constructors runs into the 2 s limit.
+  - Operations on natural numbers on literals (`s_natop`, `CIC_SChk.thy`): the environment
+    records constants that are `+`, `-`, `*`, `^`; normalisation computes them on two
+    literals, as Lean's kernel does. A model has to agree (`natops_ok` in `inv`, `inv_natop`).
+    That a constant is the operation is derived in the chain from ten equations of
+    `lean/Impl.lean` (`ImplAux.NatOp`, by `rfl`), which the loader takes first in their module
+    and ports (`natop_emb`); each operation is a link of its own. Without this, `256 = 2 ^ 8`
+    does not finish (`UInt8.ofNatLT`, `Char.ofNatAux`). Not `div`, `mod`, `ble`, `beq`.
+  - Rules by equations (`s_rule`): for a constant like a recursor, the name of a theorem
+    `R xs (c ys) = rhs` per constructor. The checker rewrites with it after checking the
+    arguments against the binders of the theorem's statement and comparing the instance of
+    the left side with the term; so recording a rule needs no proof (`inv_rule`), and `inv`
+    has no clause for it (soundness uses that an inhabited equation holds, `eq_ok`). A
+    constant with an entry is not unfolded (`s_unf`), nor are the constructors of its rules:
+    a recursor at a variable is stuck and a constructor application stays one, as in Lean.
+    `ImplGen.implIotaEqs` generates the theorems (`ImplAux.Iota.<constructor>`, by `rfl`); the
+    loader records a rule after all the equations of its recursor (`ERule`).
+  - Types that are recursive in one argument (`List`, `Lean.Name`): `ImplGen.implLinearRec`
+    implements them as pairs of a depth and a value of a type defined by `Nat.rec` on the
+    depth (a list is its length with the tuple of its elements). Without the rules,
+    functions by dependent matches (`List.get`, `List.hasDecEq`) do not finish; with them
+    the slice of `Tests/Test_List.thy` checks completely, with proofs (176 declarations).
+  - String literals are written by the exporter as `String.ofList` of `Char.ofNat` numerals,
+    the form Lean's kernel unfolds them to; the checker has none.
+  - `lean_max_size` (300,000): a declaration larger than a batch is a batch of its own, up
+    to this size. `lean/Export.lean` now runs the export; `lean/Modules.lean` only defines it.
+  - The chain now (full mode, by its plans, 4:28): `Init.Prelude` 1,685 kept, `Init.Core`
+    1,008, `Init.Data.Nat.Div.Basic` 75 of 116; 24 targets. `Nat.pow_le_pow_left` is added
+    to its plan by hand after a search (it takes about a minute).
+  - Survey with all of this: 6,217 of 8,096 accessible declarations kept. Left out: tree
+    shaped and nested types (`Lean.ParserDescr`, `Lean.Syntax`, `Std.Format`: 1,471), `Acc`
+    (71), quotients (49), time limits (99).
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless

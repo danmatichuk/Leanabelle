@@ -267,8 +267,6 @@ exists_prop._simp_1
 exists_prop_decidable.match_5
 exists_prop_decidable.match_3
 exists_prop_decidable.match_1
-exists_prop_decidable._proof_1
-exists_prop_decidable
 exists_prop_eq
 exists_prop_eq._simp_1
 exists_prop_eq'

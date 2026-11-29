@@ -48,8 +48,26 @@ partial def dumpLevel (l : Level) : M Nat := do
   emit s!"(L {i} {s})"
   return i
 
+/-- A string literal as the kernel unfolds it: `String.ofList` of the characters, each
+    `Char.ofNat` of a number. The Isabelle side has no string literals; a literal is written
+    in this form, which is the same term for Lean. -/
+def strCtor (s : String) : Expr :=
+  let char := mkConst ``Char
+  mkApp (mkConst ``String.ofList)
+    (s.toList.foldr
+      (fun c acc =>
+        mkApp3 (mkConst ``List.cons [Level.zero]) char
+          (mkApp (mkConst ``Char.ofNat) (mkRawNatLit c.toNat)) acc)
+      (mkApp (mkConst ``List.nil [Level.zero]) char))
+
+def expandStr (e : Expr) : Expr :=
+  e.replace fun
+    | .lit (.strVal s) => some (strCtor s)
+    | _ => none
+
 partial def dumpExpr (e : Expr) : M Nat := do
   if let .mdata _ e := e then return ← dumpExpr e
+  if let .lit (.strVal s) := e then return ← dumpExpr (strCtor s)
   if let some i := (← get).exprs[e]? then return i
   let s ← match e with
     | .bvar i => pure s!"bvar {i}"
@@ -72,7 +90,7 @@ def mark (n : Name) : M Unit := modify fun st => { st with visited := st.visited
 
 mutual
 
-partial def deps (e : Expr) : M Unit := e.getUsedConstants.forM visit
+partial def deps (e : Expr) : M Unit := (expandStr e).getUsedConstants.forM visit
 
 /-- When only part of the environment is written: the implementation `Impl.n` of `n` (see
     `Impl.lean`) is written before `n`, so that what it depends on precedes `n` as well. -/
@@ -167,7 +185,7 @@ def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
     for x in extras do
       -- an extra declaration may mention constants that do not exist
       for e in [x.type, x.value] do
-        (e.getUsedConstants.filter env.contains).forM visit
+        ((expandStr e).getUsedConstants.filter env.contains).forM visit
       emit s!"(thm {nm x.name} {lps x.levelParams} {← dumpExpr x.type} {← dumpExpr x.value})"
   let (_, st) ← (act.run (env, h)).run { only }
   h.putStrLn ")"

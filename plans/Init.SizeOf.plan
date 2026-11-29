@@ -1,6 +1,11 @@
 SizeOf
 SizeOf.rec
 SizeOf.sizeOf
+List._sizeOf_1
+List._sizeOf_inst
+Array._sizeOf_1
+Array._sizeOf_inst
+Array.mk.sizeOf_spec
 instSizeOfNat
 default.sizeOf.match_1
 default.sizeOf
@@ -17,6 +22,9 @@ Bool.sizeOf_eq_one
 Bool.true.sizeOf_spec
 UInt8._sizeOf_1
 UInt8._sizeOf_inst
+ByteArray._sizeOf_1
+ByteArray._sizeOf_inst
+ByteArray.mk.sizeOf_spec
 UInt32._sizeOf_1
 UInt32._sizeOf_inst
 Char._sizeOf_1
@@ -41,6 +49,8 @@ String.Pos.Raw._sizeOf_1
 String.Pos.Raw._sizeOf_inst
 Prod._sizeOf_1
 Prod._sizeOf_inst
+List.cons.sizeOf_spec
+List.nil.sizeOf_spec
 MProd._sizeOf_1
 MProd._sizeOf_inst
 MProd.mk.sizeOf_spec

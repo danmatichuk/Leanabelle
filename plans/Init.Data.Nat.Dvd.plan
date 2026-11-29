@@ -1,4 +1,5 @@
 _private.Init.Data.Nat.Dvd.0.Nat.mod_eq_zero_of_dvd.match_1_1
+Nat.mod_eq_zero_of_dvd
 _private.Init.Data.Nat.Dvd.0.Nat.dvd_add.match_1_1
 Nat.dvd_add
 _private.Init.Data.Nat.Dvd.0.Nat.dvd_add_iff_right.match_1_3
