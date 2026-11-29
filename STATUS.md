@@ -208,7 +208,7 @@ result.
     checked to be propositions, and that the theorems have proofs is taken from the oracle
     `lean_skip_proofs` (`inv_entries_ex`), which shows in `thm_oracles` of what is ported. A
     full-mode plan is used if there is one; otherwise the plan is `<plan>.skip`. The whole
-    chain this way: 1:17 against 3:30, 3,006 declarations against 3,674; the lemma modules
+    chain this way: 1:17 against 3:30, 3,006 declarations against 3,669; the lemma modules
     take 1 to 3 s each, `Init.Prelude` 25 s and `Init.Core` 17 s (mostly definitions).
     `Tests/Test_Module_Skip.thy` runs the slice this way. Proof terms are still parsed.
   - Not done: a faster way past declarations that time out; the modules that were skipped
