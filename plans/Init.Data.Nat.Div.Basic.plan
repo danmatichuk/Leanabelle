@@ -31,11 +31,16 @@ Nat.div.go.congr_simp
 _private.Init.Data.Nat.Div.Basic.0.Nat.div.go.match_1.splitter
 Nat.div.go.eq_def
 Nat.div.inductionOn._unary._proof_1
+Nat.div.inductionOn._unary
+Nat.div.inductionOn
+Nat.div.inductionOn._unary.eq_def
+Nat.div.inductionOn.eq_def
 Nat.instDvd
 Nat.divExact
 Nat.divExact_eq_div
 Nat.div_zero
 Nat.zero_div
+Nat.mod.inductionOn
 _private.Init.Data.Nat.Div.Basic.0.Nat.le_div_iff_mul_le._simp_1_3
 _private.Init.Data.Nat.Div.Basic.0.Nat.le_div_iff_mul_le._simp_1_2
 Nat.div_eq
@@ -71,6 +76,7 @@ Nat.mul_div_right
 Nat.mul_div_left
 Nat.mul_mod_right
 Nat.mul_mod_left
+Nat.mul_mod_mul_left
 _private.Init.Data.Nat.Div.Basic.0.Nat.one_mod_eq_zero_iff.match_1_1
 _private.Init.Data.Nat.Div.Basic.0.Nat.one_mod_eq_zero_iff._simp_1_3
 Nat.one_mod_eq_zero_iff
