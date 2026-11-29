@@ -1,0 +1,14 @@
+Char.le
+Char.instLE
+Char.instDecidableLe
+Char.lt
+Char.instLT
+Char.instDecidableLt
+Char.isValidCharNat
+isValidChar
+Char.isValidUInt32
+Char.isValidChar_zero
+Char.ofUInt8._proof_2
+Char.ofUInt8
+Char.toNat
+Char.toUInt8

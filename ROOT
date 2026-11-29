@@ -47,6 +47,10 @@ session Lean_Init in Modules = CIC_Port +
     Lean_Nat
     Lean_Targets
 
+session Lean_Survey in Survey = CIC_Port +
+  theories
+    Lean_Survey
+
 session CIC_Tests in Tests = CIC_Port +
   description "
     Exported Lean environments, checked and ported.

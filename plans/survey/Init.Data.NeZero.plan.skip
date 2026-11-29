@@ -1,0 +1,15 @@
+NeZero.out
+NeZero
+NeZero.mk
+NeZero.rec
+NeZero.casesOn
+NeZero.ne
+NeZero.ne'
+NeZero.recOn
+instNeZeroNatHAdd
+instNeZeroNatHAdd_1
+instNeZeroNatHMul
+instNeZeroNatIte
+ite.congr_simp
+neZero_iff
+neZero_zero_iff_false

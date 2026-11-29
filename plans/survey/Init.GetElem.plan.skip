@@ -1,0 +1,15 @@
+GetElem
+GetElem.rec
+GetElem.getElem
+Fin.instGetElemFinVal
+Fin.getElem_fin
+GetElem.casesOn
+GetElem.ctorIdx
+GetElem.getElem.congr_simp
+GetElem.noConfusionType
+GetElem.noConfusion
+GetElem.mk.noConfusion
+GetElem.recOn
+getElem_congr
+getElem_congr_coll
+getElem_congr_idx

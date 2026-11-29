@@ -1,0 +1,5 @@
+Std.Format.defIndent
+Std.Format.defUnicode
+Std.Format.defWidth
+_private.Init.Data.Format.Basic.0.Std.Format.SpaceResult
+Std.Format.instInhabitedSpaceResult.default
