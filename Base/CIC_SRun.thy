@@ -121,8 +121,16 @@ lemma hash_sexpr_code [code]:
 
 lift_definition hash_tm :: "tm \<Rightarrow> integer" is "hash_sexpr hash_depth" .
 
+text \<open>
+  The hash of a context looks at every entry, its variable and the top levels of its type
+  (\<open>hash_ctx_depth\<close>): the same term is asked about in many contexts that agree on the newest
+  variable, and a hash of that variable alone puts their requests in one bucket.
+\<close>
+definition hash_ctx_depth :: nat where "hash_ctx_depth = 4"
+
 definition hash_tctx :: "tctx \<Rightarrow> integer" where
-  "hash_tctx \<Gamma> = (case \<Gamma> of [] \<Rightarrow> 0 | (x, A) # _ \<Rightarrow> integer_of_nat x + 1)"
+  "hash_tctx \<Gamma> = fold (\<lambda>(x, A) h.
+     (h * 31 + integer_of_nat x * 7 + hash_sexpr hash_ctx_depth (Rep_tm A)) mod 1000003) \<Gamma> 1"
 
 fun hash_req :: "req \<Rightarrow> integer" where
   "hash_req (RInfer \<Gamma> t) = hash_tctx \<Gamma> + hash_tm t * 3"
@@ -140,6 +148,38 @@ lemma schk_m_code [code]: "schk_m T C r = smemo T (hash_req r) (s_step C (schk_m
 
 lemma schk_code [code]: "schk C r = schk_m (new_stab ()) C r"
   by (simp add: schk_m_def)
+
+subsection \<open>Substitution\<close>
+
+text \<open>
+  \<open>mapE\<close> in the generated code returns a subterm that it does not change as it is (\<open>None\<close>
+  below), so that the subterm stays shared with the term it came from, instead of a copy.
+\<close>
+definition keepE :: "expr \<Rightarrow> expr option \<Rightarrow> expr" where
+  "keepE e x = (case x of None \<Rightarrow> e | Some e' \<Rightarrow> e')"
+
+fun mapE1s :: "(nat \<Rightarrow> expr \<Rightarrow> expr option) \<Rightarrow> nat \<Rightarrow> expr \<Rightarrow> expr option" and
+  mapEs :: "(nat \<Rightarrow> expr \<Rightarrow> expr option) \<Rightarrow> nat \<Rightarrow> expr \<Rightarrow> expr option" where
+  "mapEs f k e = (case f k e of Some e' \<Rightarrow> Some e' | None \<Rightarrow> mapE1s f k e)"
+| "mapE1s f k (App e1 e2) = (case (mapEs f k e1, mapEs f k e2) of
+     (None, None) \<Rightarrow> None | (a, b) \<Rightarrow> Some (App (keepE e1 a) (keepE e2 b)))"
+| "mapE1s f k (Lam e1 e2) = (case (mapEs f k e1, mapEs f (Suc k) e2) of
+     (None, None) \<Rightarrow> None | (a, b) \<Rightarrow> Some (Lam (keepE e1 a) (keepE e2 b)))"
+| "mapE1s f k (ForallE e1 e2) = (case (mapEs f k e1, mapEs f (Suc k) e2) of
+     (None, None) \<Rightarrow> None | (a, b) \<Rightarrow> Some (ForallE (keepE e1 a) (keepE e2 b)))"
+| "mapE1s f k (LetE e1 e2 e3 nd) = (case (mapEs f k e1, mapEs f k e2, mapEs f (Suc k) e3) of
+     (None, None, None) \<Rightarrow> None
+   | (a, b, c) \<Rightarrow> Some (LetE (keepE e1 a) (keepE e2 b) (keepE e3 c) nd))"
+| "mapE1s f k (Proj nm n e) = map_option (Proj nm n) (mapEs f k e)"
+| "mapE1s _ _ e = None"
+
+lemma mapEs_correct:
+  "mapE1 f k e = keepE e (mapE1s f k e)" "mapE f k e = keepE e (mapEs f k e)"
+  by (induct f k e and f k e rule: mapE1s_mapEs.induct)
+     (auto simp: keepE_def split: option.splits prod.splits)
+
+lemma mapE_code [code]: "mapE f k e = keepE e (mapEs f k e)"
+  by (rule mapEs_correct(2))
 
 text \<open>With integers for \<open>nat\<close>, an equation that matches on \<open>Suc\<close> is not executable as it stands.\<close>
 lemma tproj_type_code [code]:

@@ -26,3 +26,19 @@ run_meta do
     unless (← getEnv).contains n do throwError "missing: {n}"
     unless ← ImplGen.isIndPred n do throwError "not an inductive predicate: {n}"
     ImplGen.implIndPred n
+
+/- Nested types (`ImplGen.implNested`): through `List` with a parameter, the children not the
+   last field; through `Array`, two constructors with children; and `Lean.Syntax`. -/
+inductive Tr (α : Type u) where
+  | leaf : α → Tr α
+  | node : Nat → List (Tr α) → Bool → Tr α
+  | empty : Tr α
+
+inductive Tr2 where
+  | a : Array Tr2 → Tr2
+  | b : String → Array Tr2 → Tr2
+
+run_meta do
+  for n in [``Tr, ``Tr2, ``Lean.Syntax] do
+    unless ← ImplGen.isNestedTree n do throwError "not a nested type of that kind: {n}"
+    ImplGen.implNested n

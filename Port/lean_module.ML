@@ -196,6 +196,9 @@ fun cand_extra (CRule (R, _, c, _, E, Es)) = [R, c, E] @ Es
 
 val iota_prefix = "ImplAux.Iota.";
 
+fun is_impl c = String.isPrefix "Impl." c;
+fun unimpl c = if is_impl c then String.extract (c, 5, NONE) else c;
+
 (*The rule that a theorem of the form  \<forall>xs. R as (c bs) = rhs  gives: R, the number of as, c,
   and the number of the bs that are not among the xs.*)
 fun rule_of name ty =
@@ -204,7 +207,9 @@ fun rule_of name ty =
       | strip k t = (k, t);
     fun spine \<^Const_>\<open>App for f a\<close> acc = spine f (a :: acc)
       | spine t acc = (t, acc);
-    fun const \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> = try HOLogic.dest_literal l
+    (*the equations of nested types (ImplGen.implNested) are stated with the implementations*)
+    fun const \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> =
+          Option.map unimpl (try HOLogic.dest_literal l)
       | const _ = NONE;
     val (nb, body) = strip 0 ty;
   in
@@ -251,9 +256,6 @@ fun size_upto limit t =
       | go (f $ x) n = if n > limit then n else go x (go f (n + 1))
       | go _ n = n + 1;
   in go t 0 end;
-
-fun is_impl c = String.isPrefix "Impl." c;
-fun unimpl c = if is_impl c then String.extract (c, 5, NONE) else c;
 
 val abbrev_height = 1000000000;
 

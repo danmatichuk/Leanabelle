@@ -1,6 +1,6 @@
 # Status and plan
 
-As of 2026-11-28, branch `exec-checker`.
+As of 2026-11-29, branch `exec-checker`.
 
 The goal is to port specific Lean 4 results into HOL theorems: export the kernel terms from Lean,
 check them with a checker defined in HOL and proved sound, and derive the HOL statement from the
@@ -392,6 +392,28 @@ result.
     `autoParam`, so `Lean.Syntax`, a nested inductive type.
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
+  - Nested inductive types (`lean/ImplGen.lean`, `implNested`; `lean/ImplRose.lean`):
+    `Lean.Syntax` is implemented by a rose tree `ImplAux.Rose L N` (leaves and nodes with a
+    list of children, a `DPair` over the stage of a `Nat.rec` construction), with its recursors
+    through `ImplAux.Rose.rec` and the equations `ImplAux.Iota.<rec>.<ctor>` proved by `rfl` or
+    by `Rose.rec_node`. `#port_cone` now writes the constructors, recursor, projections and
+    implementations of a target type.
+  - Three changes to the semantic checker found by counting the requests of slow lemmas
+    (`ImplAux.Rose`): (1) a rule application compares only the major premises when the rule's
+    left side differs from the term only there (`s_rule_lhs`): comparing the whole terms
+    looped, since their weak head normal form is where the rule is tried
+    (`anyTop_pmap` > 9 min to 1.4 s); (2) a request about terms without free variables is
+    answered in the empty context (`s_step`, `req_closed`), so that it is cached once and not
+    once per context (`emb_dec` 28 s to 9 s); (3) in the generated code, `mapE` returns what it
+    does not change as it is (shared, not copied; about 17 %), and the hash of a request looks at
+    every entry of its context (key comparisons for `emb_dec` 1.5 billion to 2 million).
+    Poly/ML's `=` compares pointers first, so the cache gets that for free.
+  - The chain in full mode: 34 modules, 6,656 declarations, 6:27 with `Init.Core`,
+    `List.Basic` and `GetElem` searched (`Lean_Init`). `Init.Prelude` 2,204 kept (1,925 before,
+    none lost): `Lean.Syntax.node`, `Lean.Name.beq`, `MonadQuotation` and the macro-scope
+    functions now check. Still out: `ImplAux.Rose.pmap_dec` and `encdec` (0.6 s and 6 s alone,
+    no result within their budget when batches run in parallel), and with them the recursors
+    of `Lean.Syntax`; `Rose.rec_node` (too large); `ParserDescr`.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -454,8 +476,9 @@ this size fails without a message; evaluation that generates code dynamically wo
 - The bridge handles only constants without universe parameters.
 - The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
-- The semantic checker has no cache. (Strings are literals expanded to lists of characters;
-  quotients are in the model, see above.)
+- The semantic checker's cache keys a request with its whole context, so the same request in
+  contexts that differ only in entries it does not need is answered again (closed terms are
+  answered in the empty context).
 - The bridge cannot describe an equation between propositions, or a statement that quantifies
   over predicates and compares them.
 
@@ -476,7 +499,9 @@ operations of `Nat`.
 2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
      Compile once per theory and reuse.
-   - The semantic checker has no cache; nothing has needed it yet.
+   - The semantic checker: answer a request in the part of its context that it needs, with
+     the context a type of its own and, in the generated code, the free variables of each entry
+     and the largest variable cached (a refinement by `code_datatype`).
 
 3. **Recursive data types** (`List` first)
    - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive

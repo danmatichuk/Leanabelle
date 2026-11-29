@@ -123,6 +123,7 @@ _private.Init.Data.List.Basic.0.List.concat.match_1.splitter
 List.concat.eq_def
 List.concat_eq_append
 List.cons_append
+List.lex._auto_1
 List.lex.match_1
 List.lex._f
 List.getLast?.match_1
@@ -491,6 +492,11 @@ List.length_replicate
 List.length_set
 List.length_singleton
 List.lookup.match_1
+List.lookup._f
+List.lookup
+List.lookup._sunfold
+List.lookup_cons
+List.lookup_nil
 List.map.eq_1
 List.map.eq_2
 List.map.eq_def
@@ -530,6 +536,8 @@ List.zipWithAll
 List.nil_zipWithAll
 List.nodupDecidable
 _private.Init.Data.List.Basic.0.List.of_concat_eq_concat.match_1_1
+List.of_concat_eq_concat._f
+List.of_concat_eq_concat
 List.or
 List.or_cons
 List.or_nil
@@ -642,9 +650,15 @@ List.take_succ_cons
 List.take_zero
 List.unzip.match_3
 List.unzip.match_1
+List.unzip._f
+List.unzip
+List.unzip._sunfold
 List.unzipTR.match_1
 List.unzipTR
 List.unzipTR.eq_1
+List.unzip_cons
+List.unzip_eq_unzipTR
+List.unzip_nil
 List.zipWith.match_1
 List.zipWith._f
 List.zipWith

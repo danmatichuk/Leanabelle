@@ -86,12 +86,24 @@ elab_rules : command
     let env ← getEnv
     let roots ← ids.toList.mapM fun (id : TSyntax `ident) =>
       liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
-    let checked := roots.foldl (·.insert ·) ({} : NameSet)
+    -- an inductive type is written with its constructors and recursor, which are checked too
+    -- and a constant with an implementation is written with it (`Impl.c`), as in the chain
+    let members := (roots.flatMap fun n =>
+      match env.find? n with
+      | some (.inductInfo iv) =>
+        -- a structure with its projections, which the implementation of the recursor uses
+        let projs := match getStructureInfo? env n with
+          | some info => info.fieldInfo.toList.map (·.projFn)
+          | none => []
+        n :: iv.ctors ++ [mkRecName n] ++ projs
+      | _ => [n]).flatMap fun n =>
+        if env.contains (ImplGen.implName n) then [n, ImplGen.implName n] else [n]
+    let checked := members.foldl (·.insert ·) ({} : NameSet)
     let (names, reach) := Modules.coneWithEqs env roots
     let overrides ← liftTermElabM <| Modules.propProjOverrides (reach.toList.toArray)
     -- the dependencies: what the checked ones refer to, and the equations and rules, all
     -- theorems by their statements
-    let direct := roots.foldl (init := ([] : List Name)) fun acc n =>
+    let direct := members.foldl (init := ([] : List Name)) fun acc n =>
       match env.find? n with
       | some ci =>
         let used := ci.type.getUsedConstants ++
@@ -104,5 +116,5 @@ elab_rules : command
       if checked.contains n then acc else acc.insert n
     let w1 ← dumpToSet env base.getString depRoots [] (some all) overrides (some {})
     -- the checked ones, with their proofs, referring to the dependencies by name
-    let w2 ← dumpToSet env target.getString roots [] (some checked) overrides (some checked)
+    let w2 ← dumpToSet env target.getString members [] (some checked) overrides (some checked)
     IO.println s!"{w1.size} dependencies, {w2.size} to check: {roots}"

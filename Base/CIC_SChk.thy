@@ -364,6 +364,18 @@ definition s_nat_rec :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> l
     | _ \<Rightarrow> failed)"
 
 text \<open>
+  The application of \<open>c\<close> at levels \<open>us\<close> to \<open>ps\<close> and the major premise \<open>mj\<close> is the left side \<open>l\<close>
+  of an instance of a rule. If \<open>l\<close> is \<open>c\<close> applied to \<open>ps\<close> and another major premise, only the
+  major premises are compared. Comparing the whole terms would put the application in weak head
+  normal form first, which is where the rule is tried: if the constructor's parameters are
+  written differently in \<open>mj\<close> and in \<open>l\<close>, that comes back to the same comparison.
+\<close>
+definition s_rule_lhs :: "chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_rule_lhs k \<Gamma> c us ps mj l = (case tspine l of (h, las) \<Rightarrow>
+     if h = tConst c us \<and> las \<noteq> [] \<and> butlast las = ps then k (RDefeq \<Gamma> mj (last las))
+     else k (RDefeq \<Gamma> (tApps (tConst c us) (ps @ [mj])) l))"
+
+text \<open>
   A constant with rules (\<open>s_rule\<close>) at levels \<open>us\<close>, applied to \<open>as\<close>. The argument that is looked
   at is normalised; for the theorem of its head, the other arguments and its own (past the
   parameters) are checked against the binders of the statement; the instance of the left side
@@ -383,7 +395,7 @@ definition s_rule_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow
                               (case tforalls (take n as @ drop np cargs) (tInstL psE us tyE) of
                                 Some body \<Rightarrow> (case eq_sides body of
                                     Some (l, rr) \<Rightarrow>
-                                      Option.bind (k (RDefeq \<Gamma> (tApps (tConst c us) (take n as @ [mj])) l)) (\<lambda>d.
+                                      Option.bind (s_rule_lhs k \<Gamma> c us (take n as) mj l) (\<lambda>d.
                                         if d = PBool True then Some (PTm rr) else failed)
                                   | None \<Rightarrow> failed)
                               | None \<Rightarrow> failed)
@@ -627,13 +639,52 @@ definition s_defeq :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> t
 
 section \<open>The checker\<close>
 
-definition s_step :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow> resp option" where
-  "s_step C k r = (case r of
+definition s_dispatch :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow> resp option" where
+  "s_dispatch C k r = (case r of
       RInfer \<Gamma> e \<Rightarrow> s_infer C k \<Gamma> e
     | RSort \<Gamma> T \<Rightarrow> s_sort k \<Gamma> T
     | RDefeq \<Gamma> a b \<Rightarrow> s_defeq C k \<Gamma> a b
     | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e
     | RNat \<Gamma> e \<Rightarrow> s_nat k \<Gamma> e)"
+
+text \<open>Terms without free variables.\<close>
+primrec nofv :: "expr \<Rightarrow> bool" where
+  "nofv (BVar _) = True"
+| "nofv (FVar _) = False"
+| "nofv (Sort _) = True"
+| "nofv (Const _ _) = True"
+| "nofv (App e1 e2) = (nofv e1 \<and> nofv e2)"
+| "nofv (Lam e1 e2) = (nofv e1 \<and> nofv e2)"
+| "nofv (ForallE e1 e2) = (nofv e1 \<and> nofv e2)"
+| "nofv (LetE e1 e2 e3 _) = (nofv e1 \<and> nofv e2 \<and> nofv e3)"
+| "nofv (Lit _) = True"
+| "nofv (Proj _ _ e) = nofv e"
+
+lift_definition tNoFV :: "tm \<Rightarrow> bool" is nofv .
+
+text \<open>The request with the empty context, and whether it is about terms without free variables.\<close>
+fun req_drop :: "req \<Rightarrow> req" where
+  "req_drop (RInfer _ e) = RInfer [] e"
+| "req_drop (RSort _ T) = RSort [] T"
+| "req_drop (RDefeq _ a b) = RDefeq [] a b"
+| "req_drop (RWhnf d _ e) = RWhnf d [] e"
+| "req_drop (RNat _ e) = RNat [] e"
+
+fun req_closed :: "req \<Rightarrow> bool" where
+  "req_closed (RInfer \<Gamma> e) = (\<Gamma> \<noteq> [] \<and> tNoFV e)"
+| "req_closed (RSort \<Gamma> T) = (\<Gamma> \<noteq> [] \<and> tNoFV T)"
+| "req_closed (RDefeq \<Gamma> a b) = (\<Gamma> \<noteq> [] \<and> tNoFV a \<and> tNoFV b)"
+| "req_closed (RWhnf d \<Gamma> e) = (\<Gamma> \<noteq> [] \<and> tNoFV e)"
+| "req_closed (RNat \<Gamma> e) = (\<Gamma> \<noteq> [] \<and> tNoFV e)"
+
+text \<open>
+  A request about terms without free variables is answered in the empty context: the answer
+  holds in every context, and the request, and those it makes, are then the same whatever
+  context it was made in, so that they are answered once (in the generated code, where answers
+  are cached).
+\<close>
+definition s_step :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow> resp option" where
+  "s_step C k r = (if req_closed r then k (req_drop r) else s_dispatch C k r)"
 
 subsection \<open>Every part is monotone in the recursive calls\<close>
 
@@ -668,6 +719,9 @@ lemma s_nat_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat k \<Ga
 
 lemma s_nat_rec_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat_rec k \<Gamma> T us as)"
   unfolding s_nat_rec_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_rule_lhs_mono [partial_function_mono]: "mono_option (\<lambda>k. s_rule_lhs k \<Gamma> c us ps mj l)"
+  unfolding s_rule_lhs_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_rule_red_mono [partial_function_mono]: "mono_option (\<lambda>k. s_rule_red C k \<Gamma> c us as)"
   unfolding s_rule_red_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
@@ -725,6 +779,9 @@ lemma s_lazy_mono [partial_function_mono]: "mono_option (\<lambda>k. s_lazy C k 
 
 lemma s_defeq_mono [partial_function_mono]: "mono_option (\<lambda>k. s_defeq C k \<Gamma> a b)"
   unfolding s_defeq_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_dispatch_mono [partial_function_mono]: "mono_option (\<lambda>k. s_dispatch C k r)"
+  unfolding s_dispatch_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
 lemma s_step_mono [partial_function_mono]: "mono_option (\<lambda>k. s_step C k r)"
   unfolding s_step_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)

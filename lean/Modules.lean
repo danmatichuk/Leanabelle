@@ -72,6 +72,12 @@ def generate (ns : Array Name) : MetaM Unit := do
         catch e =>
           setEnv env
           IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
+      else if ← ImplGen.isNestedTree n then
+        let env ← getEnv
+        try ImplGen.implNested n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
       else if ← ImplGen.isPlainStructure n then
         unless (← getEnv).contains (ImplGen.implName (mkRecName n)) do
           let env ← getEnv
@@ -95,6 +101,12 @@ def unfoldPropProjs (e : Expr) : MetaM Expr :=
         return .done (mkAppN (mkConst fn us) (ty.getAppArgs.push s))
       else return .continue
     | _ => return .continue)
+
+/-- Whether `n` or a prefix of it is in `own`: the equations of the recursors of a nested type
+    are `ImplAux.Iota.<recursor>.<constructor>` for the auxiliary recursors (`Lean.Syntax.rec_1`
+    at `Array.mk`). -/
+partial def ownPrefix (own : NameSet) (n : Name) : Bool :=
+  if n.isAnonymous then false else own.contains n || ownPrefix own n.getPrefix
 
 /-- The values of the given constants with such projections, in their new form. -/
 def propProjOverrides (ns : Array Name) : MetaM (NameMap Expr) := do
@@ -156,7 +168,7 @@ elab_rules : command
       let eqs := natOpEqs.foldl (init := []) fun acc (c, es) => if own.contains c then acc ++ es else acc
       -- how the recursors of implemented types compute, with the module of the type
       let eqs := env.constants.fold (init := eqs) fun acc n _ =>
-        if (`ImplAux.Iota).isPrefixOf n && own.contains (n.replacePrefix `ImplAux.Iota .anonymous)
+        if (`ImplAux.Iota).isPrefixOf n && !writtenImpl.contains n && Modules.ownPrefix own (n.replacePrefix `ImplAux.Iota .anonymous)
         then n :: acc else acc
       let overrides ← liftTermElabM <| Modules.propProjOverrides ns
       unless overrides.isEmpty do

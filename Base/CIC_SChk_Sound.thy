@@ -560,6 +560,28 @@ proof -
   qed
 qed
 
+lemma s_rule_lhs_sound:
+  assumes r: "s_rule_lhs k \<Gamma> c us ps mj l = yes" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "sem M \<sigma> \<rho> (tApps (tConst c us) (ps @ [mj])) = sem M \<sigma> \<rho> l"
+proof (cases "tspine l")
+  case (Pair h las)
+  show ?thesis
+  proof (cases "h = tConst c us \<and> las \<noteq> [] \<and> butlast las = ps")
+    case True
+    with r Pair have "k (RDefeq \<Gamma> mj (last las)) = yes" by (simp add: s_rule_lhs_def)
+    from K_defeq[OF this cx] have "sem M \<sigma> \<rho> mj = sem M \<sigma> \<rho> (last las)" .
+    moreover from True have "las = ps @ [last las]" by (metis append_butlast_last_id)
+    ultimately show ?thesis
+      using tspine_eq[OF Pair] True by (metis (no_types, lifting) sem_tApps foldl_Cons foldl_Nil
+          foldl_append list.simps(8) list.simps(9) map_append)
+  next
+    case False
+    with r Pair have "k (RDefeq \<Gamma> (tApps (tConst c us) (ps @ [mj])) l) = yes"
+      by (simp add: s_rule_lhs_def)
+    from K_defeq[OF this cx] show ?thesis .
+  qed
+qed
+
 lemma s_rule_red_sound:
   assumes r: "s_rule_red C k \<Gamma> c us as = Some (PTm t)" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> t"
@@ -571,7 +593,7 @@ proof -
       and sp: "s_spine k \<Gamma> (tInstL psE us tyE) (take n as @ drop np cargs) = yes"
       and fo: "tforalls (take n as @ drop np cargs) (tInstL psE us tyE) = Some body"
       and es: "eq_sides body = Some (l, t)"
-      and de: "k (RDefeq \<Gamma> (tApps (tConst c us) (take n as @ [mj])) l) = yes"
+      and de: "s_rule_lhs k \<Gamma> c us (take n as) mj l = yes"
     unfolding s_rule_red_def
     by (auto split: option.splits prod.splits view.splits if_splits Option.bind_splits
         elim!: bindT_E)
@@ -579,7 +601,7 @@ proof -
     by (metis lessI take_Suc_conv_app_nth take_all order_refl)
   have "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> (tApps (tConst c us) (take n as @ [mj]))"
     using K_whnf[OF mj cx] by (subst as) (simp add: sem_tApps)
-  also have "\<dots> = sem M \<sigma> \<rho> l" by (rule K_defeq[OF de cx])
+  also have "\<dots> = sem M \<sigma> \<rho> l" by (rule s_rule_lhs_sound[OF de cx])
   also have "\<dots> = sem M \<sigma> \<rho> t"
   proof -
     from const_ok[OF E lus, of \<sigma> \<rho>]
@@ -1110,32 +1132,49 @@ qed simp
 
 subsection \<open>The step\<close>
 
-lemma s_step_sound: "s_step C k r = Some y \<Longrightarrow> sound_ans M r y"
+text \<open>An answer in the empty context holds in every context.\<close>
+lemma sound_ans_drop: "sound_ans M (req_drop r) y \<Longrightarrow> sound_ans M r y"
+  by (cases r; cases y) simp_all
+
+lemma s_dispatch_sound: "s_dispatch C k r = Some y \<Longrightarrow> sound_ans M r y"
 proof (cases r)
   case (RInfer \<Gamma> e)
-  assume "s_step C k r = Some y"
+  assume "s_dispatch C k r = Some y"
   with RInfer show ?thesis
-    by (cases y) (auto simp: s_step_def intro: s_infer_sound)
+    by (cases y) (auto simp: s_dispatch_def intro: s_infer_sound)
 next
   case (RSort \<Gamma> T)
-  assume "s_step C k r = Some y"
+  assume "s_dispatch C k r = Some y"
   with RSort show ?thesis
-    by (cases y) (auto simp: s_step_def intro: s_sort_sound)
+    by (cases y) (auto simp: s_dispatch_def intro: s_sort_sound)
 next
   case (RDefeq \<Gamma> a b)
-  assume "s_step C k r = Some y"
+  assume "s_dispatch C k r = Some y"
   with RDefeq show ?thesis
-    by (cases y) (auto simp: s_step_def intro: s_defeq_sound)
+    by (cases y) (auto simp: s_dispatch_def intro: s_defeq_sound)
 next
   case (RWhnf d \<Gamma> e)
-  assume "s_step C k r = Some y"
+  assume "s_dispatch C k r = Some y"
   with RWhnf show ?thesis
-    by (cases y) (auto simp: s_step_def intro: s_whnf_sound)
+    by (cases y) (auto simp: s_dispatch_def intro: s_whnf_sound)
 next
   case (RNat \<Gamma> e)
-  assume "s_step C k r = Some y"
+  assume "s_dispatch C k r = Some y"
   with RNat show ?thesis
-    by (cases y) (auto simp: s_step_def intro: s_nat_sound)
+    by (cases y) (auto simp: s_dispatch_def intro: s_nat_sound)
+qed
+
+lemma s_step_sound: "s_step C k r = Some y \<Longrightarrow> sound_ans M r y"
+proof (cases "req_closed r")
+  case True
+  assume "s_step C k r = Some y"
+  with True have "k (req_drop r) = Some y" by (simp add: s_step_def)
+  from sound_ans_drop[OF K[OF this]] show ?thesis .
+next
+  case False
+  assume "s_step C k r = Some y"
+  with False have "s_dispatch C k r = Some y" by (simp add: s_step_def)
+  then show ?thesis by (rule s_dispatch_sound)
 qed
 
 end
