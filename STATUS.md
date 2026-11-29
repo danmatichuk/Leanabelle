@@ -333,6 +333,14 @@ result.
     component, so the sessions of a checkout are seen only where a build passes it with
     `-d`; with `CIC_HEAPS=<dir>`, a build writes its heaps there and reads the usual ones
     (`isabelle-component/etc/settings`).
+  - Search and certification can disagree: a batch is searched against all candidates before
+    it, and certified against what was kept. When a kept candidate does not check where it is
+    certified, it is left out and the module's batches are committed again (seen once:
+    `Quotient.lift₂`, `Quotient.liftOn₂`, `Quotient.rel`; the cause is not known yet).
+  - The chain now: 34 modules, 6,312 declarations with proofs, 5:37 in full mode by the plans
+    (29 November 2026). `Init.Prelude` 1,925 kept (297 left out, nearly all syntax machinery:
+    `Lean.Syntax`, `ParserDescr`, `Macro`), `Init.Core` 1,086 (70), `List.Basic` 712 (36),
+    `GetElem` 53 (69), `Char.Basic` 26 (4: `toLower`, `toUpper` time out).
   - Not done: a faster way past declarations that time out; the modules that were skipped
     (notation, tactics, `List`, ...).
   - Findings on the way: a reflected constant is still translated by the code generator unless
