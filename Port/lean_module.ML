@@ -74,8 +74,20 @@
     load_plan b path plan: the same with a plan, a file that lists the declarations to keep.
     If the file is there, the search is skipped: only the listed declarations are compiled, and
     they are certified as before, so a plan cannot make anything wrong hold; if they do not
-    check, that is an error, and the plan has to be deleted to search again. If the file is not
-    there, the search is done and the plan is written.
+    check, that is an error, and the module has to be searched again. If the file is not
+    there, or with lean_search (isabelle build -c -o lean_search Lean_Init), the search is done
+    and the plan is written; where there is one already, beside it as <plan>.new, which then
+    replaces it (a plan must not change while the theory that declares it is loaded).
+
+    The commands, as the theories of the chain use them:
+
+      lean_plan "../plans/Init.Prelude.plan"
+      lean_module "../export/mod/Init.Prelude.sexp"
+
+    lean_module loads the module file as load_plan does, named after the file (Init_Prelude),
+    by the plan of the lean_plan before it if there is one, and with a search otherwise. Both
+    are load commands: their files are files of the theory, so that a new export or plan
+    rebuilds what loads it. A module without a plan has no lean_plan until its plan is written.
 
     current ctxt: the chain so far.
 *)
@@ -164,6 +176,14 @@ val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<clo
 (*Without proofs: keep every declaration, also internal ones that nothing public refers to
   (for the dependencies of a cone, lean/ConeExport.lean).*)
 val keep_all = Attrib.setup_config_bool \<^binding>\<open>lean_keep_all\<close> (K false);
+
+(*Search also where there is a plan, and write it anew (the default is the system option of the
+  same name, for a whole build: isabelle build -c -o lean_search Lean_Init).*)
+val search_anew =
+  Attrib.setup_option_bool (\<^system_option>\<open>lean_search\<close>, \<^here>);
+
+(*Where lean_module writes the plan of a module that has none, relative to the theory.*)
+val plan_dir = Attrib.setup_config_string \<^binding>\<open>lean_plan_dir\<close> (K "../plans");
 
 (*By a plan there is no search, whose evaluations the batch size bounds: the batches, and so
   the links of the chain, are of this size then (each link costs definitions and theorems).*)
@@ -1460,18 +1480,24 @@ fun process name skip search seconds batches st =
 
 (* a module *)
 
-fun gen_load plan b path lthy0 =
+(*plan: the path of the plan, with its lines where the theory declares it (lean_plan)*)
+fun gen_load (plan: (string * string list option) option) b path lthy0 =
   let
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
     val skip = Config.get lthy0 skip_proofs;
     (*with a plan that is there: only what it lists, and no search; without proofs, the plan
       of the full mode if there is one, and one of its own otherwise*)
-    val full_path = Option.map (fn p => Path.append master (Path.explode p)) plan;
+    val full_path = Option.map (fn (p, _) => Path.append master (Path.explode p)) plan;
+    val full_lines =
+      (case (plan, full_path) of
+        (SOME (_, SOME lines), _) => SOME lines
+      | (_, SOME p) => if File.exists p then SOME (File.read_lines p) else NONE
+      | _ => NONE);
     (*Without proofs and with a plan of the full mode, everything it lists is taken, as
       statements: the environment then has the same constants as in the full mode, also the
       ones that only proofs refer to, and a later module can be loaded with its proofs.*)
-    val by_full_plan = (case full_path of SOME p => File.exists p | NONE => false);
+    val by_full_plan = is_some full_lines;
     val all_cands =
       candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
       |> skip ? (if by_full_plan then no_proofs else statements (Config.get lthy0 keep_all));
@@ -1479,11 +1505,16 @@ fun gen_load plan b path lthy0 =
       (case full_path of
         SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p
       | NONE => NONE);
+    val plan_lines =
+      if by_full_plan then full_lines
+      else
+        (case plan_path of
+          SOME p => if File.exists p then SOME (File.read_lines p) else NONE
+        | NONE => NONE);
+    (*without proofs the plan of the full mode is not searched anew: it is not this mode's*)
     val planned =
-      (case plan_path of
-        SOME p =>
-          if File.exists p then SOME (Symtab.make_set (File.read_lines p)) else NONE
-      | NONE => NONE);
+      if not (Config.get lthy0 search_anew) orelse (skip andalso by_full_plan)
+      then Option.map Symtab.make_set plan_lines else NONE;
     val search = is_none planned;
     val cands =
       (case planned of
@@ -1537,17 +1568,23 @@ fun gen_load plan b path lthy0 =
       else if null left andalso null too_large then ()
       else
         error ("Lean_Module: the plan lists declarations that do not check: " ^
-          commas (too_large @ rev left) ^ "\nDelete " ^ Path.print (the plan_path) ^
-          " to search again.");
+          commas (too_large @ rev left) ^ "\nSearch again (lean_search) to write " ^
+          Path.print (the plan_path) ^ " anew.");
     val left = too_large @ rev left;
-    (*a new plan: what was kept*)
+    (*a new plan: what was kept. A plan that is there is a dependency of the theory
+      (external_file), which must not change while the theory is loaded: the new one is written
+      beside it (<plan>.new), to replace it after the build.*)
     val _ =
       (case (search, plan_path) of
         (true, SOME p) =>
-          let val gone = Symtab.make_set left in
+          let
+            val gone = Symtab.make_set left;
+            val target = if File.exists p then Path.ext "new" p else p;
+          in
             Isabelle_System.make_directory (Path.dir p);
-            File.write_list p
-              (map (suffix "\n") (filter_out (Symtab.defined gone) (map cand_name cands)))
+            File.write_list target
+              (map (suffix "\n") (filter_out (Symtab.defined gone) (map cand_name cands)));
+            if target = p then () else log lthy0 ("  new plan: " ^ Path.implode target)
           end
       | _ => ());
     val summary =
@@ -1668,6 +1705,60 @@ fun time_check path cname ctxt =
   end;
 
 fun load b path = gen_load NONE b path;
-fun load_plan b path plan = gen_load (SOME plan) b path;
+fun load_plan b path plan = gen_load (SOME (plan, NONE)) b path;
+
+
+(* the commands: modules and plans as files of the theory *)
+
+(*The plan declared for the next module (lean_plan): its path and lines.*)
+structure Pending_Plan = Theory_Data
+(
+  type T = (string * string list) option
+  val empty = NONE
+  fun merge (a, _) = a
+);
+
+(*lean_plan "p": the plan of the next lean_module. The file is one of the theory's (a load
+  command), so that a change to it is a change to the theory.*)
+val _ =
+  Outer_Syntax.local_theory \<^command_keyword>\<open>lean_plan\<close> "the plan for the next Lean module"
+    (Resources.parse_file >> (fn get_file => fn lthy =>
+      let val {src_path, lines, ...}: Token.file = get_file (Proof_Context.theory_of lthy) in
+        lthy |> Local_Theory.background_theory
+          (Pending_Plan.put (SOME (Path.implode src_path, lines)))
+      end));
+
+(*lean_module "m.sexp": the module file m.sexp as the next links of the chain, named m (with
+  dots as underscores), by the plan declared before it if there is one; the file is one of the
+  theory's, as for lean_plan.*)
+val _ =
+  Outer_Syntax.local_theory \<^command_keyword>\<open>lean_module\<close> "load a Lean module into the chain"
+    (Resources.parse_file >> (fn get_file => fn lthy =>
+      let
+        val thy = Proof_Context.theory_of lthy;
+        val {src_path, ...}: Token.file = get_file thy;
+        val name =
+          String.translate (fn #"." => "_" | c => String.str c)
+            (Path.implode (Path.base (#1 (Path.split_ext src_path))));
+        (*without a declared plan: the new plan goes to the plan directory; one that is there
+          already has to be declared*)
+        val plan =
+          (case Pending_Plan.get thy of
+            SOME (p, lines) => SOME (p, SOME lines)
+          | NONE =>
+              let
+                val p = Path.implode (Path.append (Path.explode (Config.get lthy plan_dir))
+                  (Path.basic (Path.implode (Path.base (#1 (Path.split_ext src_path))) ^ ".plan")));
+                val full = Path.append (Resources.master_directory thy) (Path.explode p);
+              in
+                if File.exists full then
+                  error ("Lean module " ^ name ^ ": there is a plan " ^ p ^ "; declare it (lean_plan)")
+                else SOME (p, NONE)
+              end);
+      in
+        lthy
+        |> Local_Theory.background_theory (Pending_Plan.put NONE)
+        |> gen_load plan (Binding.name name) (Path.implode src_path)
+      end));
 
 end;

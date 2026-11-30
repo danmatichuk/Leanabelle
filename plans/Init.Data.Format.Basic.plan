@@ -4,7 +4,11 @@ Std.Format.FlattenBehavior.fill
 Std.Format.FlattenBehavior.rec
 ImplAux.Sel.Std.Format
 ImplAux.Label.Std.Format
+ImplAux.ISel.Std.Format
+ImplAux.Sig.Std.Format
 ImplAux.Arity.Std.Format
+ImplAux.Out.Std.Format
+ImplAux.Inp.Std.Format
 Std.Format
 Std.Format.nil
 Std.Format.line

@@ -533,6 +533,24 @@ result.
     side is compared with the term argument by argument where they differ (it was the major
     premise only). The loader's `rule_of` counts the leading arguments that are bound
     variables. Soundness: one new lemma (`s_eqs_sound`); the chain is unchanged.
+  - `implFamily` in place of `implMultiRec` (removed, with the trees of a fixed number of
+    children in `ImplRose.lean`): `Lean.Name`, `Lean.ParserDescr`, `Std.Format`, `Lean.RArray`,
+    `Nat.Internal.Linear.Expr` now by families. Not `List`: the trees of the implementation have
+    lists of children, so `List` by them is circular; tried, every module of the chain then
+    searched into its time limits, since everything on lists was left out. `List` stays with
+    `implLinearRec`, which takes nothing else now; `Lean.Syntax` with `implNested`. The chain
+    searched again keeps the same 13,130 declarations (apart from the constants of the
+    recipes); 13,412 with them, by the plans 1:29 (8 threads), as before within the noise.
+  - Module files and plans as files of their theories: the chain loads a module by
+    `lean_plan "…/X.plan"` and `lean_module "…/X.sexp"` (`CIC_Module.thy`, `lean_module.ML`),
+    load commands, so that the files are sources of the session and a new export or plan
+    rebuilds `Lean_Init` by itself (the 172 files are listed by `isabelle build -n -l`). A
+    module is named after its file (`Init_Prelude`). To search again:
+    `isabelle build -c -o lean_search Lean_Init`; a search writes `X.plan.new` beside a plan
+    that is there (a file of the theory must not change while it is loaded), which then
+    replaces it. A module without a plan has no `lean_plan` until its plan is written (to
+    `lean_plan_dir`, default `../plans`). The survey and the tests still use the ML functions
+    (`load`, `load_plan`).
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -595,8 +613,9 @@ this size fails without a message; evaluation that generates code dynamically wo
 - The setup for an export that uses these operations takes about a minute, of which 25 s is
   porting the constants and their theorems.
 - The bridge handles only constants without universe parameters.
-- The test theories read their export without Isabelle tracking the file:
-  after a new export, the theory has to be edited to be re-run.
+- The test theories and the survey read their exports and plans without Isabelle tracking the
+  files (the chain does, by `lean_plan` and `lean_module`): after a new export, the theory has
+  to be edited to be re-run.
 - The module data in the generated code comes from a table filled by the loader (`Lean_Blob`),
   which is trusted; a check that the table agrees with the file, or a verified reading of the
   file, would remove that.
@@ -627,6 +646,5 @@ operations of `Nat`.
      rest definitions and theorems.
 
 3. **Recursive data types**
-   - One recipe for all of them: whether `implFamily` can replace `implLinearRec` and
-     `implMultiRec` (results and time on the chain), and nesting through any container by
-     families.
+   - Nesting through any container (`Option I`, `List (Nat × I)`) by families, in place of
+     `implNested`, which takes only `List I` and `Array I`.

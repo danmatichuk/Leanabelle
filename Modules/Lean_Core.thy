@@ -9,10 +9,15 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Coe\<close> "../export/mod/Init.Coe.sexp" "../plans/Init.Coe.plan"\<close>
-local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Notation\<close> "../export/mod/Init.Notation.sexp" "../plans/Init.Notation.plan"\<close>
-local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Tactics\<close> "../export/mod/Init.Tactics.sexp" "../plans/Init.Tactics.plan"\<close>
-local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_SizeOf\<close> "../export/mod/Init.SizeOf.sexp" "../plans/Init.SizeOf.plan"\<close>
-local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Core\<close> "../export/mod/Init.Core.sexp" "../plans/Init.Core.plan"\<close>
+lean_plan "../plans/Init.Coe.plan"
+lean_module "../export/mod/Init.Coe.sexp"
+lean_plan "../plans/Init.Notation.plan"
+lean_module "../export/mod/Init.Notation.sexp"
+lean_plan "../plans/Init.Tactics.plan"
+lean_module "../export/mod/Init.Tactics.sexp"
+lean_plan "../plans/Init.SizeOf.plan"
+lean_module "../export/mod/Init.SizeOf.sexp"
+lean_plan "../plans/Init.Core.plan"
+lean_module "../export/mod/Init.Core.sexp"
 
 end

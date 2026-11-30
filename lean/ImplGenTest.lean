@@ -38,18 +38,46 @@ inductive Tr2 where
   | a : Array Tr2 → Tr2
   | b : String → Array Tr2 → Tr2
 
-/- Several recursive fields in a constructor (`ImplGen.implMultiRec`): with a parameter, the
-   recursive fields not last and not adjacent; and `Lean.ParserDescr`, `Std.Format`. -/
+/- Families (`ImplGen.implFamily`): several recursive fields in a constructor, with a parameter,
+   the recursive fields not last and not adjacent; an indexed family with an index that depends
+   on another; a mutual group; a mutual indexed group; and `Lean.ParserDescr`, `Std.Format`,
+   `Lean.Name`, and from `Std` `BVExpr` (indexed) and `DTreeMap.Internal.Impl` (in
+   `Type (max u v)`). -/
 inductive Bin (α : Type u) where
   | tip : Bin α
   | one : α → Bin α → Bin α
   | br : Bin α → Nat → Bin α → α → Bin α
   | three : Bin α → Bin α → Bin α → Bin α
 
+inductive Vec (α : Type u) : Nat → Type u
+  | nil : Vec α 0
+  | cons {n : Nat} : α → Vec α n → Vec α (n + 1)
+
+inductive Fin2 : Nat → Type
+  | fz {n : Nat} : Fin2 (n + 1)
+  | fs {n : Nat} : Fin2 n → Fin2 (n + 1)
+
+mutual
+inductive Ev : Type
+  | zero : Ev
+  | succ : Od → Ev
+inductive Od : Type
+  | succ : Ev → Od
+end
+
+mutual
+inductive FA : Nat → Type
+  | a0 : FA 0
+  | a1 {n : Nat} : FB n → FA (n + 1)
+inductive FB : Nat → Type
+  | b {n : Nat} : FA n → FA n → FB n
+end
+
 run_meta do
-  for n in [``Bin, ``Lean.ParserDescr, ``Std.Format] do
-    unless ← ImplGen.isMultiRec n do throwError "not a type with several recursive fields: {n}"
-    ImplGen.implMultiRec n
+  for n in [``Bin, ``Vec, ``Fin2, ``Ev, ``FA, ``Lean.ParserDescr, ``Std.Format, ``Lean.Name,
+      ``Std.Tactic.BVDecide.BVExpr, ``Std.DTreeMap.Internal.Impl] do
+    unless ← ImplGen.isFamily n do throwError "not a family of that kind: {n}"
+    ImplGen.implFamily n
 
 run_meta do
   for n in [``Tr, ``Tr2, ``Lean.Syntax] do

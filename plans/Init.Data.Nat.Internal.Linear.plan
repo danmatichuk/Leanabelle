@@ -2,7 +2,11 @@ Nat.Internal.Linear.Context
 Nat.Internal.Linear.Var
 ImplAux.Sel.Nat.Internal.Linear.Expr
 ImplAux.Label.Nat.Internal.Linear.Expr
+ImplAux.ISel.Nat.Internal.Linear.Expr
+ImplAux.Sig.Nat.Internal.Linear.Expr
 ImplAux.Arity.Nat.Internal.Linear.Expr
+ImplAux.Out.Nat.Internal.Linear.Expr
+ImplAux.Inp.Nat.Internal.Linear.Expr
 Nat.Internal.Linear.Expr
 Nat.Internal.Linear.Expr.num
 Nat.Internal.Linear.Expr.var

@@ -67,6 +67,12 @@ def generate (ns : Array Name) : MetaM Unit := do
         catch e =>
           setEnv env
           IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
+      else if ← ImplGen.isFamily n then
+        let env ← getEnv
+        try ImplGen.implFamily n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
       else if ← ImplGen.isLinearRec n then
         let env ← getEnv
         try ImplGen.implLinearRec n
@@ -76,18 +82,6 @@ def generate (ns : Array Name) : MetaM Unit := do
       else if ← ImplGen.isNestedTree n then
         let env ← getEnv
         try ImplGen.implNested n
-        catch e =>
-          setEnv env
-          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
-      else if ← ImplGen.isMultiRec n then
-        let env ← getEnv
-        try ImplGen.implMultiRec n
-        catch e =>
-          setEnv env
-          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
-      else if ← ImplGen.isFamily n then
-        let env ← getEnv
-        try ImplGen.implFamily n
         catch e =>
           setEnv env
           IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"

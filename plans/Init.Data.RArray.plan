@@ -1,6 +1,10 @@
 ImplAux.Sel.Lean.RArray
 ImplAux.Label.Lean.RArray
+ImplAux.ISel.Lean.RArray
+ImplAux.Sig.Lean.RArray
 ImplAux.Arity.Lean.RArray
+ImplAux.Out.Lean.RArray
+ImplAux.Inp.Lean.RArray
 Lean.RArray
 Lean.RArray.leaf
 Lean.RArray.branch

@@ -405,15 +405,11 @@ theorem rec_node (n : N) (cs : List (Rose L N)) : rec M lf nd (node n cs) = nd n
 
 end
 
-/-! Trees whose nodes have a fixed number of children
+/-! Lists taken apart by their length, and propositions about the children of a node
 
-For the implementations of types with constructors that have several recursive fields
-(`ImplGen.implMultiRec`, for example `Lean.ParserDescr`): every constructor is a node, whose label
-`n : N` holds the number of the constructor and its other fields, and whose children are the
-recursive fields. `ar n` is the number of recursive fields. The implementation is the subtype of
-the trees in which every node has that many children (`Wf`), and no leaves. The recursor is
-`rec` at the predicate that the motive holds of every such tree (`recW`); at a node, the list of
-children is taken apart by its length (`caseNil`, `caseCons`). -/
+For the implementations of families of types (`ImplGen.implFamily`): a node's children are taken
+apart by the length of the list (`caseNil`, `caseCons`), and what holds of every child is a
+conjunction (`AllB`). -/
 
 def len {α : Type u} (l : List α) : Nat :=
   @List.rec _ (fun _ => Nat) Nat.zero (fun _ _ r => Nat.succ r) l
@@ -440,50 +436,6 @@ def AllB (cs : List (Rose L N)) : Below (fun _ => Prop) cs → Prop :=
   @List.rec _ (fun cs => Below (fun _ => Prop) cs → Prop) (fun _ => True) (fun _ _ r b => And b.1 (r b.2)) cs
 
 def lfW (l : L) : Prop := False
-
-def ndW (ar : N → Nat) (n : N) (cs : List (Rose L N)) (b : Below (fun _ => Prop) cs) : Prop :=
-  And (len cs = ar n) (AllB cs b)
-
-/-- Every node has as many children as its label says, and there are no leaves. -/
-def Wf (ar : N → Nat) (t : Rose L N) : Prop := rec (fun _ => Prop) lfW (ndW ar) t
-
-theorem wf_node (ar : N → Nat) (n : N) (cs : List (Rose L N)) :
-    Wf ar (node n cs) = And (len cs = ar n) (AllB cs (allRec (fun _ => Prop) lfW (ndW ar) cs)) :=
-  rec_node (fun _ => Prop) lfW (ndW ar) n cs
-
-theorem wf_len (ar : N → Nat) (n : N) (cs : List (Rose L N)) (h : Wf ar (node n cs)) : len cs = ar n :=
-  (cast (wf_node ar n cs) h).1
-
-theorem wf_kids (ar : N → Nat) (n : N) (cs : List (Rose L N)) (h : Wf ar (node n cs)) :
-    AllB cs (allRec (fun _ => Prop) lfW (ndW ar) cs) :=
-  (cast (wf_node ar n cs) h).2
-
-def Sub (ar : N → Nat) : Type u := Subtype (Wf (L := L) ar)
-
-theorem allB_val (ar : N → Nat) (cs : List (Sub (L := L) ar)) :
-    AllB (lmap Subtype.val cs) (allRec (fun _ => Prop) lfW (ndW ar) (lmap Subtype.val cs)) :=
-  @List.rec _ (fun cs => AllB (lmap Subtype.val cs) (allRec (fun _ => Prop) lfW (ndW ar) (lmap Subtype.val cs)))
-    True.intro (fun c _ ih => And.intro c.2 ih) cs
-
-def mkNode (ar : N → Nat) (n : N) (cs : List (Sub (L := L) ar)) (h : len (lmap Subtype.val cs) = ar n) :
-    Sub (L := L) ar :=
-  ⟨node n (lmap Subtype.val cs), cast (Eq.symm (wf_node ar n _)) (And.intro h (allB_val ar cs))⟩
-
-/-- What the recursor gives at a tree: the motive at every proof that it is one of the subtype. -/
-def MW (ar : N → Nat) (M : Sub (L := L) ar → Sort v) (r : Rose L N) : Sort v := (h : Wf ar r) → M ⟨r, h⟩
-
-def lfR (ar : N → Nat) (M : Sub (L := L) ar → Sort v) (l : L) : MW ar M (leaf l) :=
-  fun h => False.elim h
-
-def recW (ar : N → Nat) (M : Sub (L := L) ar → Sort v)
-    (nd : (n : N) → (cs : List (Rose L N)) → Below (MW ar M) cs → MW ar M (node n cs)) (t : Sub ar) : M t :=
-  rec (MW ar M) (lfR ar M) nd t.1 t.2
-
-theorem recW_node (ar : N → Nat) (M : Sub (L := L) ar → Sort v)
-    (nd : (n : N) → (cs : List (Rose L N)) → Below (MW ar M) cs → MW ar M (node n cs))
-    (n : N) (cs : List (Rose L N)) (h : Wf ar (node n cs)) :
-    recW ar M nd ⟨node n cs, h⟩ = nd n cs (allRec (MW ar M) (lfR ar M) nd cs) h :=
-  congrArg (fun f => f h) (rec_node (MW ar M) (lfR ar M) nd n cs)
 
 /-! Families of types: indexed and mutual
 

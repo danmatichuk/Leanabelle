@@ -690,9 +690,13 @@ Nat.sub_lt_self
 _private.Init.Data.Nat.Lemmas.0.Nat.sub_lt_sub_iff_right._proof_1_1
 Nat.sub_lt_sub_iff_right
 Nat.sub_lt_succ
+_private.Init.Data.Nat.Lemmas.0.Nat.sub_max_sub_left._proof_1_1
+Nat.sub_max_sub_left
 _private.Init.Data.Nat.Lemmas.0.Nat.sub_max_sub_right.match_1_1
 Nat.sub_max_sub_right._f
 Nat.sub_max_sub_right
+_private.Init.Data.Nat.Lemmas.0.Nat.sub_min_sub_left._proof_1_1
+Nat.sub_min_sub_left
 _private.Init.Data.Nat.Lemmas.0.Nat.sub_min_sub_right.match_1_1
 Nat.sub_min_sub_right._f
 Nat.sub_min_sub_right
@@ -759,7 +763,3 @@ _private.Init.Data.Nat.Lemmas.0.Nat.anyLTTR.loop.eq_def
 _private.Init.Data.Nat.Lemmas.0.Nat.mul_le_add_right._simp_1_3
 _private.Init.Data.Nat.Lemmas.0.Nat.pow_pred_mul._simp_1_1
 _private.Init.Data.Nat.Lemmas.0.Nat.two_pow_pred_mul_two._simp_1_1
-_private.Init.Data.Nat.Lemmas.0.Nat.sub_max_sub_left._proof_1_1
-Nat.sub_max_sub_left
-_private.Init.Data.Nat.Lemmas.0.Nat.sub_min_sub_left._proof_1_1
-Nat.sub_min_sub_left

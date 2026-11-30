@@ -1,5 +1,6 @@
 theory CIC_Module
   imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port CIC_PEmpty_Port Code_Senv_Wire
+  keywords "lean_plan" "lean_module" :: thy_load
 begin
 
 text \<open>Lean modules as a chain of environments, each compiled once (\<open>lean_module.ML\<close>).\<close>
