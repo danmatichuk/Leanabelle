@@ -1,5 +1,5 @@
 theory Lean_Targets
-  imports Lean_Data
+  imports Lean_Lemmas
 begin
 
 text \<open>

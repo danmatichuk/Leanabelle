@@ -1,0 +1,5 @@
+Nat.instIsLinearOrder
+_private.Init.Data.Nat.Order.0.Nat.instLawfulOrderLT._simp_1
+Nat.instLawfulOrderLT
+Nat.instLawfulOrderMax
+Nat.instLawfulOrderMin

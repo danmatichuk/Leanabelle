@@ -1,0 +1,17 @@
+Lean.Parser.Category.rcasesPat
+Lean.Parser.Category.rintroPat
+Lean.Parser.Tactic.rcasesPatMed
+Lean.Parser.Tactic.obtain
+Lean.Parser.Tactic.rcasesPatLo
+Lean.Parser.Tactic.rcases
+Lean.Parser.Tactic.rcasesPat.clear
+Lean.Parser.Tactic.rcasesPat.explicit
+Lean.Parser.Tactic.rcasesPat.ignore
+Lean.Parser.Tactic.rcasesPat.one
+Lean.Parser.Tactic.rcasesPat.paren
+Lean.Parser.Tactic.rcasesPat.quot
+Lean.Parser.Tactic.rcasesPat.tuple
+Lean.Parser.Tactic.rintro
+Lean.Parser.Tactic.rintroPat.binder
+Lean.Parser.Tactic.rintroPat.one
+Lean.Parser.Tactic.rintroPat.quot

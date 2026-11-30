@@ -1,0 +1,7 @@
+Lean.Omega.Decidable.and_not_of_not_imp
+Lean.Omega.Decidable.not_iff_iff_and_not_or_not_and
+Lean.Omega.Decidable.and_not_or_not_and_of_not_iff
+Lean.Omega.Decidable.and_or_not_and_not_of_iff
+Lean.Omega.Decidable.or_not_not_of_not_and
+Lean.Omega.and_not_not_of_not_or
+Lean.Omega.ite_disjunction

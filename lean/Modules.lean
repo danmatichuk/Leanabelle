@@ -153,7 +153,7 @@ partial def foreignDeps (env : Environment) (inChain : Name → Bool) (skip : Na
   return acc
 
 /-- The modules of the chain: what these import, and they themselves. -/
-def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Ops]
+def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Init.Data.Nat.Lemmas, `Ops]
 
 /-- Modules that come last, without what they import: they import the tools used here. -/
 def last : List Name := [`Targets]

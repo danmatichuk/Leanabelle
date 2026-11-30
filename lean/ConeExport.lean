@@ -20,6 +20,7 @@ top of it with proofs, as a module of the chain would be:
 
   LEAN_PATH=. lean -o ConeExport.olean ConeExport.lean
   then, in a file that imports it:  #port_cone "C:/…/base.sexp" "C:/…/target.sexp" Name
+  (a name can also be given as a string, for private names: "_private.M.0.c")
 -/
 import Modules
 open Lean Meta Elab Command
@@ -75,17 +76,24 @@ partial def coneWithEqs (env : Environment) (roots : List Name) : List Name × N
 
 end Modules
 
-syntax "#port_cone " str str ident+ : command
+/-- A name written as a string, `a.b.0.c`: a component of digits is a number (private names). -/
+def Modules.nameOfString (s : String) : Name :=
+  (s.splitOn ".").foldl (init := .anonymous) fun n c =>
+    if !c.isEmpty && c.all Char.isDigit then .num n c.toNat! else .str n c
+
+syntax "#port_cone " str str (ident <|> str)+ : command
 
 elab_rules : command
-  | `(#port_cone $base:str $target:str $ids:ident*) => do
+  | `(#port_cone $base:str $target:str $ids*) => do
     let env0 ← getEnv
     -- the implementations, module by module, as for the chain
     for m in Modules.chain env0 do
       liftTermElabM <| Modules.generate (Modules.moduleConsts env0 m)
     let env ← getEnv
-    let roots ← ids.toList.mapM fun (id : TSyntax `ident) =>
-      liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
+    let roots ← ids.toList.mapM fun id =>
+      match id.raw.isStrLit? with
+      | some s => pure (Modules.nameOfString s)
+      | none => liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
     -- an inductive type is written with its constructors and recursor, which are checked too
     -- and a constant with an implementation is written with it (`Impl.c`), as in the chain
     let members := (roots.flatMap fun n =>

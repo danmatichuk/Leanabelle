@@ -480,6 +480,13 @@ result.
     was then thrown away), now 0.1 s. `Init.Prelude` by its plan 40 s to 22 s; the chain by its
     plans 3:44 to 1:27 (`Lean_Init`, 8 threads), modules 212 s to 78 s in all. Still on the
     full checker: `ok_ax`, `defn_expr` and the porting evaluations, in about 12 links.
+  - `Init.Data.Nat.Lemmas` as a further root (`Modules/Lean_Lemmas.thy`): 29 modules more
+    (`Bool`, `Int` with its order and division, the order classes, `gcd`, `omega`), all
+    complete but `Init.Data.Nat.Lemmas` (761 of 765). The chain: 13,381 declarations; 3:03
+    with the new ones searched (24 threads). Left out: `Nat.sub_max_sub_left` and
+    `Nat.sub_min_sub_left` with their auxiliary proofs, made by `omega`: 2.3 million nodes
+    unshared (9,000 shared), above `lean_max_size`; with the limit raised they check, in about
+    36 s for the two.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
