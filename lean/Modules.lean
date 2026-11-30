@@ -196,7 +196,8 @@ partial def foreignDeps (env : Environment) (inChain : Name → Bool) (skip : Na
 
 /-- The modules of the chain: what these import, and they themselves. -/
 def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Init.Data.Nat.Lemmas,
-  `Init.Data.List.Lemmas, `Init.Data.Array.Lemmas, `Init.Data.Int.DivMod.Lemmas, `Init.Data.Fin.Lemmas, `Ops]
+  `Init.Data.List.Lemmas, `Init.Data.Array.Lemmas, `Init.Data.Int.DivMod.Lemmas, `Init.Data.Fin.Lemmas,
+  `Init.Data.UInt.Basic, `Init.Data.List.Sort.Lemmas, `Init.Data.Vector.Lemmas, `Ops]
 
 /-- Modules that come last, without what they import: they import the tools used here. -/
 def last : List Name := [`Targets]

@@ -1,5 +1,5 @@
 theory Lean_Targets
-  imports Lean_Array
+  imports Lean_Vector
 begin
 
 text \<open>
@@ -11,9 +11,7 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-lean_plan "../plans/Ops.plan"
 lean_module "../export/mod/Ops.sexp"
-lean_plan "../plans/Targets.plan"
 lean_module "../export/mod/Targets.sexp"
 
 text \<open>The connectives of the chain, and its operations of \<open>Nat\<close> as those of HOL.\<close>

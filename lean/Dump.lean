@@ -89,8 +89,10 @@ where
     | .mdata _ b | .proj _ _ b => go b s
     | _ => s
 
+/-- The size of the declaration, and of its statement alone (the first term): for loading it by
+    its statement, without its proof. -/
 def emitSize (n : Name) (es : List Expr) : M Unit :=
-  emit s!"(size {nm n} {sharedSize es})"
+  emit s!"(size {nm n} {sharedSize es} {sharedSize (es.take 1)})"
 
 partial def dumpExpr (e : Expr) : M Nat := do
   if let .mdata _ e := e then return ← dumpExpr e

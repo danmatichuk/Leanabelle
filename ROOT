@@ -11,14 +11,13 @@
 
 session CIC_Base in Base = HOL +
   description "
-    The type theory, an executable type checker with its soundness proof, the set-theoretic
-    semantics, and the semantic checker with its soundness proof.
+    The type theory, the set-theoretic semantics, and the semantic checker with its soundness
+    proof and the setup to run it as generated code on environments read from Lean.
   "
   sessions
     "HOL-Library"
     ZFC_in_HOL
   theories
-    CIC_Incr
     CIC_SRun
 
 session CIC_Model in Model = CIC_Base +
@@ -73,8 +72,6 @@ session CIC_Tests in Tests = CIC_Port +
     Exported Lean environments, checked and ported.
   "
   theories
-    Test_Exec
-    Test_Init1
     Test_Cases
     Port_Thm
     Test_AddComm

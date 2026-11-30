@@ -11,13 +11,12 @@ result.
 ### What works
 
 - **Type theory** (`CIC.thy`): Lean 4's kernel rules as an inductive definition in HOL.
-- **First checker** (`CIC_Exec*`, `CIC_Incr.thy`): executable, with K-rule and structure eta,
-  proved sound relative to the assumption `well_behaved` (subject reduction and unique typing; the
-  latter is an open conjecture for Lean). It checks 185 of 185 declarations from the start of
-  Lean's `Init`, and rejects all 17 negative tests.
-- **Semantic checker** (`CIC_SChk.thy`, `CIC_SChk_Sound.thy`): a second checker proved sound
-  directly against a set-theoretic model, with no metatheory assumption. Recursor steps are built
-  in for `Nat.rec` and `Eq.rec` only.
+- **Semantic checker** (`CIC_SChk.thy`, `CIC_SChk_Sound.thy`): the checker, proved sound directly
+  against a set-theoretic model, with no metatheory assumption; run as generated code on
+  environments read from Lean (`CIC_SRun.thy`, `CIC_Import.thy`). The first checker, proved sound
+  relative to an assumption on the metatheory (`CIC_Exec*`, `CIC_Run`, `CIC_Incr`, with the
+  declarative checker `CIC_Check`), has been retired; its tests of positive and negative cases
+  (`Test_Cases`) now run on this one.
 - **Model** (`CIC_Model.thy`, `CIC_Struct.thy`, `CIC_Model_Ext.thy`, `CIC_Struct_Ext.thy`,
   `CIC_Port.thy`): `Nat` and `Eq` are interpreted by hand. On top of them, an environment is
   extended one item at a time, and each step keeps the model valid:
@@ -619,14 +618,28 @@ result.
       limits for them are gone. Batches of 10,000 by the plans (1:32 for the base then, against
       1:42 at 40,000 and 1:33 at 5,000) and 2,500 in a search; a search of the second step
       took 3:06 against 5:01 before.
+  - Two more steps, both complete: `Init.Data.UInt.Basic` (5 modules), and
+    `Init.Data.List.Sort.Lemmas` with `Init.Data.Vector.Lemmas` (48): 197 modules, 28,158
+    declarations. `Init.WFExtrinsicFix` has one theorem that takes about 80 s (past the time
+    limit of a search; not a loop).
+  - No plans: a module is checked in full, and a declaration that does not check ends the build
+    with its name (`lean_module` without `lean_plan`); a search (`lean_search`) is only on
+    request. Without proofs, every declaration is taken as a statement. The export writes the
+    size of a statement alone too, for that.
+  - The cache of requests compares keys in two stages (`CIC_SRun`, `SMemo.memo_by`): by their
+    parts, with the terms compared as objects in memory, against every key an entry was found
+    with; then by structure, after which the key is added to the entry. `lean_memo_pointer`
+    leaves the second stage out for chosen kinds of request. `Init.WFExtrinsicFix` alone:
+    63.5 s against 79.5 s; the whole chain with proofs, though, 7:53 against 7:02 before (still
+    to be looked into).
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
     (16,000 bindings: 106 s).
 - **Sessions** (`ROOT`): the theories are in four directories, one session each, so that a
   change rebuilds only what lies above it.
-  - `Base/` (`CIC_Base`, image, about 50 s): type theory, both checkers with their soundness
-    proofs, the semantics.
+  - `Base/` (`CIC_Base`, image): type theory, the semantics, the checker with its soundness
+    proof, and reading environments from Lean.
   - `Model/` (`CIC_Model`, image, about 10 s): the model of an environment, built step by step.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).

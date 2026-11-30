@@ -9,7 +9,6 @@ text \<open>
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-lean_plan "../plans/Init.Prelude.plan"
 lean_module "../export/mod/Init.Prelude.sexp"
 
 end

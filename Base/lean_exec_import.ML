@@ -1,10 +1,9 @@
-(*  Importer and driver for the executable checker of CIC_Exec.thy.
+(*  Reading Lean kernel declarations dumped by lean/Dump.lean (S-expressions, read with the
+    SMT-LIB reader of HOL).
 
-    "import" reads Lean kernel declarations dumped by lean/Dump.lean (S-expressions, read with
-    the SMT-LIB reader of HOL) and defines a constant of type cenv, plus the list of
-    declarations to check. Every type, value and rule side gets its own constant.
-
-    "compile" generates code for the checker on that environment once; "check" then runs it,
+    "import" defines a constant of type cenv (CIC_Import.thy), plus the list of declarations to
+    check; every type, value and rule side gets its own constant. "register" and "check_decl"
+    run generated code for a checker registered on such an environment (Tests/Test_Port.thy),
     declaration by declaration, under a time limit.
 *)
 
@@ -23,17 +22,15 @@ sig
   val mk_name: string -> term
   val dest_name: term -> string
   val read_consts: Path.T -> const list
-  val read_consts_sized: Path.T -> const list * int Symtab.table
+  val read_consts_sized: Path.T -> const list * (int * int) Symtab.table
   val share_min: int Config.T
   val share: typ -> int -> (int -> binding * term) -> (binding * typ * term) list ->
     (binding * typ * term) list
   val import: binding -> Path.T -> local_theory -> local_theory
   val get: Proof.context -> string -> env
   val register: string -> (int -> bool) * (int -> bool) -> unit
-  val compile: Proof.context -> string -> unit
   datatype result = Ok | Failed of string | Timeout
   val check_decl: {seconds: int} -> string -> int -> result * Time.time
-  val check: Proof.context -> {seconds: int, verbose: bool} -> string -> string list
 end;
 
 structure Lean_Exec : LEAN_EXEC =
@@ -109,7 +106,8 @@ type raw =
   exprs: term Inttab.table,
   consts: const list,  (*reversed*)
   rhss: term Symtab.table,  (*right-hand sides of recursor rules, by rule key*)
-  sizes: int Symtab.table}  (*the sizes of declarations with sharing, as the exporter counts them*)
+  sizes: (int * int) Symtab.table}
+    (*the sizes of declarations with sharing, as the exporter counts them: all, and the statement*)
 
 fun rule_key (r, c) = r ^ "|" ^ c
 
@@ -180,9 +178,9 @@ fun read_item item ({levels, exprs, consts, rhss, sizes}: raw) : raw =
           val rhss' =
             fold (fn (c, _, rhs) => Symtab.update (rule_key (str n, c), rhs)) rules rhss
         in {levels = levels, exprs = exprs, consts = consts, rhss = rhss', sizes = sizes} end
-    | S [Sym "size", n, Num k] =>
+    | S [Sym "size", n, Num k, Num t] =>
         {levels = levels, exprs = exprs, consts = consts, rhss = rhss,
-         sizes = Symtab.update (str n, k) sizes}
+         sizes = Symtab.update (str n, (k, t)) sizes}
     | _ => bad "item" item)
   end
 
@@ -487,11 +485,6 @@ fun import b path lthy =
            HOLogic.mk_list declT (rev ds))))
     val (_, pending5) = define "_groups" groups_rhs pending4a
 
-    (*entry points for the generated code*)
-    val (_, pending6) = pending5
-      |> define "_type_ok" \<^Const>\<open>decl_type_ok for env_tm decls_tm\<close>
-      ||>> define "_value_ok" \<^Const>\<open>decl_value_ok for env_tm decls_tm\<close>
-
     val env: env = {name = name, term = env_tm, decls = decls_tm, consts = cs}
   in
     lthy
@@ -500,7 +493,7 @@ fun import b path lthy =
           (fn k =>
             let val b' = Binding.suffix_name ("_e" ^ string_of_int k) b
             in (b', Const (Sign.full_name thy0 b', exprT)) end)
-          (rev pending6)))
+          (rev pending5)))
     |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
       (fn phi => Data.map (Symtab.update (name,
         {name = name, term = Morphism.term phi env_tm, decls = Morphism.term phi decls_tm,
@@ -516,13 +509,6 @@ val compiled =
 
 fun register name fs = Synchronized.change compiled (Symtab.update (name, fs))
 
-(*the constants are only known now, so the code antiquotations are compiled from text*)
-fun compile ctxt name =
-  let val _ = get ctxt name in
-    ML_Context.eval_source_in (SOME ctxt) ML_Compiler.flags
-      (Input.string ("Lean_Exec.register " ^ ML_Syntax.print_string name ^
-        " (@{code " ^ name ^ "_type_ok}, @{code " ^ name ^ "_value_ok})"))
-  end
 
 
 (* running the checker *)
@@ -546,30 +532,5 @@ fun check_decl {seconds} name k =
         else Ok) ())
       handle Timeout.TIMEOUT _ => Timeout
   in (res, #elapsed (Timing.result start)) end
-
-(*all declarations in order; prints the failures, the slow ones (or all of them if verbose)
-  and a summary; returns the failures*)
-fun check ctxt {seconds, verbose} name =
-  let
-    val {consts, ...} = get ctxt name
-    val start = Timing.start ()
-    fun one (k, c: const) =
-      let
-        val (res, t) = check_decl {seconds = seconds} name k
-        val what =
-          (case res of
-            Ok => "ok"
-          | Failed part => "FAILED (" ^ part ^ ")"
-          | Timeout => "TIMEOUT")
-        val _ =
-          if verbose orelse res <> Ok orelse t >= Time.fromMilliseconds 100
-          then writeln (#name c ^ ": " ^ what ^ ", " ^ Time.toString t ^ "s") else ()
-      in (case res of Ok => NONE | _ => SOME (#name c)) end
-    val failed = map_filter one (map_index I consts)
-    val _ =
-      writeln (string_of_int (length consts - length failed) ^ " of " ^
-        string_of_int (length consts) ^ " declarations check (" ^
-        Time.toString (#elapsed (Timing.result start)) ^ "s)")
-  in failed end
 
 end;

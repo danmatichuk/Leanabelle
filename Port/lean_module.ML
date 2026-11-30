@@ -184,6 +184,17 @@ val keep_all = Attrib.setup_config_bool \<^binding>\<open>lean_keep_all\<close> 
 val search_anew =
   Attrib.setup_option_bool (\<^system_option>\<open>lean_search\<close>, \<^here>);
 
+(*The kinds of request whose cache compares keys by their parts only (their terms as objects in
+  memory), without the second stage by their structure (CIC_SRun.smemo_by, SMemo.modes): a
+  comma-separated list of infer, sort, defeq, whnf, nat. Speed only: a miss computes the answer
+  again.*)
+val memo_pointer = Attrib.setup_config_string \<^binding>\<open>lean_memo_pointer\<close> (K "");
+fun set_memo_modes s =
+  let val ks = map Symbol.trim_blanks (space_explode "," s) in
+    List.app (fn (i, k) => Array.update (SMemo.modes, i, if member (op =) ks k then 1 else 0))
+      [(0, "infer"), (1, "sort"), (2, "defeq"), (3, "whnf"), (4, "nat")]
+  end;
+
 (*Where lean_module writes the plan of a module that has none, relative to the theory.*)
 val plan_dir = Attrib.setup_config_string \<^binding>\<open>lean_plan_dir\<close> (K "../plans");
 
@@ -1517,8 +1528,9 @@ fun process name skip search seconds batches st =
 (* a module *)
 
 (*plan: the path of the plan, with its lines where the theory declares it (lean_plan)*)
-fun gen_load (plan: (string * string list option) option) b path lthy0 =
+fun gen_load searching (plan: (string * string list option) option) b path lthy0 =
   let
+    val _ = set_memo_modes (Config.get lthy0 memo_pointer);
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
     val skip = Config.get lthy0 skip_proofs;
@@ -1537,7 +1549,10 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
     val (consts, sizes) = Lean_Exec.read_consts_sized (Path.append master (Path.explode path));
     val all_cands =
       candidates consts
-      |> skip ? (if by_full_plan then no_proofs else statements (Config.get lthy0 keep_all));
+      (*without proofs: everything as statements, as a module of the chain is checked in full; in
+        a search, what is not needed may be left out (lean_keep_all keeps it, for a cone)*)
+      |> skip ? (if by_full_plan orelse not (searching orelse Config.get lthy0 search_anew)
+                 then no_proofs else statements (Config.get lthy0 keep_all));
     val plan_path =
       (case full_path of
         SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p
@@ -1548,11 +1563,12 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
         (case plan_path of
           SOME p => if File.exists p then SOME (File.read_lines p) else NONE
         | NONE => NONE);
-    (*without proofs the plan of the full mode is not searched anew: it is not this mode's*)
-    val planned =
-      if not (Config.get lthy0 search_anew) orelse (skip andalso by_full_plan)
-      then Option.map Symtab.make_set plan_lines else NONE;
-    val search = is_none planned;
+    (*a search where it is asked for (lean_search, or the ML function load); otherwise every
+      declaration of the plan, or of the module if there is none, has to check. Without proofs the
+      plan of the full mode is not searched anew: it is not this mode's*)
+    val search =
+      (searching orelse Config.get lthy0 search_anew) andalso not (skip andalso by_full_plan);
+    val planned = if search then NONE else Option.map Symtab.make_set plan_lines;
     val cands =
       (case planned of
         SOME names => filter (Symtab.defined names o cand_name) all_cands
@@ -1561,15 +1577,15 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
     val limit = Config.get lthy0 (if search then batch_size else plan_batch_size);
     val max = Config.get lthy0 max_size;
-    (*the size with sharing that the export gives (the distinct subterms of the declaration); for
-      a file without it, the terms are counted as trees; and a theorem without its proof, by its statement)*)
-    fun size (c as CStmt _) = fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0
-      | size c =
+    (*the size with sharing that the export gives (the distinct subterms of the declaration, or of
+      its statement alone for a theorem without its proof); for a file without it, the terms are
+      counted as trees*)
+    fun size c =
       (case map_filter (Symtab.lookup sizes) (cand_names c) of
         [] =>
           if null (cand_terms c) then 1
           else fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0
-      | ns => fold (curry op +) ns 0);
+      | ns => fold (fn (all, stmt) => fn n => n + (case c of CStmt _ => stmt | _ => all)) ns 0);
     val sized0 = map (fn c => (c, size c)) cands;
     val too_large =
       map_filter (fn (c, n) => if n > max then SOME (cand_name c) else NONE) sized0;
@@ -1612,9 +1628,9 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
       if search then ()
       else if null left andalso null too_large then ()
       else
-        error ("Lean_Module: the plan lists declarations that do not check: " ^
-          commas (too_large @ rev left) ^ "\nSearch again (lean_search) to write " ^
-          Path.print (the plan_path) ^ " anew.");
+        error ("Lean_Module " ^ name ^ ": declarations that do not check: " ^
+          commas (too_large @ rev left) ^
+          "\nTo leave them out for now, search (lean_search), which writes a plan.");
     val left = too_large @ rev left;
     (*a new plan: what was kept. A plan that is there is a dependency of the theory
       (external_file), which must not change while the theory is loaded: the new one is written
@@ -1637,7 +1653,9 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
         string_of_int kept ^ " declarations in " ^
         string_of_int count ^ " links, " ^
         (if search then string_of_int (length left) ^ " left out"
-         else "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)") ^
+         else if is_some planned then
+           "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)"
+         else "all of them") ^
         " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
     val _ =
@@ -1749,8 +1767,8 @@ fun time_check path cname ctxt =
       Time.toString (#elapsed time) ^ "s")
   end;
 
-fun load b path = gen_load NONE b path;
-fun load_plan b path plan = gen_load (SOME (plan, NONE)) b path;
+fun load b path = gen_load true NONE b path;
+fun load_plan b path plan = gen_load false (SOME (plan, NONE)) b path;
 
 
 (* the commands: modules and plans as files of the theory *)
@@ -1785,25 +1803,20 @@ val _ =
         val name =
           String.translate (fn #"." => "_" | c => String.str c)
             (Path.implode (Path.base (#1 (Path.split_ext src_path))));
-        (*without a declared plan: the new plan goes to the plan directory; one that is there
-          already has to be declared*)
+        (*without a declared plan: all of the module; a search writes its plan to the plan directory*)
         val plan =
           (case Pending_Plan.get thy of
             SOME (p, lines) => SOME (p, SOME lines)
           | NONE =>
-              let
-                val p = Path.implode (Path.append (Path.explode (Config.get lthy plan_dir))
-                  (Path.basic (Path.implode (Path.base (#1 (Path.split_ext src_path))) ^ ".plan")));
-                val full = Path.append (Resources.master_directory thy) (Path.explode p);
-              in
-                if File.exists full then
-                  error ("Lean module " ^ name ^ ": there is a plan " ^ p ^ "; declare it (lean_plan)")
-                else SOME (p, NONE)
-              end);
+              if Config.get lthy search_anew then
+                SOME (Path.implode (Path.append (Path.explode (Config.get lthy plan_dir))
+                  (Path.basic (Path.implode (Path.base (#1 (Path.split_ext src_path))) ^ ".plan"))),
+                  NONE)
+              else NONE);
       in
         lthy
         |> Local_Theory.background_theory (Pending_Plan.put NONE)
-        |> gen_load plan (Binding.name name) (Path.implode src_path)
+        |> gen_load false plan (Binding.name name) (Path.implode src_path)
       end));
 
 end;

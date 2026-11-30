@@ -1,5 +1,5 @@
 theory CIC_SRun
-  imports CIC_Run CIC_SChk_Sound
+  imports CIC_Import CIC_SChk_Sound
 begin
 
 text \<open>
@@ -20,7 +20,7 @@ definition senv_of :: "cenv \<Rightarrow> senv" where
 subsection \<open>Caching\<close>
 
 text \<open>
-  Answers to requests are cached, as in \<open>CIC_Run\<close>: \<open>smemo t h f k\<close> is \<open>f k\<close>, and in the
+  Answers to requests are cached: \<open>smemo t h f k\<close> is \<open>f k\<close>, and in the
   generated code \<open>t\<close> is a hash table that grows (\<open>SMemo\<close> below), \<open>h\<close> the hash of the key, and
   \<open>f\<close> is only called for a key that is not in the table yet. Each call of \<open>schk\<close> from outside
   makes a fresh table, which its recursive calls share (\<open>schk_m\<close>); so a table is only ever
@@ -38,8 +38,13 @@ code_printing
   code_module SMemo \<rightharpoonup> (SML) \<open>
 structure SMemo =
 struct
-  (*one-element arrays as mutable cells: the buckets, and the number of entries*)
-  type ('k, 'v) tab = {arr: (IntInf.int * 'k * 'v) list array array, count: int array};
+  (*one-element arrays as mutable cells: the buckets, and the number of entries. An entry holds
+    the hash, the keys it was found with (the first is the one it was made for), and the value.*)
+  type ('k, 'v) tab = {arr: (IntInf.int * 'k list array * 'v) list array array, count: int array};
+  (*the comparison of keys in memo_by, by kind of request (RInfer, RSort, RDefeq, RWhnf, RNat): 0 by
+    their parts and then by their structure, 1 by their parts only; set by the loader
+    (lean_memo_pointer)*)
+  val modes = Array.array (5, 0);
   fun new () : ('k, 'v) tab =
     {arr = Array.array (1, Array.array (64, [])), count = Array.array (1, 0)};
   fun slot n h = IntInf.toInt (IntInf.mod (h, IntInf.fromInt n));
@@ -50,23 +55,57 @@ struct
       val a = Array.array (n, []);
       fun put (e as (h, _, _)) = let val i = slot n h in Array.update (a, i, e :: Array.sub (a, i)) end;
     in Array.app (List.app put) old; Array.update (arr, 0, a) end;
-  fun memo (tab as {arr, count}: (''k, 'v) tab) (h: IntInf.int) (f: ''k -> 'v) (k: ''k) : 'v =
+  fun bucket ({arr, ...}: ('k, 'v) tab) h =
+    let val a = Array.sub (arr, 0) in Array.sub (a, slot (Array.length a) h) end;
+  fun add (tab as {arr, count}: ('k, 'v) tab) h k v =
+    let
+      val c = Array.sub (count, 0);
+      val _ = if c >= 2 * Array.length (Array.sub (arr, 0)) then grow tab else ();
+      val a = Array.sub (arr, 0);
+      val i = slot (Array.length a) h;
+    in Array.update (a, i, (h, Array.array (1, [k]), v) :: Array.sub (a, i)); Array.update (count, 0, c + 1) end;
+  (*keys compared by their structure*)
+  fun memo (tab: (''k, 'v) tab) (h: IntInf.int) (f: ''k -> 'v) (k: ''k) : 'v =
     let
       fun find [] = NONE
-        | find ((h', k', v) :: rest) = if h' = h andalso k' = k then SOME v else find rest;
-      fun bucket () = let val a = Array.sub (arr, 0) in (a, slot (Array.length a) h) end;
+        | find ((h', ks, v) :: rest) = if h' = h andalso hd (Array.sub (ks, 0)) = k then SOME v else find rest;
     in
-      (case find (let val (a, i) = bucket () in Array.sub (a, i) end) of
+      (case find (bucket tab h) of
+        SOME v => v
+      | NONE => let val v = f k in add tab h k v; v end)
+    end;
+  (*Keys compared in two stages: first by their parts (key: a kind, numbers, and terms compared
+    as objects in memory), with every key an entry was found with; then by their structure, and
+    a key found so is added to the entry, up to max_keys of them. With modes of the
+    kind set to 1, by their parts only.*)
+  val max_keys = 8;
+  fun same_parts (k1, (is1, ts1)) (k2, (is2, ts2)) =
+    k1 = k2 andalso is1 = is2 andalso length ts1 = length ts2 andalso
+    ListPair.all (fn (a, b) => PolyML.pointerEq (a, b)) (ts1, ts2);
+  fun memo_by key (tab: (''k, 'v) tab) (h: IntInf.int) (f: ''k -> 'v) (k: ''k) : 'v =
+    let
+      val parts = key k;
+      val kind = IntInf.toInt (#1 parts);
+      val parts_only =
+        kind >= 0 andalso kind < Array.length modes andalso
+        Array.sub (modes, kind) = 1;
+      val es = filter (fn (h', _, _) => h' = h) (bucket tab h);
+      fun by_parts [] = NONE
+        | by_parts ((_, ks, v) :: rest) =
+            if exists (fn k' => same_parts (key k') parts) (Array.sub (ks, 0)) then SOME v else by_parts rest;
+      fun by_structure [] = NONE
+        | by_structure ((_, ks, v) :: rest) =
+            if hd (Array.sub (ks, 0)) = k then
+              (if length (Array.sub (ks, 0)) < max_keys then Array.update (ks, 0, Array.sub (ks, 0) @ [k])
+               else (); SOME v)
+            else by_structure rest;
+    in
+      (case by_parts es of
         SOME v => v
       | NONE =>
-          let
-            val v = f k;
-            val c = Array.sub (count, 0);
-            val _ = if c >= 2 * Array.length (Array.sub (arr, 0)) then grow tab else ();
-            val (a, i) = bucket ();
-            val _ = Array.update (a, i, (h, k, v) :: Array.sub (a, i));
-            val _ = Array.update (count, 0, c + 1);
-          in v end)
+          (case (if parts_only then NONE else by_structure es) of
+            SOME v => v
+          | NONE => let val v = f k in add tab h k v; v end))
     end;
 end;
 \<close>
@@ -234,9 +273,34 @@ next
   then show ?thesis by (simp add: req_norm_def req_with_ctx)
 qed
 
+text \<open>
+  The cache of requests compares keys in two stages (\<open>smemo_by\<close>): first by their parts, its kind,
+  its numbers and its terms, the terms as objects in memory, against every key an entry was found
+  with, which never walks a term; then by their structure, after which the key is one an entry
+  was found with. For a kind of request, the second stage can be left out (\<open>SMemo.modes\<close>), at the
+  price of missing equal terms that are not shared. A miss only computes the answer again;
+  \<open>smemo_by k t h f r\<close> is \<open>f r\<close> either way.
+\<close>
+definition ctx_key :: "tctx \<Rightarrow> integer list \<times> tm list" where
+  "ctx_key \<Gamma> = (let es = Mapping.ordered_entries (cmap \<Gamma>) in
+     (integer_of_nat (cbound \<Gamma>) # map (integer_of_nat \<circ> fst) es, map snd es))"
+
+fun req_key :: "req \<Rightarrow> integer \<times> integer list \<times> tm list" where
+  "req_key (RInfer \<Gamma> t) = (case ctx_key \<Gamma> of (is, ts) \<Rightarrow> (0, is, t # ts))"
+| "req_key (RSort \<Gamma> t) = (case ctx_key \<Gamma> of (is, ts) \<Rightarrow> (1, is, t # ts))"
+| "req_key (RDefeq \<Gamma> a b) = (case ctx_key \<Gamma> of (is, ts) \<Rightarrow> (2, is, a # b # ts))"
+| "req_key (RWhnf d \<Gamma> t) = (case ctx_key \<Gamma> of (is, ts) \<Rightarrow> (3, (if d then 1 else 0) # is, t # ts))"
+| "req_key (RNat \<Gamma> t) = (case ctx_key \<Gamma> of (is, ts) \<Rightarrow> (4, is, t # ts))"
+
+definition smemo_by ::
+    "('k \<Rightarrow> integer \<times> integer list \<times> 'a list) \<Rightarrow> ('k, 'v) smemo_tab \<Rightarrow> integer \<Rightarrow> ('k \<Rightarrow> 'v) \<Rightarrow> 'k \<Rightarrow> 'v" where
+  "smemo_by key t h f k = f k"
+
+code_printing constant smemo_by \<rightharpoonup> (SML) "SMemo.memo'_by"
+
 lemma schk_m_code [code]:
-  "schk_m T C r = (let r' = req_norm r in smemo T (hash_req r') (s_step C (schk_m T C)) r')"
-  unfolding smemo_def schk_m_def Let_def by (subst schk_norm) (rule schk.simps)
+  "schk_m T C r = (let r' = req_norm r in smemo_by req_key T (hash_req r') (s_step C (schk_m T C)) r')"
+  unfolding smemo_by_def schk_m_def Let_def by (subst schk_norm) (rule schk.simps)
 
 lemma schk_code [code]: "schk C r = schk_m (new_stab ()) C r"
   by (simp add: schk_m_def)
