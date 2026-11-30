@@ -67,7 +67,7 @@
     Options, set in the theory that loads (declare [[...]]): lean_batch_size (nodes of a
     batch), lean_max_size (nodes of a declaration; a larger one is left out), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
     least time for a part of a split batch), lean_skip_proofs, lean_module_log (a file for
-    progress).
+    progress), lean_plan_batch_size (nodes of a batch by a plan).
     lean_skip_proofs is also a system option, which gives the default: the repository is an
     Isabelle component for that (isabelle components -u <dir>).
 
@@ -164,6 +164,10 @@ val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<clo
 (*Without proofs: keep every declaration, also internal ones that nothing public refers to
   (for the dependencies of a cone, lean/ConeExport.lean).*)
 val keep_all = Attrib.setup_config_bool \<^binding>\<open>lean_keep_all\<close> (K false);
+
+(*By a plan there is no search, whose evaluations the batch size bounds: the batches, and so
+  the links of the chain, are of this size then (each link costs definitions and theorems).*)
+val plan_batch_size = Attrib.setup_config_int \<^binding>\<open>lean_plan_batch_size\<close> (K 120000);
 
 
 (* candidates *)
@@ -745,16 +749,23 @@ fun commit_batches name skip search seconds (batches: cand list list)
         val thy3 =
           Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 2 ceqs)) thy2;
       in ((drop (length wire_defs) weqs, chop_groups 2 ceqs), thy3) end;
-    val ((cwenv_eqs, cand_eqs), lthy1a) =
-      lthy |> Local_Theory.background_theory_result phase1 ||> reinit;
-    (*the candidate environments are the ones of their bases*)
-    val cweqs =
-      rev (#2 (fold (fn (k, (wdef, defs)) => fn (prev, acc) =>
+    (*by a plan there is no search: nothing of this is needed, and the wires are compiled with
+      the links below*)
+    val lthy1 =
+      if not search then lthy
+      else
         let
-          val th = wstep lthy1a prev (nth wires k) (map (Thm.transfer' lthy1a) (wdef :: defs));
-        in (th, th :: acc) end)
-        (map_index I (cwenv_eqs ~~ cand_eqs)) (Thm.transfer' lthy1a weq, [])));
-    val lthy1 = lthy1a |> Local_Theory.background_theory (env_code cweqs) |> reinit;
+          val ((cwenv_eqs, cand_eqs), lthy1a) =
+            lthy |> Local_Theory.background_theory_result phase1 ||> reinit;
+          (*the candidate environments are the ones of their bases*)
+          val cweqs =
+            rev (#2 (fold (fn (k, (wdef, defs)) => fn (prev, acc) =>
+              let
+                val th =
+                  wstep lthy1a prev (nth wires k) (map (Thm.transfer' lthy1a) (wdef :: defs));
+              in (th, th :: acc) end)
+              (map_index I (cwenv_eqs ~~ cand_eqs)) (Thm.transfer' lthy1a weq, [])));
+        in lthy1a |> Local_Theory.background_theory (env_code cweqs) |> reinit end;
     val _ =
       log lthy (string_of_int n ^ " batches from " ^ cand_name (hd (hd batches)) ^
         ": compiled (" ^ elapsed start1 ^ ")");
@@ -833,9 +844,11 @@ fun commit_batches name skip search seconds (batches: cand list list)
             val M' = const i "model" modelT;
             val W' = const i "wenv" wenvT;
             val picked =
-              \<^Const>\<open>pick wentryT for
-                \<open>HOLogic.mk_list HOLogic.boolT
-                  (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) fl)\<close> \<open>nth wires k\<close>\<close>;
+              if forall I fl then nth wires k
+              else
+                \<^Const>\<open>pick wentryT for
+                  \<open>HOLogic.mk_list HOLogic.boolT
+                    (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) fl)\<close> \<open>nth wires k\<close>\<close>;
             val defs =
               [(Binding.name (nm i "entries"), entriesT, entries_of picked),
                (Binding.name (nm i "env"), senvT, extend E es),
@@ -849,6 +862,18 @@ fun commit_batches name skip search seconds (batches: cand list list)
           end;
     val links = chain_consts env model wenv keep;
     fun phase3 thy =
+      if not search then
+        let
+          (*the wires and the bases of the links, compiled together; then the entries*)
+          val (weqs, thy1) =
+            compile ("Lean_Module_" ^ name ^ "_" ^ string_of_int count)
+              (map (fn i => Binding.name (nm i "cwire")) idx @ map (#1 o #wdef) links)
+              (wire_defs @ map #wdef links) thy;
+          val (eqs, thy2) = add_defs (maps #defs links) thy1;
+          val thy3 =
+            Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 3 eqs)) thy2;
+        in ((eqs, drop (length wire_defs) weqs), thy3) end
+      else
       let
         val (eqs, thy1) = add_defs (maps #defs links) thy;
         (*code for the entries; the environments get theirs below*)
@@ -1451,7 +1476,7 @@ fun gen_load plan b path lthy0 =
       | NONE => all_cands);
 
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
-    val limit = Config.get lthy0 batch_size;
+    val limit = Config.get lthy0 (if search then batch_size else plan_batch_size);
     val max = Config.get lthy0 max_size;
     fun size c = fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0;
     val sized0 = map (fn c => (c, size c)) cands;

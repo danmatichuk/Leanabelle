@@ -500,6 +500,12 @@ result.
     The chain (`Lean_Init`, 8 threads, against `212e919` under the same conditions):
     evaluations 54.7 s to 29.2 s, but 3:37 to 3:35 in all; compiling and theorem building
     grew by about 9 and 10 s. Most of the 194 s of module time is now outside the checker.
+  - By a plan the loader no longer prepares the search (phase 1: the candidate environments,
+    compiled, with their theorems); the wires and the bases of the links are compiled together,
+    once per run, and batches are larger (`lean_plan_batch_size`, 120,000 nodes; the search
+    keeps 30,000). The chain: 3:35 to 1:29 (`Lean_Init`, 8 threads), modules 194 s to 71 s, of
+    which evaluations 25 s. Defining the constants without the kernel's dependency check
+    (`Defs`, which goes over all definitions each time) would save another 9 s; not taken.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -587,8 +593,9 @@ operations of `Nat`.
      Compile once per theory and reuse.
    - The evaluations that still go through the full checker (`ok_ax`, `defn_expr`, porting)
      could be reflected once too, as the checks of a batch are.
-   - The per-batch overhead of the chain (compiling, theorem building, definitions), which
-     now dominates the checker's evaluations.
+   - The chain's module time (71 s): about 23 s reading files and preparing candidates, 25 s
+     evaluations (the wire hash and the equality of cached terms are the largest parts), the
+     rest definitions and theorems.
 
 3. **Recursive data types** (`List` first)
    - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive
