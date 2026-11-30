@@ -100,8 +100,39 @@ def unfoldPropProjs (e : Expr) : MetaM Expr :=
         let ty ← Meta.whnf (← Meta.inferType s)
         let .const _ us := ty.getAppFn | return .continue
         return .done (mkAppN (mkConst fn us) (ty.getAppArgs.push s))
-      else return .continue
+      else match ← propProjByRec S i s with
+        | some r => return .done r
+        | none => return .continue
     | _ => return .continue)
+where
+  /-- A projection out of another proposition with one constructor (`Exists`), of a field that is
+      a proof after fields that are proofs: by the recursor into `Prop`,
+      `S.rec (motive := fun _ => Tᵢ) (fun fs => fᵢ) s`, where in `Tᵢ` the earlier fields are their
+      projections in the same way. That the field there is of type `Tᵢ` is proof irrelevance. -/
+  propProjByRec (S : Name) (i : Nat) (s : Expr) : MetaM (Option Expr) := do
+    let some (.inductInfo ind) := (← getEnv).find? S | return none
+    let [ctor] := ind.ctors | return none
+    if ind.numIndices != 0 then return none
+    let ty ← Meta.whnf (← Meta.inferType s)
+    unless ty.getAppFn.isConstOf S do return none
+    unless ← Meta.isProp ty do return none
+    let us := ty.getAppFn.constLevels!
+    let ps := ty.getAppArgs.extract 0 ind.numParams
+    let ci ← getConstInfo ctor
+    let cty ← instantiateForall (ci.type.instantiateLevelParams ci.levelParams us) ps
+    let recC ← getConstInfo (mkRecName S)
+    -- a recursor into `Prop` only has no universe parameter for its motive
+    let recUs := if recC.levelParams.length == ind.levelParams.length then us else Level.zero :: us
+    Meta.forallTelescope cty fun fs _ => do
+      if fs.size ≤ i then return none
+      let mut projs : Array Expr := #[]
+      for j in [0:i + 1] do
+        let Tj := (← Meta.inferType fs[j]!).replaceFVars (fs.extract 0 j) projs
+        unless ← Meta.isProp Tj do return none
+        let motive := mkLambda `x .default ty Tj
+        let minor ← Meta.mkLambdaFVars fs fs[j]!
+        projs := projs.push (mkAppN (.const recC.name recUs) (ps ++ #[motive, minor, s]))
+      return some projs[i]!
 
 /-- Whether `n` or a prefix of it is in `own`: the equations of the recursors of a nested type
     are `ImplAux.Iota.<recursor>.<constructor>` for the auxiliary recursors (`Lean.Syntax.rec_1`
@@ -126,6 +157,23 @@ def propProjOverrides (ns : Array Name) : MetaM (NameMap Expr) := do
       if v' != v then m := m.insert n v'
   return m
 
+/-- The statements of the given constants with such projections, in their new form: a statement
+    can have them too (`List.pmap_attach`, with `h.1` of `h : ∃ h : a ∈ l, p ⟨a, h⟩`), and its
+    proof, rewritten, then has the rewritten statement. -/
+def propProjTypeOverrides (ns : Array Name) : MetaM (NameMap Expr) := do
+  let env ← getEnv
+  let mut m : NameMap Expr := {}
+  for n in ns do
+    if (← getProjectionFnInfo? n).isSome then continue
+    let some ci := env.find? n | continue
+    match ci with
+    | .defnInfo _ | .thmInfo _ | .opaqueInfo _ | .axiomInfo _ =>
+      if (ci.type.find? (·.isProj)).isSome then
+        let t' ← unfoldPropProjs ci.type
+        if t' != ci.type then m := m.insert n t'
+    | _ => pure ()
+  return m
+
 /-- The constants of modules outside the chain that the given constants depend on, apart from
     those in `skip`, with what they depend on in turn. The environment of the export imports
     more than the chain, and a constant that several modules declare for themselves (an equation
@@ -147,7 +195,8 @@ partial def foreignDeps (env : Environment) (inChain : Name → Bool) (skip : Na
   return acc
 
 /-- The modules of the chain: what these import, and they themselves. -/
-def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Init.Data.Nat.Lemmas, `Ops]
+def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Init.Data.Nat.Lemmas,
+  `Init.Data.List.Lemmas, `Init.Data.Array.Lemmas, `Init.Data.Int.DivMod.Lemmas, `Init.Data.Fin.Lemmas, `Ops]
 
 /-- Modules that come last, without what they import: they import the tools used here. -/
 def last : List Name := [`Targets]
@@ -172,14 +221,18 @@ elab_rules : command
     -- implementations are written with the module of what they implement; an auxiliary one
     -- with the first module that needs it
     let mut writtenImpl : NameSet := {}
-    -- constants of modules outside the chain, written with the first module that needs them
-    let chainIdx := mods.filterMap (env0.getModuleIdx? ·)
-    let inChain (c : Name) : Bool := match env0.getModuleIdxFor? c with
-      | some i => chainIdx.contains i
-      | none => true
+    -- constants of modules outside the chain, or of a module of the chain that comes later
+    -- (a private auxiliary constant that another module realized first), written with the first
+    -- module that needs them; that later module then does not write them again
+    let mut done : Array ModuleIdx := #[]
     let mut writtenForeign : NameSet := {}
     for m in mods do
-      let ns := Modules.moduleConsts env0 m
+      let here := done ++ (env0.getModuleIdx? m).toArray
+      let inChain (c : Name) : Bool := match env0.getModuleIdxFor? c with
+        | some i => here.contains i
+        | none => true
+      let ns := (Modules.moduleConsts env0 m).filter (!writtenForeign.contains ·)
+      done := here
       liftTermElabM <| Modules.generate ns
       let env ← getEnv
       -- the implementation of a constant only with that constant's module
@@ -204,8 +257,11 @@ elab_rules : command
       let overrides ← liftTermElabM <| Modules.propProjOverrides ns
       unless overrides.isEmpty do
         IO.println s!"{m}: projections out of propositions in {overrides.toList.map (·.1)}"
+      let tyOverrides ← liftTermElabM <| Modules.propProjTypeOverrides ns
+      unless tyOverrides.isEmpty do
+        IO.println s!"{m}: projections out of propositions in the statements of {tyOverrides.toList.map (·.1)}"
       let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) (ns.toList ++ eqs) [] (some only)
-        overrides
+        overrides (typeOverrides := tyOverrides)
       writtenImpl := written.foldl (init := writtenImpl) fun acc n =>
         if Modules.isImplName n then acc.insert n else acc
       IO.println s!"{m}: {ns.size} constants"

@@ -154,10 +154,12 @@ fun current ctxt =
       {env = \<^Const>\<open>base_senv\<close>, model = \<^Const>\<open>base_model\<close>, inv = @{thm inv_base},
        wenv = \<^Const>\<open>base_wenv\<close>, weq = @{thm base_wenv}});
 
-(*the size of a batch, in nodes of its terms, and the time one evaluation of it may take*)
-val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 30000);
-(*a declaration that is larger than a batch is a batch of its own, up to this size*)
-val max_size = Attrib.setup_config_int \<^binding>\<open>lean_max_size\<close> (K 5000000);
+(*the size of a batch, in distinct subterms of its declarations (the export counts them, with
+  sharing), and the time one evaluation of it may take*)
+val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 2500);
+(*a declaration that is larger than a batch is a batch of its own, up to this size (the largest
+  so far is below 20,000)*)
+val max_size = Attrib.setup_config_int \<^binding>\<open>lean_max_size\<close> (K 1000000);
 val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 12);
 (*the least time for a part of a batch that is searched in halves: each half gets half the
   time, but not less than this*)
@@ -187,7 +189,7 @@ val plan_dir = Attrib.setup_config_string \<^binding>\<open>lean_plan_dir\<close
 
 (*By a plan there is no search, whose evaluations the batch size bounds: the batches, and so
   the links of the chain, are of this size then (each link costs definitions and theorems).*)
-val plan_batch_size = Attrib.setup_config_int \<^binding>\<open>lean_plan_batch_size\<close> (K 120000);
+val plan_batch_size = Attrib.setup_config_int \<^binding>\<open>lean_plan_batch_size\<close> (K 10000);
 
 
 (* candidates *)
@@ -1532,8 +1534,9 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
       statements: the environment then has the same constants as in the full mode, also the
       ones that only proofs refer to, and a later module can be loaded with its proofs.*)
     val by_full_plan = is_some full_lines;
+    val (consts, sizes) = Lean_Exec.read_consts_sized (Path.append master (Path.explode path));
     val all_cands =
-      candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)))
+      candidates consts
       |> skip ? (if by_full_plan then no_proofs else statements (Config.get lthy0 keep_all));
     val plan_path =
       (case full_path of
@@ -1558,7 +1561,15 @@ fun gen_load (plan: (string * string list option) option) b path lthy0 =
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
     val limit = Config.get lthy0 (if search then batch_size else plan_batch_size);
     val max = Config.get lthy0 max_size;
-    fun size c = fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0;
+    (*the size with sharing that the export gives (the distinct subterms of the declaration); for
+      a file without it, the terms are counted as trees; and a theorem without its proof, by its statement)*)
+    fun size (c as CStmt _) = fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0
+      | size c =
+      (case map_filter (Symtab.lookup sizes) (cand_names c) of
+        [] =>
+          if null (cand_terms c) then 1
+          else fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0
+      | ns => fold (curry op +) ns 0);
     val sized0 = map (fn c => (c, size c)) cands;
     val too_large =
       map_filter (fn (c, n) => if n > max then SOME (cand_name c) else NONE) sized0;

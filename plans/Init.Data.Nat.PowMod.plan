@@ -1,0 +1,13 @@
+Nat.powMod._unary._proof_1
+Nat.powMod._unary
+Nat.powMod
+_private.Init.Data.Nat.PowMod.0.PSigma.casesOn._arg_pusher
+Nat.powMod._unary.eq_def
+Nat.powMod._unary.induct_unfolding
+Nat.powMod.eq_def
+Nat.powMod.induct_unfolding
+_private.Init.Data.Nat.PowMod.0.Nat.powMod_def._proof_1_3
+_private.Init.Data.Nat.PowMod.0.Nat.powMod_def._proof_1_4
+Nat.powMod_def
+Nat.powMod_succ
+Nat.powMod_zero

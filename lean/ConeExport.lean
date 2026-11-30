@@ -109,6 +109,7 @@ elab_rules : command
     let checked := members.foldl (·.insert ·) ({} : NameSet)
     let (names, reach) := Modules.coneWithEqs env roots
     let overrides ← liftTermElabM <| Modules.propProjOverrides (reach.toList.toArray)
+    let tyOverrides ← liftTermElabM <| Modules.propProjTypeOverrides (reach.toList.toArray)
     -- the dependencies: what the checked ones refer to, and the equations and rules, all
     -- theorems by their statements
     let direct := members.foldl (init := ([] : List Name)) fun acc n =>
@@ -123,6 +124,8 @@ elab_rules : command
     let all := env.constants.fold (init := ({} : NameSet)) fun acc n _ =>
       if checked.contains n then acc else acc.insert n
     let w1 ← dumpToSet env base.getString depRoots [] (some all) overrides (some {})
+      (typeOverrides := tyOverrides)
     -- the checked ones, with their proofs, referring to the dependencies by name
     let w2 ← dumpToSet env target.getString members [] (some checked) overrides (some checked)
+      (typeOverrides := tyOverrides)
     IO.println s!"{w1.size} dependencies, {w2.size} to check: {roots}"

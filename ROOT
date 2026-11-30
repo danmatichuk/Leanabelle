@@ -53,6 +53,17 @@ session Lean_Init in Modules = CIC_Port +
     Lean_Nat
     Lean_Targets
 
+session Lean_Frontier in Frontier = Lean_Init +
+  description "
+    The frontier of the chain: the next modules after those of Lean_Init, checked with their
+    proofs on top of it, and searched. Lean_Init can then be built without proofs (isabelle
+    build -o lean_skip_proofs -o lean_search Lean_Frontier), by its plans: its modules are known
+    to check. A step that is complete moves to Lean_Init.
+  "
+  options [lean_skip_proofs = false]
+  theories
+    Lean_Next
+
 session Lean_Survey in Survey = CIC_Port +
   theories
     Lean_Survey

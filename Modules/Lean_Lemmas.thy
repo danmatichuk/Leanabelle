@@ -65,13 +65,7 @@ lean_plan "../plans/Init.Omega.plan"
 lean_module "../export/mod/Init.Omega.sexp"
 lean_plan "../plans/Init.Data.Nat.Mod.plan"
 lean_module "../export/mod/Init.Data.Nat.Mod.sexp"
-text \<open>
-  Two theorems by \<open>omega\<close> (\<open>Nat.sub_max_sub_left\<close>, \<open>Nat.sub_min_sub_left\<close>) have proofs of
-  2.3 million nodes unshared (9,000 shared), above the usual limit; here they are taken.
-\<close>
-declare [[lean_max_size = 50000000]]
 lean_plan "../plans/Init.Data.Nat.Lemmas.plan"
 lean_module "../export/mod/Init.Data.Nat.Lemmas.sexp"
-declare [[lean_max_size = 5000000]]
 
 end

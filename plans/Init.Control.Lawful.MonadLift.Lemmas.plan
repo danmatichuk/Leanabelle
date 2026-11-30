@@ -1,0 +1,11 @@
+instMonadLiftTOfMonadLift_instMonadLiftTOfPure
+liftM_bind
+monadLift_map
+liftM_map
+liftM_pure
+monadLift_seq
+liftM_seq
+monadLift_seqLeft
+liftM_seqLeft
+monadLift_seqRight
+liftM_seqRight

@@ -1,0 +1,7 @@
+_private.Init.Data.List.Nat.BEq.0.List.beq_eq_isEqv._simp_1_1
+_private.Init.Data.List.Nat.BEq.0.List.isEqv_eq_decide._simp_1_1
+_private.Init.Data.List.Nat.BEq.0.List.isEqv_eq_decide._simp_1_2
+List.isEqv_eq_decide
+_private.Init.Data.List.Nat.BEq.0.List.beq_eq_isEqv._simp_1_2
+List.beq_eq_isEqv
+List.beq_eq_decide

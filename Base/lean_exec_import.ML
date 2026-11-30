@@ -23,6 +23,7 @@ sig
   val mk_name: string -> term
   val dest_name: term -> string
   val read_consts: Path.T -> const list
+  val read_consts_sized: Path.T -> const list * int Symtab.table
   val share_min: int Config.T
   val share: typ -> int -> (int -> binding * term) -> (binding * typ * term) list ->
     (binding * typ * term) list
@@ -107,18 +108,21 @@ type raw =
  {levels: term Inttab.table,
   exprs: term Inttab.table,
   consts: const list,  (*reversed*)
-  rhss: term Symtab.table}  (*right-hand sides of recursor rules, by rule key*)
+  rhss: term Symtab.table,  (*right-hand sides of recursor rules, by rule key*)
+  sizes: int Symtab.table}  (*the sizes of declarations with sharing, as the exporter counts them*)
 
 fun rule_key (r, c) = r ^ "|" ^ c
 
-fun read_item item ({levels, exprs, consts, rhss}: raw) : raw =
+fun read_item item ({levels, exprs, consts, rhss, sizes}: raw) : raw =
   let
     fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => bad "level reference" item)
     fun exp i = (case Inttab.lookup exprs i of SOME e => e | NONE => bad "expression reference" item)
-    fun add_level i l = {levels = Inttab.update (i, l) levels, exprs = exprs, consts = consts, rhss = rhss}
-    fun add_expr i e = {levels = levels, exprs = Inttab.update (i, e) exprs, consts = consts, rhss = rhss}
+    fun add_level i l =
+      {levels = Inttab.update (i, l) levels, exprs = exprs, consts = consts, rhss = rhss, sizes = sizes}
+    fun add_expr i e =
+      {levels = levels, exprs = Inttab.update (i, e) exprs, consts = consts, rhss = rhss, sizes = sizes}
     fun add_const n ps ty kind =
-      {levels = levels, exprs = exprs, rhss = rhss,
+      {levels = levels, exprs = exprs, rhss = rhss, sizes = sizes,
        consts = {name = str n, lparams = map str (list ps), ty = exp (num ty), kind = kind} :: consts}
     open SMTLIB
   in
@@ -169,23 +173,27 @@ fun read_item item ({levels, exprs, consts, rhss}: raw) : raw =
         let
           val rules =
             list rs |> map (fn S [c, Num nf, Num rhs] => (str c, nf, exp rhs) | _ => bad "rule" item)
-          val {levels, exprs, consts, rhss} =
+          val {levels, exprs, consts, rhss, sizes} =
             add_const n ps ty
               (Rec {nparams = np, nindices = ni, nmotives = nmot, nminors = nmin, k = (k = 1),
                 rules = map (fn (c, nf, _) => (c, nf)) rules})
           val rhss' =
             fold (fn (c, _, rhs) => Symtab.update (rule_key (str n, c), rhs)) rules rhss
-        in {levels = levels, exprs = exprs, consts = consts, rhss = rhss'} end
+        in {levels = levels, exprs = exprs, consts = consts, rhss = rhss', sizes = sizes} end
+    | S [Sym "size", n, Num k] =>
+        {levels = levels, exprs = exprs, consts = consts, rhss = rhss,
+         sizes = Symtab.update (str n, k) sizes}
     | _ => bad "item" item)
   end
 
 fun read_dump path =
   (case SMTLIB.parse (File.read_lines path) of
     SMTLIB.S items =>
-      let val {consts, rhss, ...} =
+      let val {consts, rhss, sizes, ...} =
         fold read_item items
-          {levels = Inttab.empty, exprs = Inttab.empty, consts = [], rhss = Symtab.empty}
-      in (rev consts, rhss) end
+          {levels = Inttab.empty, exprs = Inttab.empty, consts = [], rhss = Symtab.empty,
+           sizes = Symtab.empty}
+      in (rev consts, rhss, sizes) end
   | t => bad "dump" t)
 
 
@@ -335,6 +343,7 @@ fun share nodeT min mk_const (pending: (binding * typ * term) list) =
 
 
 val read_consts = #1 o read_dump
+fun read_consts_sized path = let val (cs, _, sizes) = read_dump path in (cs, sizes) end
 
 
 (* import *)
@@ -345,7 +354,7 @@ fun import b path lthy =
   let
     val name = Binding.name_of b
     val master = Resources.master_directory (Proof_Context.theory_of lthy)
-    val (cs, rhss) = read_dump (Path.append master path)
+    val (cs, rhss, _) = read_dump (Path.append master path)
     val tab =
       fold (fn c => fn tab =>
         Symtab.update_new (#name c, c) tab

@@ -1,0 +1,12 @@
+Classical.ofNonempty.congr_simp
+LawfulMonadAttach.canReturn_bind_imp'
+LawfulMonadAttach.canReturn_liftM_imp'
+LawfulMonadAttach.eq_of_canReturn_pure
+LawfulMonadAttach.canReturn_map_imp'
+MonadAttach.attach_bind_eq_pbind
+WeaklyLawfulMonadAttach.attach_bind_val
+_private.Init.Control.Lawful.MonadAttach.Lemmas.0.WeaklyLawfulMonadAttach.bind_attach_of_nonempty._simp_1_2
+WeaklyLawfulMonadAttach.bind_attach_of_nonempty
+WeaklyLawfulMonadAttach.pbind_eq_bind
+WeaklyLawfulMonadAttach.pbind_eq_bind'
+_private.Init.Control.Lawful.MonadAttach.Lemmas.0.MonadAttach.pbind.eq_1

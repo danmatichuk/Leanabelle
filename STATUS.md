@@ -600,6 +600,25 @@ result.
     integers in the generated code (`CIC_Wire.thy`), and with the order above `Init.Prelude`
     takes 14.9 s (21.5 s) with the usual batch size. The chain by the plans: 1:23 (8 threads),
     evaluations 21.6 s, module time 66 s.
+  - The chain past `Nat`, in steps (`Modules.roots`): `Init.Data.List.Lemmas` (26 modules), then
+    `Init.Data.Array.Lemmas`, `Init.Data.Int.DivMod.Lemmas`, `Init.Data.Fin.Lemmas` (32), all
+    complete: 144 modules, 22,213 declarations, by the plans with proofs 3:34 (8 threads).
+    - A step is searched in its own session, `Lean_Frontier` (`Frontier/`), on top of
+      `Lean_Init` built without proofs by its plans (`isabelle build -o lean_skip_proofs
+      -o lean_search Lean_Frontier`, about a minute for the base); a complete step moves to
+      `Lean_Init` (`Modules/Lean_List.thy`, `Lean_Array.thy`).
+    - Projections out of other propositions with one constructor (`h.1` of
+      `h : ∃ h : a ∈ l, p ⟨a, h⟩`, where the witness is a proof), in values and statements,
+      are written by the recursor into `Prop` (`Modules.unfoldPropProjs`).
+    - A private auxiliary constant of a module that comes later in the chain is written with
+      the first module that needs it, as one of a module outside the chain.
+    - Sizes: the export writes the size of every declaration with sharing (`(size c n)`, the
+      distinct subterms), and the loader takes its batches and its limit by them instead of
+      counting its terms as trees. The proofs by `omega` that were "too large" (up to 11 million
+      nodes as trees) have below 20,000 distinct subterms and check as they are; the raised
+      limits for them are gone. Batches of 10,000 by the plans (1:32 for the base then, against
+      1:42 at 40,000 and 1:33 at 5,000) and 2,500 in a search; a search of the second step
+      took 3:06 against 5:01 before.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -612,7 +631,9 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, about 2 min by the plans): modules of Lean's library as a chain.
+  - `Modules/` (`Lean_Init`, image, about 3.5 min by the plans, 1 min without proofs): modules
+    of Lean's library as a chain.
+  - `Frontier/` (`Lean_Frontier`): the next modules of the chain while they are searched.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of
     another session is imported by its qualified name (`CIC_Port.CIC_Axioms`), and tests refer

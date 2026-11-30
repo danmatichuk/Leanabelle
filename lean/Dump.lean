@@ -18,6 +18,8 @@ structure St where
   only : Option NameSet := none
   /-- Values to write in place of the ones in the environment (`Modules.propProjOverrides`). -/
   overrides : NameMap Expr := {}
+  /-- statements to write in place of the ones in the environment -/
+  typeOverrides : NameMap Expr := {}
   /-- If given, only the theorems in it are written with their proofs; any other theorem is
       written with its statement and a placeholder for the proof (`Sort 0`), and what only its
       proof refers to is not written. For loading without proofs (`lean_skip_proofs`), where
@@ -72,6 +74,24 @@ def expandStr (e : Expr) : Expr :=
     | .lit (.strVal s) => some (strCtor s)
     | _ => none
 
+/-- The distinct subterms of the given terms: the size of a declaration with sharing, which is
+    what checking it costs (written as `(size name n)` after it, for the loader's batches). -/
+partial def sharedSize (es : List Expr) : Nat :=
+  (es.foldl (fun s e => go e s) ({} : Std.HashSet Expr)).size
+where
+  go (e : Expr) (s : Std.HashSet Expr) : Std.HashSet Expr :=
+    if s.contains e then s else
+    let s := s.insert e
+    match e with
+    | .app f a => go a (go f s)
+    | .lam _ t b _ | .forallE _ t b _ => go b (go t s)
+    | .letE _ t v b _ => go b (go v (go t s))
+    | .mdata _ b | .proj _ _ b => go b s
+    | _ => s
+
+def emitSize (n : Name) (es : List Expr) : M Unit :=
+  emit s!"(size {nm n} {sharedSize es})"
+
 partial def dumpExpr (e : Expr) : M Nat := do
   if let .mdata _ e := e then return ← dumpExpr e
   if let .lit (.strVal s) := e then return ← dumpExpr (strCtor s)
@@ -125,28 +145,36 @@ partial def visit (n : Name) : M Unit := do
   | .inductInfo v => visitInduct v
   | .quotInfo _ => visitQuot
   | .axiomInfo v =>
-    mark n; visitImpl n; deps v.type
-    emit s!"(axiom {nm n} {lps v.levelParams} {← dumpExpr v.type})"
+    let ty := ((← get).typeOverrides.get? n).getD v.type
+    mark n; visitImpl n; deps ty
+    emit s!"(axiom {nm n} {lps v.levelParams} {← dumpExpr ty})"
+    emitSize n [ty]
   | .defnInfo v =>
     let val := ((← get).overrides.get? n).getD v.value
-    mark n; visitImpl n; deps v.type; deps val
+    let ty := ((← get).typeOverrides.get? n).getD v.type
+    mark n; visitImpl n; deps ty; deps val
     let hint := match v.hints with
       | .opaque => "opaque"
       | .abbrev => "abbrev"
       | .regular h => toString h.toNat
-    emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val} {hint})"
+    emit s!"(def {nm n} {lps v.levelParams} {← dumpExpr ty} {← dumpExpr val} {hint})"
+    emitSize n [ty, val]
   | .thmInfo v =>
     let withProof := match (← get).proofsOf with
       | some s => s.contains n
       | none => true
     let ov := (← get).overrides
     let val := if withProof then (ov.get? n).getD v.value else .sort .zero
-    mark n; visitImpl n; deps v.type; if withProof then deps val
-    emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val})"
+    let ty := ((← get).typeOverrides.get? n).getD v.type
+    mark n; visitImpl n; deps ty; if withProof then deps val
+    emit s!"(thm {nm n} {lps v.levelParams} {← dumpExpr ty} {← dumpExpr val})"
+    emitSize n [ty, val]
   | .opaqueInfo v =>
     let val := ((← get).overrides.get? n).getD v.value
-    mark n; visitImpl n; deps v.type; deps val
-    emit s!"(opaque {nm n} {lps v.levelParams} {← dumpExpr v.type} {← dumpExpr val})"
+    let ty := ((← get).typeOverrides.get? n).getD v.type
+    mark n; visitImpl n; deps ty; deps val
+    emit s!"(opaque {nm n} {lps v.levelParams} {← dumpExpr ty} {← dumpExpr val})"
+    emitSize n [ty, val]
 
 partial def visitQuot : M Unit := do
   let env := (← read).1
@@ -173,8 +201,10 @@ partial def visitInduct (v0 : InductiveVal) : M Unit := do
   recs.forM fun r => do deps r.type; r.rules.forM (deps ·.rhs)
   for v in types do
     emit s!"(ind {nm v.name} {lps v.levelParams} {← dumpExpr v.type} {v.numParams} {v.numIndices} {lps v.ctors} {if v.isRec then 1 else 0})"
+    emitSize v.name [v.type]
   for v in ctors do
     emit s!"(ctor {nm v.name} {lps v.levelParams} {← dumpExpr v.type} {nm v.induct} {v.numParams} {v.numFields})"
+    emitSize v.name [v.type]
   for v in recs do
     let rules ← v.rules.mapM fun r => do
       pure s!"({nm r.ctor} {r.nfields} {← dumpExpr r.rhs})"
@@ -192,7 +222,8 @@ structure Extra where
 /-- Writes the named constants, the extra declarations, and everything they depend on. -/
 def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
     (extras : List Extra := []) (only : Option NameSet := none)
-    (overrides : NameMap Expr := {}) (proofsOf : Option NameSet := none) : IO NameSet := do
+    (overrides : NameMap Expr := {}) (proofsOf : Option NameSet := none)
+    (typeOverrides : NameMap Expr := {}) : IO NameSet := do
   let h ← IO.FS.Handle.mk out .write
   h.putStrLn "("
   let act : M Unit := do
@@ -202,7 +233,8 @@ def dumpToSet (env : Environment) (out : System.FilePath) (names : List Name)
       for e in [x.type, x.value] do
         ((expandStr e).getUsedConstants.filter env.contains).forM visit
       emit s!"(thm {nm x.name} {lps x.levelParams} {← dumpExpr x.type} {← dumpExpr x.value})"
-  let (_, st) ← (act.run (env, h)).run { only, overrides, proofsOf }
+      emitSize x.name [x.type, x.value]
+  let (_, st) ← (act.run (env, h)).run { only, overrides, proofsOf, typeOverrides }
   h.putStrLn ")"
   return st.visited
 
