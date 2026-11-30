@@ -427,6 +427,14 @@ result.
     constants 11 s, certifying 16.5 s, of which running the checker is a small part; every
     evaluation translates and compiles the whole checker again (about 85 % of its time). The
     checker reflected once compiles in 1.6 s.
+  - Loading without putting the data through the code generator: the checks of a batch are
+    compiled once (`ok_entries_w`, `ok_stmts_w` in `CIC_Module`, reflected as `Lean_Checker`), and
+    the declarations and proofs of a module are constants without definition (`wires_id`,
+    `wexprs_id`) whose code looks up the values that the loader read from the module file
+    (`Lean_Blob` in `lean_module.ML`, keyed by module, run and link; a key cannot be given
+    another value). What holds of the chain does not depend on these values; that the table
+    holds what the file says is trusted, as the code generator is. `Init.Prelude` by its plan
+    83 s to 15.5 s; the chain by its plans 5:25 to 1:25 (6,656 declarations, 8 threads).
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -489,8 +497,9 @@ this size fails without a message; evaluation that generates code dynamically wo
 - The bridge handles only constants without universe parameters.
 - The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
-- Loading a module is dominated by code generation: the wire data goes through `code_reflect`,
-  and each evaluation generates and compiles the checker again.
+- The module data in the generated code comes from a table filled by the loader (`Lean_Blob`),
+  which is trusted; a check that the table agrees with the file, or a verified reading of the
+  file, would remove that.
 - The bridge cannot describe an equation between propositions, or a statement that quantifies
   over predicates and compares them.
 
@@ -511,9 +520,8 @@ operations of `Nat`.
 2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
      Compile once per theory and reuse.
-   - Reflect the checker once (wrappers on wire terms) and certify through it; build the wire
-     data as ML values directly instead of through `code_reflect`; then evaluate without code
-     generation per call.
+   - Each evaluation still costs about 1 s of code generation for its term; the search still
+     evaluates `accepted` with the checker generated again.
    - Contexts in the generated code: entries with their free variables, hash and bound cached
      (a representation behind `[code abstract]`), once the evaluations no longer dominate.
 

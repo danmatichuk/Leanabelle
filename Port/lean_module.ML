@@ -80,6 +80,32 @@
     current ctxt: the chain so far.
 *)
 
+(*The values of wires_id and wexprs_id (CIC_Module): the declarations and proofs of a module, as
+  the loader read them, by key. A key is given a value once; giving it another raises.*)
+structure Lean_Blob =
+struct
+
+val wires_tab = Synchronized.var "Lean_Blob.wires" (Symtab.empty: Lean_Wire.wentry list Symtab.table);
+val wexprs_tab = Synchronized.var "Lean_Blob.wexprs" (Symtab.empty: Lean_Wire.wexpr list Symtab.table);
+
+fun put tab k v =
+  Synchronized.change tab (fn t =>
+    (case Symtab.lookup t k of
+      NONE => Symtab.update (k, v) t
+    | SOME v' => if v' = v then t else error ("Lean_Blob: another value for " ^ quote k)));
+
+fun get what tab k =
+  (case Symtab.lookup (Synchronized.value tab) k of
+    SOME v => v
+  | NONE => raise Fail ("Lean_Blob: no " ^ what ^ " for " ^ quote k));
+
+val put_wires = put wires_tab;
+val put_wexprs = put wexprs_tab;
+val wires = get "declarations" wires_tab;
+val wexprs = get "proofs" wexprs_tab;
+
+end;
+
 signature LEAN_MODULE =
 sig
   type chain = {env: term, model: term, inv: thm, wenv: term, weq: thm}
@@ -459,6 +485,58 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>WRule for \<open>lit_of_name R\<close> \<open>int n\<close> \<open>lit_of_name c\<close> \<open>int np\<close> \<open>lit_of_name E\<close>\<close>
   | wire_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
+(*the same as ML values (Lean_Wire), for the table of Lean_Blob: case by case as wexpr and
+  wire_tm, so that the value is the one that the term would give*)
+val ml_lit = HOLogic.dest_literal;
+fun ml_name c = ml_lit (lit_of_name c);
+fun ml_wname l = ml_name (name_of_lit l);
+fun ml_int n = snd (HOLogic.dest_number n);
+
+fun ml_wlevel t =
+  (case t of
+    \<^Const_>\<open>level.Zero\<close> => Lean_Wire.WZero
+  | \<^Const_>\<open>level.Succ for l\<close> => Lean_Wire.WSucc (ml_wlevel l)
+  | \<^Const_>\<open>level.Max for a b\<close> => Lean_Wire.WMax (ml_wlevel a, ml_wlevel b)
+  | \<^Const_>\<open>level.IMax for a b\<close> => Lean_Wire.WIMax (ml_wlevel a, ml_wlevel b)
+  | \<^Const_>\<open>level.Param for \<^Const_>\<open>Name for l\<close>\<close> => Lean_Wire.WParam (ml_lit l)
+  | _ => raise TERM ("ml_wlevel", [t]));
+
+fun ml_wexpr t =
+  (case t of
+    \<^Const_>\<open>BVar for n\<close> => Lean_Wire.WBVar (ml_int n)
+  | \<^Const_>\<open>FVar for n\<close> => Lean_Wire.WFVar (ml_int n)
+  | \<^Const_>\<open>Sort for l\<close> => Lean_Wire.WSort (ml_wlevel l)
+  | \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> us\<close> =>
+      Lean_Wire.WConst (ml_wname l, map ml_wlevel (HOLogic.dest_list us))
+  | \<^Const_>\<open>App for f a\<close> => Lean_Wire.WApp (ml_wexpr f, ml_wexpr a)
+  | \<^Const_>\<open>Lam for A b\<close> => Lean_Wire.WLam (ml_wexpr A, ml_wexpr b)
+  | \<^Const_>\<open>ForallE for A b\<close> => Lean_Wire.WForallE (ml_wexpr A, ml_wexpr b)
+  | \<^Const_>\<open>LetE for A v b nd\<close> =>
+      Lean_Wire.WLetE (ml_wexpr A, ml_wexpr v, ml_wexpr b, nd = \<^Const>\<open>True\<close>)
+  | \<^Const_>\<open>Lit for \<^Const_>\<open>literal.Nat for n\<close>\<close> => Lean_Wire.WLit (Lean_Wire.WNat (ml_int n))
+  | \<^Const_>\<open>Lit for \<^Const_>\<open>literal.String for s\<close>\<close> =>
+      Lean_Wire.WLit (Lean_Wire.WStr (map Char.ord (String.explode (HOLogic.dest_string s))))
+  | \<^Const_>\<open>Proj for \<^Const_>\<open>Name for l\<close> n e\<close> =>
+      Lean_Wire.WProj (ml_wname l, ml_int n, ml_wexpr e)
+  | _ => raise TERM ("ml_wexpr", [t]));
+
+fun ml_wire (CDef (c, ps, ty, v, h)) =
+      Lean_Wire.WDef (ml_name c, map ml_name ps, ml_wexpr ty, ml_wexpr v, h)
+  | ml_wire (CStruct (c, ctor, ps, ty, cty, np, nf)) =
+      Lean_Wire.WStruct (ml_name c, ml_name ctor, map ml_name ps, ml_wexpr ty, ml_wexpr cty, np, nf)
+  | ml_wire (CThm (c, ps, ty, _)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
+  | ml_wire (CStmt (c, ps, ty)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
+  | ml_wire (CRule (R, n, c, np, E, _)) = Lean_Wire.WRule (ml_name R, n, ml_name c, np, ml_name E)
+  | ml_wire c = error ("Lean_Module: not for a batch: " ^ cand_name c);
+
+fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr v)
+  | ml_proof _ = NONE;
+
+(*the proofs of some candidates, by a key: map tm_of_w (wexprs_id key)*)
+fun proofs_tm key cands =
+  (Lean_Blob.put_wexprs key (map_filter ml_proof cands);
+   \<^Const>\<open>map wexprT tmT for \<^Const>\<open>tm_of_w\<close> \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>);
+
 
 (* a batch *)
 
@@ -597,14 +675,14 @@ fun commit_batches name skip search seconds (batches: cand list list)
     (*1. all candidates, compiled; the environments in which everything is taken to check*)
     val start1 = Timing.start ();
     val wires = map (fn i => const i "cwire" wiresT) idx;
+    (*the declarations by their keys: their values are in the table of Lean_Blob*)
+    val run = name ^ "/" ^ serial_string ();   (*keys unique per run: a run may be repeated*)
+    fun wkey i = run ^ "/" ^ string_of_int i ^ "/wires";
     val wire_defs =
-      Lean_Exec.share wexprT (Config.get lthy Lean_Exec.share_min)
-        (fn k =>
-          let val s = "w" ^ string_of_int k
-          in (Binding.name (nm count s), const count s wexprT) end)
-        (map2 (fn i => fn cands =>
-          (Binding.name (nm i "cwire"), wiresT, HOLogic.mk_list wentryT (map wire_tm cands)))
-          idx batches);
+      map2 (fn i => fn cands =>
+        (Lean_Blob.put_wires (wkey i) (map ml_wire cands);
+         (Binding.name (nm i "cwire"), wiresT, \<^Const>\<open>wires_id for \<open>HOLogic.mk_literal (wkey i)\<close>\<close>)))
+        idx batches;
     val cands_cs = map (fn i => const i "cands" entriesT) idx;
     val cenvs = map (fn i => const i "cenv" senvT) idx;
     val envs_before = env :: cenvs;   (*the environment before the k-th batch*)
@@ -664,7 +742,10 @@ fun commit_batches name skip search seconds (batches: cand list list)
               else \<^Const>\<open>take entryT for \<open>nat (b - a)\<close> \<^Const>\<open>drop entryT for \<open>nat a\<close> es\<close>\<close>;
             val t =
               if skip then \<^Const>\<open>accepted_stmts for E es'\<close>
-              else \<^Const>\<open>accepted for E es' \<open>HOLogic.mk_list tmT (map_filter proof_tm sub)\<close>\<close>;
+              else
+                \<^Const>\<open>accepted for E es'
+                  \<open>proofs_tm (run ^ "/" ^ string_of_int (nth idx k) ^ "/" ^ string_of_int a ^ "-" ^
+                    string_of_int b ^ "/proofs") sub\<close>\<close>;
             val start = Timing.start ();
           in
             (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1)) t of
@@ -724,7 +805,7 @@ fun commit_batches name skip search seconds (batches: cand list list)
             val wdef = (Binding.name (nm i "wenv"), wenvT, wexts W picked);
           in
             {k = k, fl = fl, prev = E, es = es, env = E', model = M', defs = defs, wenv = W',
-             wdef = wdef, picked = picked} ::
+             wdef = wdef, picked = picked, wprev = W} ::
             chain_consts E' M' W' rest
           end;
     val links = chain_consts env model wenv keep;
@@ -758,24 +839,33 @@ fun commit_batches name skip search seconds (batches: cand list list)
 
     (*4. the entries check, given the proofs; without proofs: they check apart from the
       proofs, and the oracle has it that there are proofs*)
-    fun certify {k, fl, prev, es, ...} =
+    (*the bases before the links, with their facts*)
+    val weqs_before = Thm.transfer' lthy2 weq :: map (Thm.transfer' lthy2) (take (length weqs - 1) weqs);
+    fun certify ({k, fl, prev, es, picked, wprev, ...}, (weq_prev, [entries_def, _, _])) =
       let
         val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ fl);
         fun eval_prove t =
           Goal.prove lthy2 [] [] (HOLogic.mk_Trueprop t)
             (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
+        (*by the checker compiled once (Lean_Checker), on the compiled base and entries*)
+        val es_eq = entries_def RS @{thm meta_eq_to_obj_eq};
       in
         (if skip then
           let
-            val _ = eval_prove \<^Const>\<open>ok_stmts for prev es\<close>;
+            val okw = eval_prove \<^Const>\<open>ok_stmts_w for wprev picked\<close>;
+            val _ = @{thm ok_stmts_by_w} OF [weq_prev, es_eq, okw];
             val ex =
               skip_oracle (Thm.cterm_of lthy2 (HOLogic.mk_Trueprop
                 (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
                   \<^Const>\<open>ok_entries for prev es \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>))));
           in ex end
         else
-          eval_prove
-            \<^Const>\<open>ok_entries for prev es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>)
+          let
+            val key = run ^ "/" ^ string_of_int (nth idx k) ^ "/kept/proofs";
+            val _ = Lean_Blob.put_wexprs key (map_filter ml_proof cands);
+            val ps = \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>;
+            val okw = eval_prove \<^Const>\<open>ok_entries_w for wprev picked ps\<close>;
+          in @{thm ok_entries_by_w} OF [weq_prev, es_eq, okw] end)
         handle ERROR msg =>
           let
             (*which of them do not check there*)
@@ -795,9 +885,10 @@ fun commit_batches name skip search seconds (batches: cand list list)
             else raise Recheck bad
           end
       end;
+    val start4 = Timing.start ();
     val oks =
       let
-        val res = Par_List.map (Exn.result certify) links;
+        val res = Par_List.map (Exn.result certify) (links ~~ (weqs_before ~~ link_defs));
         val bad = maps (fn Exn.Exn (Recheck bad) => bad | _ => []) res;
       in if null bad then map Exn.release res else raise Recheck bad end;
 
@@ -816,7 +907,7 @@ fun commit_batches name skip search seconds (batches: cand list list)
     val n_kept = length (filter I (flat flagss));
     val _ =
       log lthy ("  " ^ string_of_int n_kept ^ " of " ^ string_of_int (length (flat batches)) ^
-        " kept, certified (" ^ elapsed start3 ^ ")" ^
+        " kept, certified (" ^ elapsed start3 ^ ", of which evaluations " ^ elapsed start4 ^ ")" ^
         (if null no then "" else "\n  left out: " ^ commas no));
   in
     {chain = chain', count = count + n, kept = kept + n_kept, left = rev no @ left, lthy = lthy2}

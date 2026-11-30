@@ -4,6 +4,45 @@ begin
 
 text \<open>Lean modules as a chain of environments, each compiled once (\<open>lean_module.ML\<close>).\<close>
 
+text \<open>
+  The checks of a batch on the compiled form of the environment and the entries: compiled once,
+  here (\<open>Lean_Checker\<close>), so that an evaluation translates only its own arguments, not the checker
+  again.
+\<close>
+definition ok_entries_w :: "wenv \<Rightarrow> wentry list \<Rightarrow> wexpr list \<Rightarrow> bool" where
+  "ok_entries_w W ws ps = ok_entries (senv_of_wenv W) (map entry_of_w ws) (map tm_of_w ps)"
+
+definition ok_stmts_w :: "wenv \<Rightarrow> wentry list \<Rightarrow> bool" where
+  "ok_stmts_w W ws = ok_stmts (senv_of_wenv W) (map entry_of_w ws)"
+
+lemma ok_entries_by_w:
+  "wenv_ok W \<and> E = senv_of_wenv W \<Longrightarrow> es = map entry_of_w ws \<Longrightarrow> ok_entries_w W ws ps \<Longrightarrow>
+   ok_entries E es (map tm_of_w ps)"
+  by (simp add: ok_entries_w_def)
+
+lemma ok_stmts_by_w:
+  "wenv_ok W \<and> E = senv_of_wenv W \<Longrightarrow> es = map entry_of_w ws \<Longrightarrow> ok_stmts_w W ws \<Longrightarrow>
+   ok_stmts E es"
+  by (simp add: ok_stmts_w_def)
+
+lemmas [code] = senv_of_wenv_Senv
+
+code_reflect Lean_Checker functions ok_entries_w ok_stmts_w
+
+text \<open>
+  The declarations of a module, and the proofs, as the loader read them: by a key, without a
+  definition. In the generated code they are looked up in a table that the loader fills from the
+  module file (\<open>Lean_Blob\<close> in \<open>lean_module.ML\<close>), so that they never become HOL terms. What holds of
+  the chain does not depend on what they are; that the table holds what the file says is
+  trusted, as the code generator is.
+\<close>
+consts wires_id :: "String.literal \<Rightarrow> wentry list"
+consts wexprs_id :: "String.literal \<Rightarrow> wexpr list"
+
+code_printing
+  constant wires_id \<rightharpoonup> (SML) "Lean'_Blob.wires"
+| constant wexprs_id \<rightharpoonup> (SML) "Lean'_Blob.wexprs"
+
 text \<open>\<open>funext\<close> holds in every model of the base, since functions there are extensional.\<close>
 lemma funext_holds_inv:
   assumes "inv M C" "Rep_tm ty = funext_ty"
