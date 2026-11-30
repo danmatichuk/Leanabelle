@@ -230,11 +230,18 @@ fun is_impl c = String.isPrefix "Impl." c;
 fun unimpl c = if is_impl c then String.extract (c, 5, NONE) else c;
 
 (*The rule that a theorem of the form  \<forall>xs. R as (c bs) = rhs  gives: R, the number of as, c,
-  and the number of the bs that are not among the xs.*)
+  and the number of the bs that are not among the xs. The xs are the leading as that are bound
+  variables (the rest are the indices of an inductive family, terms in the fields) and the
+  fields among the bs.*)
 fun rule_of name ty =
   let
     fun strip k \<^Const_>\<open>ForallE for _ b\<close> = strip (k + 1) b
       | strip k t = (k, t);
+    fun bvar_num \<^Const_>\<open>BVar for m\<close> =
+          (case try HOLogic.dest_number m of
+            SOME (_, i) => SOME i
+          | NONE => try HOLogic.dest_nat m)
+      | bvar_num _ = NONE;
     fun spine \<^Const_>\<open>App for f a\<close> acc = spine f (a :: acc)
       | spine t acc = (t, acc);
     (*the equations of nested types (ImplGen.implNested) are stated with the implementations*)
@@ -250,7 +257,15 @@ fun rule_of name ty =
             let val (c, bs) = spine (List.last args) [] in
               (case (const r, const c) of
                 (SOME R, SOME c') =>
-                  let val n = length args - 1; val np = length bs - (nb - n) in
+                  let
+                    val n = length args - 1;
+                    (*the leading as that are the outermost binders, in order*)
+                    fun lead i (a :: rest) =
+                          if i < n andalso bvar_num a = SOME (nb - 1 - i) then lead (i + 1) rest else i
+                      | lead i [] = i;
+                    val k = lead 0 args;
+                    val np = length bs - (nb - k);
+                  in
                     if np >= 0 then [CRule (R, n, c', np, name, [])] else []
                   end
               | _ => [])

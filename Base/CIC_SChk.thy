@@ -378,23 +378,34 @@ definition s_nat_rec :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> l
         | _ \<Rightarrow> failed)
     | _ \<Rightarrow> failed)"
 
+text \<open>The terms of every pair are the same, compared where they are not equal as they are.\<close>
+fun s_eqs :: "chk \<Rightarrow> tctx \<Rightarrow> (tm \<times> tm) list \<Rightarrow> resp option" where
+  "s_eqs k \<Gamma> [] = yes"
+| "s_eqs k \<Gamma> ((a, b) # ps) =
+     (if a = b then s_eqs k \<Gamma> ps
+      else Option.bind (k (RDefeq \<Gamma> a b)) (\<lambda>r. if r = PBool True then s_eqs k \<Gamma> ps else failed))"
+
 text \<open>
   The application of \<open>c\<close> at levels \<open>us\<close> to \<open>ps\<close> and the major premise \<open>mj\<close> is the left side \<open>l\<close>
-  of an instance of a rule. If \<open>l\<close> is \<open>c\<close> applied to \<open>ps\<close> and another major premise, only the
-  major premises are compared. Comparing the whole terms would put the application in weak head
-  normal form first, which is where the rule is tried: if the constructor's parameters are
-  written differently in \<open>mj\<close> and in \<open>l\<close>, that comes back to the same comparison.
+  of an instance of a rule. If \<open>l\<close> is an application of \<open>c\<close> to as many arguments, they are
+  compared one by one, where they differ: the major premises, and the indices of an inductive
+  family, which the left side has as terms in the fields of the constructor. Comparing the whole
+  terms would put the application in weak head normal form first, which is where the rule is
+  tried: that comes back to the same comparison.
 \<close>
 definition s_rule_lhs :: "chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_rule_lhs k \<Gamma> c us ps mj l = (case tspine l of (h, las) \<Rightarrow>
-     if h = tConst c us \<and> las \<noteq> [] \<and> butlast las = ps then k (RDefeq \<Gamma> mj (last las))
+     if h = tConst c us \<and> length las = Suc (length ps) then s_eqs k \<Gamma> (zip (ps @ [mj]) las)
      else k (RDefeq \<Gamma> (tApps (tConst c us) (ps @ [mj])) l))"
 
 text \<open>
   A constant with rules (\<open>s_rule\<close>) at levels \<open>us\<close>, applied to \<open>as\<close>. The argument that is looked
-  at is normalised; for the theorem of its head, the other arguments and its own (past the
-  parameters) are checked against the binders of the statement; the instance of the left side
-  has to be the term, and the result is the instance of the right side.
+  at is normalised; for the theorem of its head, the leading other arguments and its own (past
+  the parameters) are checked against the binders of the statement; the instance of the left
+  side has to be the term, and the result is the instance of the right side. The binders are
+  the arguments up to the indices of an inductive family, which the statement has as terms in
+  the fields, and the fields: as many of the other arguments as the statement has binders that
+  are not fields.
 \<close>
 definition s_rule_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> level list \<Rightarrow> tm list \<Rightarrow> resp option" where
   "s_rule_red C k \<Gamma> c us as = (case s_rule C c of
@@ -405,9 +416,11 @@ definition s_rule_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow
                   Some (np, E) \<Rightarrow> (case s_const C E of
                       Some (psE, tyE) \<Rightarrow>
                         if length us = length psE \<and> np \<le> length cargs then
-                          Option.bind (s_spine k \<Gamma> (tInstL psE us tyE) (take n as @ drop np cargs)) (\<lambda>r.
+                          Option.bind (s_spine k \<Gamma> (tInstL psE us tyE)
+                              (take (tpis tyE - (length cargs - np)) as @ drop np cargs)) (\<lambda>r.
                             if r = PBool True then
-                              (case tforalls (take n as @ drop np cargs) (tInstL psE us tyE) of
+                              (case tforalls (take (tpis tyE - (length cargs - np)) as @ drop np cargs)
+                                  (tInstL psE us tyE) of
                                 Some body \<Rightarrow> (case eq_sides body of
                                     Some (l, rr) \<Rightarrow>
                                       Option.bind (s_rule_lhs k \<Gamma> c us (take n as) mj l) (\<lambda>d.
@@ -764,6 +777,16 @@ lemma s_nat_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat k \<Ga
 
 lemma s_nat_rec_mono [partial_function_mono]: "mono_option (\<lambda>k. s_nat_rec k \<Gamma> T us as)"
   unfolding s_nat_rec_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+
+lemma s_eqs_mono [partial_function_mono]: "mono_option (\<lambda>k. s_eqs k \<Gamma> ps)"
+proof (induction ps)
+  case Nil
+  show ?case by (simp, tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+next
+  case (Cons p ps)
+  note Cons.IH[partial_function_mono]
+  show ?case by (cases p, simp, tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+qed
 
 lemma s_rule_lhs_mono [partial_function_mono]: "mono_option (\<lambda>k. s_rule_lhs k \<Gamma> c us ps mj l)"
   unfolding s_rule_lhs_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)

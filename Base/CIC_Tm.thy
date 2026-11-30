@@ -126,6 +126,13 @@ subsection \<open>Other operations\<close>
 lift_definition tInstL :: "name list \<Rightarrow> level list \<Rightarrow> tm \<Rightarrow> tm" is instLE
   by (simp add: lcAt_instLE)
 
+text \<open>The number of leading binders of a type.\<close>
+fun npis :: "expr \<Rightarrow> nat" where
+  "npis (ForallE _ b) = Suc (npis b)"
+| "npis _ = 0"
+
+lift_definition tpis :: "tm \<Rightarrow> nat" is npis .
+
 lift_definition tMaxFV :: "tm \<Rightarrow> nat" is mfv .
 lift_definition bMaxFV :: "body \<Rightarrow> nat" is mfv .
 

@@ -420,6 +420,16 @@ lemma tInstL_code [code]: "tInstL ps us t = tInstL_c ps us t"
 lemma tMaxFV_code [code]: "tMaxFV t = cmfv (ctm t)"
   by (simp add: ctm_def tMaxFV.rep_eq)
 
+fun cpis :: "cexpr \<Rightarrow> nat" where
+  "cpis (XPi _ _ b) = Suc (cpis b)"
+| "cpis _ = 0"
+
+lemma cpis_cache: "cpis (cache e) = npis e"
+  by (induction e) (simp_all add: xcons_defs)
+
+lemma tpis_code [code]: "tpis t = cpis (ctm t)"
+  by (simp add: ctm_def tpis.rep_eq cpis_cache)
+
 lemma bMaxFV_code [code]: "bMaxFV b = cmfv (cbody b)"
   by (simp add: cbody_def bMaxFV.rep_eq)
 

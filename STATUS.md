@@ -506,6 +506,33 @@ result.
     keeps 30,000). The chain: 3:35 to 1:29 (`Lean_Init`, 8 threads), modules 194 s to 71 s, of
     which evaluations 25 s. Defining the constants without the kernel's dependency check
     (`Defs`, which goes over all definitions each time) would save another 9 s; not taken.
+  - `Init.Data.Nat.Lemmas` complete (765 of 765): the two theorems by `omega` and their
+    auxiliary proofs are in its plan, with `lean_max_size` raised to 50,000,000 for that module
+    only (`Modules/Lean_Lemmas.thy`); about 1 s more. The chain: 13,385 declarations.
+  - Families of types (`ImplGen.implFamily`, the generic part in `lean/ImplRose.lean`, section
+    "Families"): indexed families, mutual groups, any number of recursive fields. Every
+    constructor of the group is a node of `ImplAux.Rose` with its other fields as label and its
+    recursive fields as children; every node has a signature (which type of the group, at
+    which indices: `out`), and a type at its indices is the subtype of the trees in which every
+    node has as many children as its constructor has recursive fields, each of the signature
+    the constructor gives it (`inp`), and whose root has that signature (`Fam`). The
+    recursors are `recI` at a motive by signature; at a node the motive at its own signature is
+    carried to the one in the subtype along the proof (`atNode`, by `Eq.rec`, which the checker
+    takes as its minor premise); their equations hold by `recI_node`. A survey of `Init` and
+    the parts of `Std` loaded with Lean: every inductive type already had a recipe but
+    `Std.DTreeMap.Internal.Impl` (its sort `max (u+1) (v+1)`, not `u+1`, which the older recipes
+    want) and `Std.Tactic.BVDecide.BVExpr` (indexed); the new recipe takes both, and Lean's
+    kernel accepts what it generates for them and for test types. It is the last of the recipes
+    in `Modules.generate` and `ImplGen.prepare`, so nothing in the chain changes. A cone of test
+    types (an indexed vector, a mutual pair, a binary tree, `Fin2`, a mutual indexed pair)
+    checks completely here, with the equations' proofs and functions by `brecOn`.
+  - Rules for inductive families (`s_rule_red`, `s_rule_lhs`, `s_eqs` in `CIC_SChk.thy`): the
+    equation of a recursor at a constructor states the indices as terms in the fields
+    (`Vec.rec … (n + 1) (cons a v) = …`), not as binders. The binders are now the leading
+    arguments, as many as the statement has binders that are not fields (`tpis`), and the left
+    side is compared with the term argument by argument where they differ (it was the major
+    premise only). The loader's `rule_of` counts the leading arguments that are bound
+    variables. Soundness: one new lemma (`s_eqs_sound`); the chain is unchanged.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -551,9 +578,11 @@ this size fails without a message; evaluation that generates code dynamically wo
 
 ### What does not work yet
 
-- Inductive types other than `Nat`, `Eq`, structures, and those implemented in `lean/Impl.lean`:
-  `List`, `Option`, `Sum` and so on; mutual or nested inductive predicates, and inductive
-  propositions that eliminate into `Type` other than the ones implemented by hand.
+- Inductive types: nested ones only through `List` and `Array` with one such field per
+  constructor (`ImplGen.implNested`), not through other containers (`Option I`,
+  `List (Nat × I)`) or mixed with other recursive fields; mutual or nested inductive predicates,
+  and inductive propositions that eliminate into `Type` other than the ones implemented by hand.
+  Types in `Sort u` that may be propositions (`PEmpty`) only by hand.
 - A ported statement cannot mention a generated inductive predicate: the bridge has no HOL
   description of it. It can be used inside proofs, or characterised by ported theorems as is
   done for `Nat.le`.
@@ -597,6 +626,7 @@ operations of `Nat`.
      evaluations (the wire hash and the equality of cached terms are the largest parts), the
      rest definitions and theorems.
 
-3. **Recursive data types** (`List` first)
-   - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive
-     types. Deferred until a target needs it.
+3. **Recursive data types**
+   - One recipe for all of them: whether `implFamily` can replace `implLinearRec` and
+     `implMultiRec` (results and time on the chain), and nesting through any container by
+     families.

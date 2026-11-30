@@ -37,6 +37,12 @@ local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Omega_Logic\<clo
 local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_Nat_Order\<close> "../export/mod/Init.Data.Nat.Order.sexp" "../plans/Init.Data.Nat.Order.plan"\<close>
 local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Omega\<close> "../export/mod/Init.Omega.sexp" "../plans/Init.Omega.plan"\<close>
 local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_Nat_Mod\<close> "../export/mod/Init.Data.Nat.Mod.sexp" "../plans/Init.Data.Nat.Mod.plan"\<close>
+text \<open>
+  Two theorems by \<open>omega\<close> (\<open>Nat.sub_max_sub_left\<close>, \<open>Nat.sub_min_sub_left\<close>) have proofs of
+  2.3 million nodes unshared (9,000 shared), above the usual limit; here they are taken.
+\<close>
+declare [[lean_max_size = 50000000]]
 local_setup \<open>Lean_Module.load_plan \<^binding>\<open>Init_Data_Nat_Lemmas\<close> "../export/mod/Init.Data.Nat.Lemmas.sexp" "../plans/Init.Data.Nat.Lemmas.plan"\<close>
+declare [[lean_max_size = 5000000]]
 
 end

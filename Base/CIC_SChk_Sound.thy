@@ -599,18 +599,51 @@ proof -
   qed
 qed
 
+lemma s_eqs_sound:
+  assumes "s_eqs k \<Gamma> ps = yes" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "\<forall>(a, b) \<in> list.set ps. sem M \<sigma> \<rho> a = sem M \<sigma> \<rho> b"
+  using assms(1)
+proof (induction ps)
+  case Nil
+  then show ?case by simp
+next
+  case (Cons p ps)
+  obtain a b where p: "p = (a, b)" by (cases p)
+  show ?case
+  proof (cases "a = b")
+    case True
+    with Cons p show ?thesis by simp
+  next
+    case False
+    with Cons.prems p have d: "k (RDefeq \<Gamma> a b) = yes" and r: "s_eqs k \<Gamma> ps = yes"
+      by (auto split: Option.bind_splits if_splits)
+    from K_defeq[OF d cx] Cons.IH[OF r] p show ?thesis by simp
+  qed
+qed
+
 lemma s_rule_lhs_sound:
   assumes r: "s_rule_lhs k \<Gamma> c us ps mj l = yes" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> (tApps (tConst c us) (ps @ [mj])) = sem M \<sigma> \<rho> l"
 proof (cases "tspine l")
   case (Pair h las)
   show ?thesis
-  proof (cases "h = tConst c us \<and> las \<noteq> [] \<and> butlast las = ps")
+  proof (cases "h = tConst c us \<and> length las = Suc (length ps)")
     case True
-    with r Pair have "k (RDefeq \<Gamma> mj (last las)) = yes" by (simp add: s_rule_lhs_def)
-    from K_defeq[OF this cx] have "sem M \<sigma> \<rho> mj = sem M \<sigma> \<rho> (last las)" .
-    moreover from True have "las = ps @ [last las]" by (metis append_butlast_last_id)
-    with tspine_eq[OF Pair] True have "l = tApps (tConst c us) (ps @ [last las])" by simp
+    with r Pair have e: "s_eqs k \<Gamma> (zip (ps @ [mj]) las) = yes" by (simp add: s_rule_lhs_def)
+    from True have len: "length (ps @ [mj]) = length las" by simp
+    have "map (sem M \<sigma> \<rho>) (ps @ [mj]) = map (sem M \<sigma> \<rho>) las"
+    proof (rule nth_equalityI)
+      show "length (map (sem M \<sigma> \<rho>) (ps @ [mj])) = length (map (sem M \<sigma> \<rho>) las)" using len by simp
+    next
+      fix i assume "i < length (map (sem M \<sigma> \<rho>) (ps @ [mj]))"
+      with len have i: "i < length (ps @ [mj])" "i < length las" by simp_all
+      then have "((ps @ [mj]) ! i, las ! i) \<in> list.set (zip (ps @ [mj]) las)"
+        by (metis in_set_conv_nth length_zip min_less_iff_conj nth_zip)
+      with s_eqs_sound[OF e cx] have "sem M \<sigma> \<rho> ((ps @ [mj]) ! i) = sem M \<sigma> \<rho> (las ! i)" by blast
+      with i show "map (sem M \<sigma> \<rho>) (ps @ [mj]) ! i = map (sem M \<sigma> \<rho>) las ! i"
+        by (metis nth_map)
+    qed
+    moreover from tspine_eq[OF Pair] True have "l = tApps (tConst c us) las" by simp
     ultimately show ?thesis by (simp add: sem_tApps)
   next
     case False
@@ -624,12 +657,12 @@ lemma s_rule_red_sound:
   assumes r: "s_rule_red C k \<Gamma> c us as = Some (PTm t)" and cx: "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> (tApps (tConst c us) as) = sem M \<sigma> \<rho> t"
 proof -
-  from r obtain n mj cargs np E psE tyE body l
+  from r obtain n mj xs E psE tyE body l
     where len: "length as = Suc n"
       and mj: "k (RWhnf True \<Gamma> (as ! n)) = Some (PTm mj)"
       and E: "s_const C E = Some (psE, tyE)" and lus: "length us = length psE"
-      and sp: "s_spine k \<Gamma> (tInstL psE us tyE) (take n as @ drop np cargs) = yes"
-      and fo: "tforalls (take n as @ drop np cargs) (tInstL psE us tyE) = Some body"
+      and sp: "s_spine k \<Gamma> (tInstL psE us tyE) xs = yes"
+      and fo: "tforalls xs (tInstL psE us tyE) = Some body"
       and es: "eq_sides body = Some (l, t)"
       and de: "s_rule_lhs k \<Gamma> c us (take n as) mj l = yes"
     unfolding s_rule_red_def

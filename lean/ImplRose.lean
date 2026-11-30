@@ -485,6 +485,109 @@ theorem recW_node (ar : N → Nat) (M : Sub (L := L) ar → Sort v)
     recW ar M nd ⟨node n cs, h⟩ = nd n cs (allRec (MW ar M) (lfR ar M) nd cs) h :=
   congrArg (fun f => f h) (rec_node (MW ar M) (lfR ar M) nd n cs)
 
+/-! Families of types: indexed and mutual
+
+For the implementations of inductive families and mutual groups of types (`ImplGen.implFamily`):
+as above, every constructor is a node whose label holds the number of the constructor and its
+other fields, with the recursive fields as its children; there are no leaves. Every node has a
+signature `out n : S`: which type of the group it builds and at which indices. The type at
+signature `s` is the subtype of the trees in which every node has `ar n` children, the `k`-th
+of signature `inp n k`, and whose root has signature `s` (`Fam`). The recursor takes a motive
+on signatures (`recI`); at a node, the motive at the node's own signature is carried to the
+signature in the subtype along the proof (`atNode`). -/
+
+section Fam
+variable {N S : Type u}
+
+def sigOf (out : N → S) (r : Rose PEmpty.{u+1} N) : S :=
+  rec (fun _ => S) (fun l => PEmpty.rec (fun _ => S) l) (fun n _ _ => out n) r
+
+theorem sig_node (out : N → S) (n : N) (cs : List (Rose PEmpty.{u+1} N)) :
+    sigOf out (node n cs) = out n :=
+  rec_node (fun _ => S) (fun l => PEmpty.rec (fun _ => S) l) (fun n _ _ => out n) n cs
+
+/-- The children, counted from `k`: the `i`-th has the signature `f (k + i)`. At `c :: cs` this
+    is `And (sigOf out c = f k) (KidsFrom out f cs (Nat.succ k))` by computation. -/
+def KidsFrom (out : N → S) (f : Nat → S) (cs : List (Rose PEmpty.{u+1} N)) (k : Nat) : Prop :=
+  @List.rec _ (fun _ => Nat → Prop) (fun _ => True)
+    (fun c _ r k => And (sigOf out c = f k) (r (Nat.succ k))) cs k
+
+/-- The `k`-th of the children has the signature `f k`. -/
+def KidsOk (out : N → S) (f : Nat → S) (cs : List (Rose PEmpty.{u+1} N)) : Prop :=
+  KidsFrom out f cs Nat.zero
+
+def ndI (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (n : N) (cs : List (Rose PEmpty.{u+1} N))
+    (b : Below (fun _ => Prop) cs) : Prop :=
+  And (len cs = ar n) (And (AllB cs b) (KidsOk out (inp n) cs))
+
+def WfI (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (t : Rose PEmpty.{u+1} N) : Prop :=
+  rec (fun _ => Prop) lfW (ndI ar out inp) t
+
+theorem wfI_node (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (n : N)
+    (cs : List (Rose PEmpty.{u+1} N)) :
+    WfI ar out inp (node n cs) =
+      ndI ar out inp n cs (allRec (fun _ => Prop) lfW (ndI ar out inp) cs) :=
+  rec_node (fun _ => Prop) lfW (ndI ar out inp) n cs
+
+def Fam (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (s : S) : Type u :=
+  Subtype (fun r : Rose PEmpty.{u+1} N => And (WfI ar out inp r) (sigOf out r = s))
+
+/-- A node, from the facts about its children; `e` is `rfl` where the signature is that of the
+    type. -/
+def mkNodeI (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (n : N) (cs : List (Rose PEmpty.{u+1} N))
+    (h : ndI ar out inp n cs (allRec (fun _ => Prop) lfW (ndI ar out inp) cs)) (s : S) (e : out n = s) :
+    Fam ar out inp s :=
+  ⟨node n cs, And.intro (cast (Eq.symm (wfI_node ar out inp n cs)) h) (Eq.trans (sig_node out n cs) e)⟩
+
+theorem wfI_parts (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (n : N)
+    (cs : List (Rose PEmpty.{u+1} N)) (h : WfI ar out inp (node n cs)) :
+    ndI ar out inp n cs (allRec (fun _ => Prop) lfW (ndI ar out inp) cs) :=
+  cast (wfI_node ar out inp n cs) h
+
+/-- What the recursor gives at a tree: the motive at every signature and every proof that the
+    tree is of the type there. -/
+def MWI (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (M : (s : S) → Fam ar out inp s → Sort v)
+    (r : Rose PEmpty.{u+1} N) : Sort (imax (u+1) v) :=
+  (s : S) → (h : And (WfI ar out inp r) (sigOf out r = s)) → M s ⟨r, h⟩
+
+def lfRI (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (M : (s : S) → Fam ar out inp s → Sort v)
+    (l : PEmpty.{u+1}) : MWI ar out inp M (leaf l) :=
+  PEmpty.rec (fun l => MWI ar out inp M (leaf l)) l
+
+def recI (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (M : (s : S) → Fam ar out inp s → Sort v)
+    (nd : (n : N) → (cs : List (Rose PEmpty.{u+1} N)) → Below (MWI ar out inp M) cs →
+      MWI ar out inp M (node n cs))
+    (s : S) (t : Fam ar out inp s) : M s t :=
+  rec (MWI ar out inp M) (lfRI ar out inp M) nd t.1 s t.2
+
+theorem recI_node (ar : N → Nat) (out : N → S) (inp : N → Nat → S)
+    (M : (s : S) → Fam ar out inp s → Sort v)
+    (nd : (n : N) → (cs : List (Rose PEmpty.{u+1} N)) → Below (MWI ar out inp M) cs →
+      MWI ar out inp M (node n cs))
+    (n : N) (cs : List (Rose PEmpty.{u+1} N)) (s : S)
+    (h : And (WfI ar out inp (node n cs)) (sigOf out (node n cs) = s)) :
+    recI ar out inp M nd s ⟨node n cs, h⟩ = nd n cs (allRec (MWI ar out inp M) (lfRI ar out inp M) nd cs) s h :=
+  congrArg (fun f => f s h) (rec_node (MWI ar out inp M) (lfRI ar out inp M) nd n cs)
+
+/-- At a node: from the motive at its own signature to every signature it is proved to have. -/
+def atNode (ar : N → Nat) (out : N → S) (inp : N → Nat → S) (M : (s : S) → Fam ar out inp s → Sort v)
+    (n : N) (cs : List (Rose PEmpty.{u+1} N))
+    (f : (h : And (WfI ar out inp (node n cs)) (sigOf out (node n cs) = out n)) → M (out n) ⟨node n cs, h⟩) :
+    MWI ar out inp M (node n cs) :=
+  fun s h =>
+    @Eq.rec S (out n)
+      (fun s' _ => (h : And (WfI ar out inp (node n cs)) (sigOf out (node n cs) = s')) → M s' ⟨node n cs, h⟩)
+      f s (Eq.trans (Eq.symm (sig_node out n cs)) (And.right h)) h
+
+/-- `atNode` at the node's own signature is what it is given. -/
+theorem atNode_self (ar : N → Nat) (out : N → S) (inp : N → Nat → S)
+    (M : (s : S) → Fam ar out inp s → Sort v) (n : N) (cs : List (Rose PEmpty.{u+1} N))
+    (f : (h : And (WfI ar out inp (node n cs)) (sigOf out (node n cs) = out n)) → M (out n) ⟨node n cs, h⟩)
+    (h : And (WfI ar out inp (node n cs)) (sigOf out (node n cs) = out n)) :
+    atNode ar out inp M n cs f (out n) h = f h := rfl
+
+end Fam
+
 end ImplAux.Rose
 
 end
