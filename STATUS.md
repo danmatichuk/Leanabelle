@@ -446,6 +446,12 @@ result.
     module. Still out in `Init.Prelude` (39): `Lean.ParserDescr` and what uses it; its
     constructors have two recursive fields (`binary p₁ p₂`), which neither `isLinearRec` nor
     `isNestedTree` in `ImplGen` covers.
+  - All 57 exported modules in the chain (the 23 for notation, tactics, `Grind`, `Meta`,
+    `Syntax`, `Array`, `Repr`, `ToString`, `Format` were passed over before, for want of
+    `Lean.Syntax`): 8,932 declarations, 3:59 with the new ones searched. Complete: `MetaTypes`
+    (469), `Control.State`, `Control.Do`, `ByteArray.Bootstrap`, `String.Bootstrap`. Most left
+    out in `Tactics` (231), `Format.Basic` (130), `Notation` (125), `Grind.Interactive` (97),
+    `Conv` (67), `Repr` (66).
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -458,7 +464,7 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, 6:45 when searching): modules of Lean's library as a chain.
+  - `Modules/` (`Lean_Init`, image, about 2 min by the plans): modules of Lean's library as a chain.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of
     another session is imported by its qualified name (`CIC_Port.CIC_Axioms`), and tests refer
