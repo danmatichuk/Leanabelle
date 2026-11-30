@@ -1,5 +1,5 @@
 theory CIC_Port
-  imports CIC_Base.CIC_SRun CIC_Model.CIC_Struct_Ext
+  imports CIC_Tm_Code CIC_Model.CIC_Struct_Ext
 begin
 
 text \<open>

@@ -662,20 +662,11 @@ definition s_dispatch :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow>
     | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e
     | RNat \<Gamma> e \<Rightarrow> s_nat k \<Gamma> e)"
 
-text \<open>The free variables of a term, added to a list.\<close>
-primrec fvs :: "expr \<Rightarrow> fvarId list \<Rightarrow> fvarId list" where
-  "fvs (BVar _) S = S"
-| "fvs (FVar x) S = x # S"
-| "fvs (Sort _) S = S"
-| "fvs (Const _ _) S = S"
-| "fvs (App e1 e2) S = fvs e1 (fvs e2 S)"
-| "fvs (Lam e1 e2) S = fvs e1 (fvs e2 S)"
-| "fvs (ForallE e1 e2) S = fvs e1 (fvs e2 S)"
-| "fvs (LetE e1 e2 e3 _) S = fvs e1 (fvs e2 (fvs e3 S))"
-| "fvs (Lit _) S = S"
-| "fvs (Proj _ _ e) S = fvs e S"
+text \<open>The free variables of a term; and the same in order, for going through them.\<close>
+lift_definition tfvs :: "tm \<Rightarrow> fvarId set" is fvars .
 
-lift_definition tfvs :: "tm \<Rightarrow> fvarId list \<Rightarrow> fvarId list" is fvs .
+definition tfvl :: "tm \<Rightarrow> fvarId list" where
+  "tfvl t = sorted_list_of_set (tfvs t)"
 
 text \<open>
   The variables that the variables \<open>S\<close> need: those that have a type, and the variables of
@@ -695,8 +686,9 @@ text \<open>A bound above the variables \<open>K\<close> that have a type, and a
 definition rbound :: "(fvarId, tm) mapping \<Rightarrow> fvarId list \<Rightarrow> nat" where
   "rbound m K = fold (\<lambda>x b. case Mapping.lookup m x of Some A \<Rightarrow> max b (Suc (max x (tMaxFV A))) | None \<Rightarrow> b) K 0"
 
-definition restrict :: "tctx \<Rightarrow> fvarId list \<Rightarrow> tctx" where
-  "restrict \<Gamma> S = (let K = closeL (cbound \<Gamma>) (\<lambda>x. map_option (\<lambda>A. tfvs A []) (Mapping.lookup (cmap \<Gamma>) x)) S [] in
+definition restrict :: "tctx \<Rightarrow> fvarId set \<Rightarrow> tctx" where
+  "restrict \<Gamma> S = (let K = closeL (cbound \<Gamma>) (\<lambda>x. map_option tfvl (Mapping.lookup (cmap \<Gamma>) x))
+       (sorted_list_of_set S) [] in
      Ctx (Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap \<Gamma>)) (rbound (cmap \<Gamma>) K))"
 
 text \<open>
@@ -715,12 +707,12 @@ fun req_ctx :: "req \<Rightarrow> tctx" where
 | "req_ctx (RNat \<Gamma> _) = \<Gamma>"
 
 text \<open>The free variables of the terms of a request.\<close>
-fun req_fvs :: "req \<Rightarrow> fvarId list" where
-  "req_fvs (RInfer _ e) = tfvs e []"
-| "req_fvs (RSort _ T) = tfvs T []"
-| "req_fvs (RDefeq _ a b) = tfvs a (tfvs b [])"
-| "req_fvs (RWhnf _ _ e) = tfvs e []"
-| "req_fvs (RNat _ e) = tfvs e []"
+fun req_fvs :: "req \<Rightarrow> fvarId set" where
+  "req_fvs (RInfer _ e) = tfvs e"
+| "req_fvs (RSort _ T) = tfvs T"
+| "req_fvs (RDefeq _ a b) = tfvs a \<union> tfvs b"
+| "req_fvs (RWhnf _ _ e) = tfvs e"
+| "req_fvs (RNat _ e) = tfvs e"
 
 fun req_with :: "tctx \<Rightarrow> req \<Rightarrow> req" where
   "req_with \<Gamma> (RInfer _ e) = RInfer \<Gamma> e"

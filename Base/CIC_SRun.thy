@@ -94,56 +94,86 @@ proof -
 qed
 
 text \<open>
-  The hash of a term looks at its top levels only (\<open>hash_depth\<close>): a request is hashed once for
-  every lookup, and a hash of the whole term would make that as costly as the term is large.
+  The hash of a whole term. In the generated code every compound node keeps its hash
+  (\<open>CIC_Tm_Code\<close> in \<open>Port\<close>), so that it is not computed again for every lookup.
 \<close>
-fun hash_sexpr :: "nat \<Rightarrow> expr \<Rightarrow> integer" where
-  "hash_sexpr 0 e = 0"
-| "hash_sexpr (Suc d) (BVar i) = 1 + integer_of_nat i"
-| "hash_sexpr (Suc d) (FVar x) = 2 + 7 * integer_of_nat x"
-| "hash_sexpr (Suc d) (Sort l) = 3"
-| "hash_sexpr (Suc d) (Const c us) = 5 + hash_name c"
-| "hash_sexpr (Suc d) (App f a) = (hash_sexpr d f * 31 + hash_sexpr d a * 17 + 11) mod 1000003"
-| "hash_sexpr (Suc d) (Lam A b) = (hash_sexpr d A * 37 + hash_sexpr d b * 19 + 13) mod 1000003"
-| "hash_sexpr (Suc d) (ForallE A b) = (hash_sexpr d A * 41 + hash_sexpr d b * 23 + 17) mod 1000003"
-| "hash_sexpr (Suc d) (LetE A v b nd) =
-     (hash_sexpr d A * 43 + hash_sexpr d v * 29 + hash_sexpr d b * 3 + 19) mod 1000003"
-| "hash_sexpr (Suc d) (Lit l) = (case l of
+primrec hash_full :: "expr \<Rightarrow> integer" where
+  "hash_full (BVar i) = 1 + integer_of_nat i"
+| "hash_full (FVar x) = 2 + 7 * integer_of_nat x"
+| "hash_full (Sort l) = 3"
+| "hash_full (Const c us) = 5 + hash_name c"
+| "hash_full (App f a) = (hash_full f * 31 + hash_full a * 17 + 11) mod 1000003"
+| "hash_full (Lam A b) = (hash_full A * 37 + hash_full b * 19 + 13) mod 1000003"
+| "hash_full (ForallE A b) = (hash_full A * 41 + hash_full b * 23 + 17) mod 1000003"
+| "hash_full (LetE A v b nd) =
+     (hash_full A * 43 + hash_full v * 29 + hash_full b * 3 + 19) mod 1000003"
+| "hash_full (Lit l) = (case l of
      literal.Nat n \<Rightarrow> (integer_of_nat n * 13 + 23) mod 1000003
    | literal.String s \<Rightarrow> 27 + fold (\<lambda>ch h. (h * 31 + integer_of_nat (of_char ch)) mod 1000003) s 7)"
-| "hash_sexpr (Suc d) (Proj S i e) = (hash_sexpr d e * 47 + integer_of_nat i + 29) mod 1000003"
+| "hash_full (Proj S i e) = (hash_full e * 47 + integer_of_nat i + 29) mod 1000003"
 
-definition hash_depth :: nat where "hash_depth = 8"
+lift_definition hash_tm :: "tm \<Rightarrow> integer" is hash_full .
 
-lemma hash_sexpr_code [code]:
-  "hash_sexpr d e = (if d = 0 then 0 else (case e of
-      BVar i \<Rightarrow> 1 + integer_of_nat i
-    | FVar x \<Rightarrow> 2 + 7 * integer_of_nat x
-    | Sort l \<Rightarrow> 3
-    | Const c us \<Rightarrow> 5 + hash_name c
-    | App f a \<Rightarrow> (hash_sexpr (d - 1) f * 31 + hash_sexpr (d - 1) a * 17 + 11) mod 1000003
-    | Lam A b \<Rightarrow> (hash_sexpr (d - 1) A * 37 + hash_sexpr (d - 1) b * 19 + 13) mod 1000003
-    | ForallE A b \<Rightarrow> (hash_sexpr (d - 1) A * 41 + hash_sexpr (d - 1) b * 23 + 17) mod 1000003
-    | LetE A v b nd \<Rightarrow>
-        (hash_sexpr (d - 1) A * 43 + hash_sexpr (d - 1) v * 29 + hash_sexpr (d - 1) b * 3 + 19) mod 1000003
-    | Lit l \<Rightarrow> (case l of
-        literal.Nat n \<Rightarrow> (integer_of_nat n * 13 + 23) mod 1000003
-      | literal.String s \<Rightarrow> 27 + fold (\<lambda>ch h. (h * 31 + integer_of_nat (of_char ch)) mod 1000003) s 7)
-    | Proj S i e \<Rightarrow> (hash_sexpr (d - 1) e * 47 + integer_of_nat i + 29) mod 1000003))"
-  by (cases d; cases e) simp_all
-
-lift_definition hash_tm :: "tm \<Rightarrow> integer" is "hash_sexpr hash_depth" .
+subsection \<open>Free variables\<close>
 
 text \<open>
-  The hash of a context looks at every entry, its variable and the top levels of its type
-  (\<open>hash_ctx_depth\<close>): the same term is asked about in many contexts that agree on the newest
-  variable, and a hash of that variable alone puts their requests in one bucket.
+  The free variables of a term, in order: the lists of the parts, merged. (Through a table, as
+  \<open>expr_of_w\<close> is, the hashes of the keys cost more than the walk saves.)
 \<close>
-definition hash_ctx_depth :: nat where "hash_ctx_depth = 4"
+fun umerge :: "nat list \<Rightarrow> nat list \<Rightarrow> nat list" where
+  "umerge [] ys = ys"
+| "umerge xs [] = xs"
+| "umerge (x # xs) (y # ys) =
+     (if x < y then x # umerge xs (y # ys) else if y < x then y # umerge (x # xs) ys
+      else x # umerge xs ys)"
 
+lemma umerge_set: "list.set (umerge xs ys) = list.set xs \<union> list.set ys"
+  by (induction xs ys rule: umerge.induct) auto
+
+lemma umerge_sorted: "sorted xs \<Longrightarrow> distinct xs \<Longrightarrow> sorted ys \<Longrightarrow> distinct ys \<Longrightarrow>
+    sorted (umerge xs ys) \<and> distinct (umerge xs ys)"
+  by (induction xs ys rule: umerge.induct) (auto simp: umerge_set)
+
+lemma finite_fvars [simp]: "finite (fvars e)"
+  by (induction e) simp_all
+
+lemma umerge_sorted_list_of_set:
+  assumes "finite A" "finite B"
+  shows "umerge (sorted_list_of_set A) (sorted_list_of_set B) = sorted_list_of_set (A \<union> B)"
+  using assms umerge_sorted[of "sorted_list_of_set A" "sorted_list_of_set B"]
+  by (intro sorted_distinct_set_unique) (simp_all add: umerge_set)
+
+definition fvl :: "expr \<Rightarrow> fvarId list" where
+  "fvl e = sorted_list_of_set (fvars e)"
+
+lemma fvl_code [code]:
+  "fvl e = (case e of
+      BVar _ \<Rightarrow> []
+    | FVar x \<Rightarrow> [x]
+    | Sort _ \<Rightarrow> []
+    | Const _ _ \<Rightarrow> []
+    | App a b \<Rightarrow> umerge (fvl a) (fvl b)
+    | Lam a b \<Rightarrow> umerge (fvl a) (fvl b)
+    | ForallE a b \<Rightarrow> umerge (fvl a) (fvl b)
+    | LetE a b c _ \<Rightarrow> umerge (fvl a) (umerge (fvl b) (fvl c))
+    | Lit _ \<Rightarrow> []
+    | Proj _ _ a \<Rightarrow> fvl a)"
+  by (cases e) (simp_all add: fvl_def umerge_sorted_list_of_set Un_assoc)
+
+lemma tfvl_code [code]: "tfvl t = fvl (Rep_tm t)"
+  by (simp add: tfvl_def fvl_def tfvs.rep_eq)
+
+lemma tfvs_code [code]: "tfvs t = list.set (tfvl t)"
+  by (simp add: tfvl_def tfvs.rep_eq)
+
+text \<open>
+  The hash of a context looks at every entry, its variable and its type: the same term is asked
+  about in many contexts that agree on the newest variable, and a hash of that variable alone
+  puts their requests in one bucket.
+\<close>
 definition hash_tctx :: "tctx \<Rightarrow> integer" where
   "hash_tctx \<Gamma> = fold (\<lambda>x h. (case Mapping.lookup (cmap \<Gamma>) x of
-       Some A \<Rightarrow> (h * 31 + integer_of_nat x * 7 + hash_sexpr hash_ctx_depth (Rep_tm A)) mod 1000003
+       Some A \<Rightarrow> (h * 31 + integer_of_nat x * 7 + hash_tm A) mod 1000003
      | None \<Rightarrow> h))
      (Mapping.ordered_keys (cmap \<Gamma>)) (integer_of_nat (cbound \<Gamma>) + 1)"
 
@@ -174,7 +204,8 @@ lemma restrict_same:
   shows "restrict \<Gamma> S = \<Gamma>"
 proof -
   define P :: "fvarId \<Rightarrow> tm \<Rightarrow> bool" where
-    "P = (\<lambda>x _. x \<in> list.set (closeL (cbound \<Gamma>) (\<lambda>x. map_option (\<lambda>A. tfvs A []) (Mapping.lookup (cmap \<Gamma>) x)) S []))"
+    "P = (\<lambda>x _. x \<in> list.set (closeL (cbound \<Gamma>) (\<lambda>x. map_option tfvl (Mapping.lookup (cmap \<Gamma>) x))
+       (sorted_list_of_set S) []))"
   obtain b where r: "restrict \<Gamma> S = Ctx (Mapping.filter P (cmap \<Gamma>)) b"
     by (simp add: restrict_def Let_def P_def)
   from assms r have k: "Mapping.keys (cmap \<Gamma>) \<subseteq> Mapping.keys (Mapping.filter P (cmap \<Gamma>))"

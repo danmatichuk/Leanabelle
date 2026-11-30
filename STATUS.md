@@ -491,9 +491,15 @@ result.
     `String.explode`, every character built bit by bit (now by the codes of the literal,
     `hash_name_code`: 30.6 s); the module file shares subterms, but the loader (`ml_wexpr`) and
     `expr_of_w` converted a shared subterm wherever it occurs (now once each, through a table:
-    `share_conv`, `expr_of_w_m`; 26.6 s). What remains is the checker itself: substitution
-    builds unshared terms, and every request computes the free variables of its terms
-    (`req_fvs`) by a walk over the whole term.
+    `share_conv`, `expr_of_w_m`; 26.6 s). Then the checker itself: substitution built unshared
+    terms, and every request computed the free variables of its terms by a walk over the whole
+    term. Now terms in code are a representation (`cexpr`, `Port/CIC_Tm_Code.thy`, through
+    `setup_lifting`) whose compound nodes carry their hash, free variables, largest free
+    variable and loose bound; instantiation and abstraction return untouched subterms as they
+    are. The one logical change: `tfvs` is a set (`restrict` takes a set). The cone: 15.8 s.
+    The chain (`Lean_Init`, 8 threads, against `212e919` under the same conditions):
+    evaluations 54.7 s to 29.2 s, but 3:37 to 3:35 in all; compiling and theorem building
+    grew by about 9 and 10 s. Most of the 194 s of module time is now outside the checker.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -581,8 +587,8 @@ operations of `Nat`.
      Compile once per theory and reuse.
    - The evaluations that still go through the full checker (`ok_ax`, `defn_expr`, porting)
      could be reflected once too, as the checks of a batch are.
-   - Contexts in the generated code: entries with their free variables, hash and bound cached
-     (a representation behind `[code abstract]`), once the evaluations no longer dominate.
+   - The per-batch overhead of the chain (compiling, theorem building, definitions), which
+     now dominates the checker's evaluations.
 
 3. **Recursive data types** (`List` first)
    - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive

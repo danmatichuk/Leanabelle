@@ -132,6 +132,40 @@ lemma expr_of_w_code [code]: "expr_of_w w = expr_of_w_m SMemo_Tab w"
 definition tm_of_w :: "wexpr \<Rightarrow> tm" where
   "tm_of_w w = the_tm (expr_of_w w)"
 
+text \<open>
+  In code a term from outside goes to the representation of terms (\<open>cexpr\<close>, \<open>CIC_Tm_Code\<close>)
+  directly, through a table, each subterm once.
+\<close>
+definition cexpr_of_w_m :: "(wexpr, cexpr) smemo_tab \<Rightarrow> wexpr \<Rightarrow> cexpr" where
+  "cexpr_of_w_m T w = cache (expr_of_w w)"
+
+lemma cexpr_of_w_m_code [code]:
+  "cexpr_of_w_m T w = smemo T (hash_w hash_w_depth w) (\<lambda>w. case w of
+      WBVar i \<Rightarrow> XBVar (nat_of_integer i)
+    | WFVar x \<Rightarrow> XFVar (nat_of_integer x)
+    | WSort l \<Rightarrow> XSort (level_of_w l)
+    | WConst c us \<Rightarrow> XConst (Name c) (map level_of_w us)
+    | WApp f a \<Rightarrow> xApp (cexpr_of_w_m T f) (cexpr_of_w_m T a)
+    | WLam A b \<Rightarrow> xLam (cexpr_of_w_m T A) (cexpr_of_w_m T b)
+    | WForallE A b \<Rightarrow> xPi (cexpr_of_w_m T A) (cexpr_of_w_m T b)
+    | WLetE A v b nd \<Rightarrow> xLet (cexpr_of_w_m T A) (cexpr_of_w_m T v) (cexpr_of_w_m T b) nd
+    | WLit l \<Rightarrow> XLit (lit_of_w l)
+    | WProj S i e \<Rightarrow> xProj (Name S) (nat_of_integer i) (cexpr_of_w_m T e)) w"
+  by (cases w) (simp_all add: smemo_def cexpr_of_w_m_def)
+
+lift_definition tm_of_w_c :: "wexpr \<Rightarrow> tm" is
+  "\<lambda>w. let c = cexpr_of_w_m SMemo_Tab w in if clbr c = 0 then c else XSort level.Zero"
+  by (auto simp: Let_def cexpr_of_w_m_def lcAt_lbr)
+
+lemma tm_of_w_code [code]: "tm_of_w w = tm_of_w_c w"
+proof (rule tm_eqI, simp only: tm_of_w_c.rep_eq)
+  have "Rep_tm (the_tm e) = (if lcAt 0 e then e else Sort level.Zero)" for e
+    using tm_of.rep_eq[of e] by (auto simp: the_tm_def tSort.rep_eq split: option.splits)
+  then show "Rep_tm (tm_of_w w) =
+      erase (let c = cexpr_of_w_m SMemo_Tab w in if clbr c = 0 then c else XSort level.Zero)"
+    by (simp add: tm_of_w_def cexpr_of_w_m_def Let_def lcAt_lbr)
+qed
+
 primrec entry_of_w :: "wentry \<Rightarrow> entry" where
   "entry_of_w (WDef c ps ty v h) =
      EItem (Def (Name c, map Name ps, tm_of_w ty, tm_of_w v, map_option nat_of_integer h))"
