@@ -91,6 +91,7 @@ Int.toNat?
 _private.Init.Data.Int.Basic.0.Int.zero_ne_one.match_1_1
 Int.zero_ne_one
 Int._aux_Init_Data_Int_Basic___macroRules_Int_term-[_+1]_1
+Int.term-[_+1]
 IntCast.casesOn
 IntCast.ctorIdx
 IntCast.mk._flat_ctor

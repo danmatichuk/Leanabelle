@@ -78,6 +78,12 @@ def generate (ns : Array Name) : MetaM Unit := do
         catch e =>
           setEnv env
           IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
+      else if ← ImplGen.isMultiRec n then
+        let env ← getEnv
+        try ImplGen.implMultiRec n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
       else if ← ImplGen.isPlainStructure n then
         unless (← getEnv).contains (ImplGen.implName (mkRecName n)) do
           let env ← getEnv

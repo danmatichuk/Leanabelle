@@ -43,6 +43,14 @@ yet:
   recursors are stated with the implementations; all hold by `rfl` except at a constructor with
   children, which holds by `ImplAux.Rose.rec_node`.
 
+* for an inductive type with a constructor that has several recursive fields, like
+  `Lean.ParserDescr` and `Std.Format`: not a proposition, no indices, not nested, in `Type u`,
+  the recursive fields of the type itself (not under binders): the type as the trees of
+  `ImplAux.Rose` in which every node has as many children as its constructor has recursive
+  fields (`ImplAux.Rose.Sub`). Every constructor is a node, labelled with its number and its
+  other fields; the children are the recursive fields. `rec` by `ImplAux.Rose.recW`, which takes
+  the list of children apart by its length; its equations hold by `ImplAux.Rose.recW_node`.
+
 * for an inductive predicate that eliminates into `Prop` only (no mutual or nested recursion):
   the type as its impredicative encoding, the least predicate closed under the constructors;
   the constructors; and `rec`, which goes through the encoded pair of a proof and the motive at
@@ -888,6 +896,255 @@ def implNested (I : Name) : MetaM Unit := do
       let name := if R == recName then iotaName rule.ctor else `ImplAux.Iota ++ R ++ rule.ctor
       addDecl <| .thmDecl { name, levelParams := rv.levelParams, type, value }
 
+/-! Types with several recursive fields in a constructor (`ImplRose.lean`, `Sub`) -/
+
+/-- The fields of a constructor at given parameters, and the positions of the recursive ones
+    (fields of the type `I ..` itself). Other fields must not refer to the type, and no field
+    may depend on a recursive one. -/
+partial def withRecFields {α} [Inhabited α] (I : Name) (ctorTy : Expr)
+    (k : Array Expr → Array Nat → MetaM α) : MetaM α :=
+  let rec go (ty : Expr) (fs : Array Expr) (rs : Array Nat) : MetaM α := do
+    match ty with
+    | .forallE n d b bi =>
+      let isRec := d.getAppFn.isConstOf I
+      if !isRec && (d.find? (·.isConstOf I)).isSome then
+        throwError "a recursive occurrence that is not a field of the type"
+      for q in rs do
+        if d.containsFVar fs[q]!.fvarId! then throwError "a field depends on a recursive field"
+      withLocalDecl n bi d fun x =>
+        go (b.instantiate1 x) (fs.push x) (if isRec then rs.push fs.size else rs)
+    | _ => k fs rs
+  go ctorTy #[] #[]
+
+/-- Is `I` such a type: not a proposition, no indices, not mutual or nested, in `Type u`, with a
+    constructor that has more than one recursive field? -/
+def isMultiRec (I : Name) : MetaM Bool := do
+  let .inductInfo ind ← getConstInfo I | return false
+  if ind.numIndices != 0 || !ind.isRec || ind.all.length != 1 || ind.isNested || ind.isUnsafe then
+    return false
+  forallTelescope ind.type fun ps r => do
+    let .sort (.succ _) := r | return false
+    try
+      let mut multi := false
+      for c in ind.ctors do
+        let ci ← getConstInfo c
+        let n ← withRecFields I (← instantiateForall ci.type ps) fun _ rs => pure rs.size
+        if n > 1 then multi := true
+      return multi
+    catch _ => return false
+
+def arityName (I : Name) : Name := `ImplAux.Arity ++ I
+def selName (I : Name) : Name := `ImplAux.Sel ++ I
+def labelName (I : Name) : Name := `ImplAux.Label ++ I
+
+/-- The implementation of such a type, by `ImplAux.Rose.Sub L N ar`: `L` is empty, `N` the sum of
+    the other fields of the constructors, `ar` the number of recursive fields of a constructor.
+    A constructor is `ImplAux.Rose.mkNode` at its recursive fields; `rec` is `ImplAux.Rose.recW`,
+    which takes the children apart by `caseNil` and `caseCons`. The equations of the recursor
+    hold by `ImplAux.Rose.recW_node`. -/
+def implMultiRec (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let np := ind.numParams
+  let lvls := ind.levelParams
+  let lps := lvls.map mkLevelParam
+  let ctors ← ind.ctors.toArray.mapM getConstInfo
+  let nc := ctors.size
+  let recName := mkRecName I
+  let names : NameSet := ind.ctors.foldl (·.insert ·) (({} : NameSet).insert I |>.insert recName)
+  let imp := toImpl names
+  let s ← forallTelescope ind.type fun _ r => return r.sortLevel!
+  let .succ u := s | throwError "not in Type u: {I}"
+  let lift (F : Expr) : MetaM Expr := do return mkApp (.const ``PULift [s, ← getLevel F]) F
+  let up (L x : Expr) : Expr := mkApp2 (.const ``PULift.up L.getAppFn.constLevels!) L.appArg! x
+  let nat := mkConst ``Nat
+  let zero := mkConst ``Nat.zero
+  let dpair (sel : Expr) := mkApp2 (.const ``ImplAux.DPair [Level.one, s]) nat sel
+  let dmk (sel n x : Expr) := mkApp4 (.const ``ImplAux.DPair.mk [Level.one, s]) nat sel n x
+  let recPos ← forallTelescope ind.type fun ps _ =>
+    ctors.mapM fun c => do withRecFields I (← instantiateForall c.type ps) fun _ rs => pure rs
+  let others (j : Nat) (fs : Array Expr) : Array Expr :=
+    (Array.range fs.size).filter (!recPos[j]!.contains ·) |>.map (fs[·]!)
+  let nodeLs (ps : Array Expr) : MetaM (Array Expr) :=
+    (Array.range nc).mapM fun j => do
+      forallTelescope (← instantiateForall ctors[j]!.type ps) fun fs _ => do
+        lift (← tupleTy (others j fs))
+  let L := mkConst ``PEmpty [s]
+  -- the selector of `N` and `N` itself as constants, so that the terms below stay small
+  let selTy ← forallTelescope ind.type fun ps _ => do mkForallFVars ps (← mkArrow nat (mkSort s))
+  let selVal ← forallTelescope ind.type fun ps _ => do
+    mkLambdaFVars ps (← sumSels s (← nodeLs ps))[0]!
+  addDef (selName I) lvls selTy selVal
+  let selAt (ps : Array Expr) := mkAppN (.const (selName I) lps) ps
+  let labelTy ← forallTelescope ind.type fun ps _ => mkForallFVars ps (mkSort s)
+  let labelVal ← forallTelescope ind.type fun ps _ => mkLambdaFVars ps (dpair (selAt ps))
+  addDef (labelName I) lvls labelTy labelVal
+  -- `N` at the parameters, with its selectors
+  let mkN (ps : Array Expr) : MetaM (Expr × Array Expr × Array Expr) := do
+    let Ls ← nodeLs ps
+    let sels ← sumSels s Ls
+    return (mkAppN (.const (labelName I) lps) ps, sels.set! 0 (selAt ps), Ls)
+  -- the number of recursive fields, by the number of the constructor
+  let arTy ← forallTelescope ind.type fun ps _ => do
+    let (N, _, _) ← mkN ps
+    mkForallFVars ps (← mkArrow N nat)
+  let arVal ← forallTelescope ind.type fun ps _ => do
+    let (N, _, _) ← mkN ps
+    let rec byNum : List Nat → MetaM Expr
+      | [] => withLocalDeclD `m nat fun m => mkLambdaFVars #[m] zero
+      | k :: ks => do
+        let rest ← byNum ks
+        withLocalDeclD `m nat fun m => do
+          let sc ← withLocalDeclD `m' nat fun m' => withLocalDeclD `r nat fun r =>
+            mkLambdaFVars #[m', r] (mkApp rest m').headBeta
+          mkLambdaFVars #[m]
+            (mkApp4 (.const ``Nat.rec [Level.one]) (mkLambda `n .default nat nat) (succs k zero) sc m)
+    let f ← byNum (recPos.toList.map (·.size))
+    withLocalDeclD `n N fun n => mkLambdaFVars (ps.push n) (mkApp f (.proj ``ImplAux.DPair 0 n)).headBeta
+  addDef (arityName I) lvls arTy arVal
+  let arAt (ps : Array Expr) := mkAppN (.const (arityName I) lps) ps
+  let rose (N : Expr) := mkApp2 (.const ``ImplAux.Rose [u]) L N
+  -- the type
+  let tyVal ← forallTelescope ind.type fun ps _ => do
+    let (N, _, _) ← mkN ps
+    mkLambdaFVars ps (mkAppN (.const ``ImplAux.Rose.Sub [u]) #[L, N, arAt ps])
+  addDef (implName I) lvls ind.type tyVal
+  let implTy (ps : Array Expr) := mkAppN (.const (implName I) lps) ps
+  let listOf (T : Expr) (xs : Array Expr) : Expr :=
+    xs.foldr (fun x acc => mkApp3 (.const ``List.cons [u]) T x acc) (mkApp (.const ``List.nil [u]) T)
+  -- the constructors
+  for j in [0:nc] do
+    let c := ctors[j]!
+    let .ctorInfo cv := c | throwError "not a constructor: {c.name}"
+    let ty := imp c.type
+    let val ← forallBoundedTelescope ty (some (np + cv.numFields)) fun xs _ => do
+      let ps := xs.extract 0 np
+      let fs := xs.extract np xs.size
+      let (N, sels, Ls) ← mkN ps
+      let n := dmk sels[0]! (succs j zero) (up Ls[j]! (← tupleVal (others j fs)))
+      let cs := listOf (implTy ps) (recPos[j]!.map (fs[·]!))
+      let h ← mkEqRefl (succs recPos[j]!.size zero)
+      mkLambdaFVars xs (mkAppN (.const ``ImplAux.Rose.mkNode [u]) #[L, N, arAt ps, n, cs, h])
+    addDef (implName c.name) c.levelParams ty val
+  -- the recursor
+  let rc ← getConstInfo recName
+  let rty := imp rc.type
+  let us := rc.levelParams.map mkLevelParam
+  let v := us.head!
+  -- the sort of `Below MW cs → MW r`
+  let vP := Level.imax (Level.max Level.one v) v
+  let rval ← forallBoundedTelescope rty (some (np + 1 + nc + 1)) fun xs _ => do
+    let ps := xs.extract 0 np
+    let motive := xs[np]!
+    let mins := xs.extract (np + 1) (np + 1 + nc)
+    let t := xs[np + 1 + nc]!
+    let (N, sels, Ls) ← mkN ps
+    let ar := arAt ps
+    let R := rose N
+    let listR := mkApp (.const ``List [u]) R
+    let MW := mkAppN (.const ``ImplAux.Rose.MW [u, v]) #[L, N, ar, motive]
+    let below (cs : Expr) := mkAppN (.const ``ImplAux.Rose.Below [u, v]) #[L, N, MW, cs]
+    let node (n cs : Expr) := mkAppN (.const ``ImplAux.Rose.node [u]) #[L, N, n, cs]
+    let wf (r : Expr) := mkAppN (.const ``ImplAux.Rose.Wf [u]) #[L, N, ar, r]
+    let sub (r h : Expr) := mkAppN (.const ``Subtype.mk [s]) #[R, mkAppN (.const ``ImplAux.Rose.Wf [u]) #[L, N, ar], r, h]
+    let nd ← withLocalDeclD `n N fun n => withLocalDeclD `cs listR fun cs =>
+      withLocalDeclD `b (below cs) fun b => do
+        let e ← sumElim Ls sels
+          (fun tag x => mkApp MW (node (dmk sels[0]! tag x) cs))
+          (fun j x => do
+            let nj := dmk sels[0]! (succs j zero) x
+            let rs := recPos[j]!
+            let k := rs.size
+            -- `P cs' = Below MW cs' → MW (node nj cs')`
+            let P ← withLocalDeclD `cs listR fun c => do
+              mkLambdaFVars #[c] (← mkArrow (below c) (mkApp MW (node nj c)))
+            -- at the children `as`: the minor premise
+            let atKids (as : Array Expr) : MetaM Expr := do
+              let csK := listOf R as
+              withLocalDeclD `b (below csK) fun b => withLocalDeclD `h (wf (node nj csK)) fun h => do
+                let kids := mkAppN (.const ``ImplAux.Rose.wf_kids [u]) #[L, N, ar, nj, csK, h]
+                let mut pf := kids
+                let mut bl := b
+                let mut subs := #[]
+                let mut ihs := #[]
+                -- `AllB (a :: rest) _` is `And (Wf a) (AllB rest _)`; by `And.left` and
+                -- `And.right`, since the checker has no projections out of propositions
+                let allB (cs : Expr) := mkAppN (.const ``ImplAux.Rose.AllB [u]) #[L, N, cs,
+                  mkAppN (.const ``ImplAux.Rose.allRec [u, Level.one])
+                    #[L, N, mkLambda `r .default R (mkSort Level.zero),
+                      mkAppN (.const ``ImplAux.Rose.lfW [u]) #[L],
+                      mkAppN (.const ``ImplAux.Rose.ndW [u]) #[L, N, ar], cs]]
+                for i in [0:k] do
+                  let rest := listOf R (as.extract (i + 1) k)
+                  let hi := mkAppN (mkConst ``And.left) #[wf as[i]!, allB rest, pf]
+                  let s' := sub as[i]! hi
+                  subs := subs.push s'
+                  ihs := ihs.push (mkApp (Expr.proj ``PProd 0 bl) hi)
+                  pf := mkAppN (mkConst ``And.right) #[wf as[i]!, allB rest, pf]
+                  bl := .proj ``PProd 1 bl
+                let .ctorInfo cv := ctors[j]! | throwError "not a constructor"
+                let oth := tupleProjs (cv.numFields - k) (.proj ``PULift 0 x)
+                let mut args := #[]
+                let mut oi := 0
+                let mut ri := 0
+                for f in [0:cv.numFields] do
+                  if rs.contains f then
+                    args := args.push subs[ri]!
+                    ri := ri + 1
+                  else
+                    args := args.push oth[oi]!
+                    oi := oi + 1
+                mkLambdaFVars #[b, h] (mkAppN mins[j]! (args ++ ihs))
+            -- take the list apart: `go i P as` for the children `as` so far, `i` still to come
+            let rec go (i : Nat) (P : Expr) (as : Array Expr) : MetaM Expr := do
+              match i with
+              | 0 =>
+                let x ← atKids as
+                return mkAppN (.const ``ImplAux.Rose.caseNil [u, vP]) #[R, P, x]
+              | i + 1 =>
+                let f ← withLocalDeclD `a R fun a => withLocalDeclD `t listR fun tl => do
+                  let htTy ← mkEq (mkAppN (.const ``ImplAux.Rose.len [u]) #[R, tl]) (succs i zero)
+                  withLocalDeclD `ht htTy fun ht => do
+                    let P' ← withLocalDeclD `cs listR fun c => do
+                      mkLambdaFVars #[c] (mkApp P (mkApp3 (.const ``List.cons [u]) R a c)).headBeta
+                    mkLambdaFVars #[a, tl, ht] (mkApp2 (← go i P' (as.push a)) tl ht)
+                return mkAppN (.const ``ImplAux.Rose.caseCons [u, vP]) #[R, P, succs i zero, f]
+            let split ← go k P #[]
+            withLocalDeclD `h (wf (node nj cs)) fun h => do
+              let hl := mkAppN (.const ``ImplAux.Rose.wf_len [u]) #[L, N, ar, nj, cs, h]
+              mkLambdaFVars #[h] (mkAppN split #[cs, hl, b, h]))
+        mkLambdaFVars #[n, cs, b] (mkApp2 e (.proj ``ImplAux.DPair 0 n) (.proj ``ImplAux.DPair 1 n)).headBeta
+    mkLambdaFVars xs (mkAppN (.const ``ImplAux.Rose.recW [u, v]) #[L, N, ar, motive, nd, t])
+  addDef (implName recName) rc.levelParams rty rval
+  -- how the recursor computes: by `recW_node`
+  let .recInfo rv ← getConstInfo recName | throwError "not a recursor: {recName}"
+  for rule in rv.rules do
+    let (type, value) ← forallBoundedTelescope rty (some (np + 1 + nc)) fun pre rest => do
+      let .forallE _ majTy _ _ := rest | throwError "no major premise"
+      let cparams := majTy.getAppArgs
+      let clevels := majTy.getAppFn.constLevels!
+      let ci ← getConstInfo rule.ctor
+      let cty := imp (← instantiateForall (ci.type.instantiateLevelParams ci.levelParams clevels) cparams)
+      forallTelescope cty fun fs _ => do
+        let major := mkAppN (.const (implName rule.ctor) clevels) (cparams ++ fs)
+        let lhs := mkAppN (.const (implName recName) us) (pre.push major)
+        let rhs := (imp (rule.rhs.instantiateLevelParams rv.levelParams us)).beta (pre ++ fs)
+        let type ← mkForallFVars (pre ++ fs) (← mkEq lhs rhs)
+        let recApp := (← instantiateValueLevelParams (← getConstInfo (implName recName)) us).beta (pre.push major)
+        let rargs := recApp.getAppArgs   -- L N ar motive nd t
+        let ctorApp := (← instantiateValueLevelParams (← getConstInfo (implName rule.ctor)) clevels).beta
+          (cparams ++ fs)
+        let cargs := ctorApp.getAppArgs  -- L N ar n cs h
+        let N := cargs[1]!
+        let R := rose N
+        let subT := mkAppN (.const ``ImplAux.Rose.Sub [u]) #[L, N, cargs[2]!]
+        let val := mkAppN (.const ``Subtype.val [s]) #[R, mkAppN (.const ``ImplAux.Rose.Wf [u]) #[L, N, cargs[2]!]]
+        let cs := mkAppN (.const ``ImplAux.Rose.lmap [u]) #[subT, R, val, cargs[4]!]
+        let h := Expr.proj ``Subtype 1 major
+        let proof := mkAppN (.const ``ImplAux.Rose.recW_node [u, v])
+          #[rargs[0]!, rargs[1]!, rargs[2]!, rargs[3]!, rargs[4]!, cargs[3]!, cs, h]
+        return (type, ← mkLambdaFVars (pre ++ fs) proof)
+    addDecl <| .thmDecl { name := iotaName rule.ctor, levelParams := rv.levelParams, type, value }
+
 /-! Inductive predicates -/
 
 /-- Is `I` an inductive predicate that eliminates into `Prop` only? -/
@@ -1163,6 +1420,12 @@ def prepare (roots : List Name) : MetaM (List Name) := do
       else if ← isLinearRec n then
         let env ← getEnv
         try implLinearRec n
+        catch e =>
+          setEnv env
+          logWarning m!"no implementation generated for {n}: {e.toMessageData}"
+      else if ← isMultiRec n then
+        let env ← getEnv
+        try implMultiRec n
         catch e =>
           setEnv env
           logWarning m!"no implementation generated for {n}: {e.toMessageData}"

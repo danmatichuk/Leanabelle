@@ -122,6 +122,9 @@ Lean.Internal.coeM
 Lean.Internal.liftCoeM
 boolToProp
 boolToSort
+coeFunNotation
+coeNotation
+coeSortNotation
 decPropToBool
 instCoeHTC
 instCoeHTCOfCoeHeadOfCoeOTC

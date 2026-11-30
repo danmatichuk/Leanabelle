@@ -1,0 +1,8 @@
+Lean.Parser.Tactic.cutsat
+Lean.Parser.Tactic.grind
+Lean.Parser.Tactic.grindTrace
+Lean.Parser.Tactic.grind_linarith
+Lean.Parser.Tactic.grind_order
+Lean.Parser.Tactic.grobner
+Lean.Parser.Tactic.lia
+Lean.Parser.Tactic.sym

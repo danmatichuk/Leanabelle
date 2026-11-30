@@ -131,6 +131,9 @@ List.cons_append
 List.lex._auto_1
 List.lex.match_1
 List.lex._f
+List.lex
+List.cons_lex_cons
+List.cons_lex_nil
 List.getLast?.match_1
 List.filter.match_1
 List.elem._f
@@ -496,6 +499,8 @@ List.length_nil
 List.length_replicate
 List.length_set
 List.length_singleton
+List.lex._sunfold
+List.lex_nil
 List.lookup.match_1
 List.lookup._f
 List.lookup
@@ -533,6 +538,8 @@ List.modifyTailIdx.go._sunfold
 List.modifyTailIdx_succ_cons
 List.modifyTailIdx_succ_nil
 List.modifyTailIdx_zero
+List.nil_lex_cons
+List.nil_lex_nil
 List.removeAll
 List.nil_removeAll
 List.zipWithAll.match_1
@@ -694,6 +701,11 @@ List._aux_Init_Data_List_Basic___macroRules_List_term_<+__1
 List._aux_Init_Data_List_Basic___macroRules_List_term_<:+:__1
 List._aux_Init_Data_List_Basic___macroRules_List_term_<:+__1
 List._aux_Init_Data_List_Basic___macroRules_List_term_~__1
+List.term_<+:_
+List.term_<+_
+List.term_<:+:_
+List.term_<:+_
+List.term_~_
 _private.Init.Data.List.Basic.0.List.append.match_1.eq_1
 _private.Init.Data.List.Basic.0.List.append.match_1.eq_2
 _private.Init.Data.List.Basic.0.List.beq.match_1.eq_1

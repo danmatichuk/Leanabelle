@@ -66,6 +66,7 @@ Array.eraseIdx
 _private.Init.Data.Array.Basic.0.Array.erase._proof_1
 Array.erase
 Array.instInhabited
+Array.eraseIdx!
 Array.eraseIdx._unary.induct
 Array.eraseIdx.congr_simp
 Array.eraseIdx.induct
@@ -130,6 +131,7 @@ Array.findSomeM?._sparseCasesOn_1
 Array.findSomeM?.match_1
 Array.findSomeM?
 Array.findSome?
+Array.findSome!
 Array.findSomeRev?
 _private.Init.Data.Array.Basic.0.Array.firstM.go._proof_1
 _private.Init.Data.Array.Basic.0.Array.firstM.go
@@ -154,6 +156,10 @@ Array.forM_eq_forM
 Array.forRevM
 List.size_toArray
 List.getElem_toArray._proof_1
+List.getElem?_toArray
+List.getElem!_toArray
+Array.getElem!_toList
+Array.getElem?_toList
 Array.getElem_mem._simp_1
 _private.Init.Data.Array.Basic.0.Array.getEvenElems.match_1
 Array.getEvenElems
@@ -172,6 +178,7 @@ _private.Init.Data.Array.Basic.0.Array.insertIdx.loop
 Array.size_push
 _private.Init.Data.Array.Basic.0.Array.insertIdx._proof_1
 Array.insertIdx
+Array.insertIdx!
 Array.insertIdxIfInBounds
 Array.isEqvAux._f
 Array.isEqvAux
@@ -189,6 +196,8 @@ Array.instGetElemUSizeLtNatToNatSize
 Array.instHAppendList
 Array.instLE
 Array.instLT
+Array.repr
+Array.instRepr
 Array.isEmpty
 Array.isEqvAux._proof_1
 Array.isEqvAux._proof_2
@@ -271,6 +280,7 @@ Array.sum
 Array.swap.congr_simp
 Array.swapAt._auto_1
 Array.swapAt
+Array.swapAt!
 Array.swapIfInBounds
 Array.take
 _private.Init.Data.Array.Basic.0.Array.takeWhile.go._unary._proof_1
@@ -344,3 +354,4 @@ _private.Init.Data.Array.Basic.0.List.toArrayAux.eq_def
 _private.Init.Data.Array.Basic.0.List.toArrayAux.match_1.eq_1
 _private.Init.Data.Array.Basic.0.List.toArrayAux.match_1.eq_2
 _aux_Init_Data_Array_Basic___macroRules_term#[_,]_1
+term#[_,]

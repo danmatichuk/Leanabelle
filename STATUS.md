@@ -452,6 +452,21 @@ result.
     (469), `Control.State`, `Control.Do`, `ByteArray.Bootstrap`, `String.Bootstrap`. Most left
     out in `Tactics` (231), `Format.Basic` (130), `Notation` (125), `Grind.Interactive` (97),
     `Conv` (67), `Repr` (66).
+  - Types with several recursive fields in a constructor (`ImplGen.implMultiRec`): what was
+    left out above came almost all from `Lean.ParserDescr` (13 constructors, up to two
+    recursive fields; every `syntax` declaration is one) and `Std.Format` (8, `append` has
+    two). Implemented as the subtype of the trees of `ImplAux.Rose` in which every node has as
+    many children as its constructor has recursive fields (`ImplAux.Rose.Sub`, `Wf`): every
+    constructor a node, labelled with its number and other fields; `rec` by
+    `ImplAux.Rose.recW` (`rec` at the motive for every proof of `Wf`), the children taken
+    apart by their length (`caseNil`, `caseCons`); the equations by one application of
+    `recW_node` each (from `rec_node`). The generic part is written once in `ImplRose.lean`;
+    the generated terms name the label type and its selector (`ImplAux.Label`, `ImplAux.Sel`),
+    which brings the recursor of `ParserDescr` from 179,000 to 11,000 nodes (unshared), and use
+    `And.left`/`And.right`, not projections, since the checker has none out of propositions.
+    The chain: 10,021 declarations (8,932), none lost, all searched in 5:55 (24 threads); by
+    the plans 3:44 with 8 threads, modules 212 s in all, `Init.Prelude` 40 s (23 s). Every
+    module now complete but `Init.WF` (2 out) and `Array.GetLit` (1).
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic

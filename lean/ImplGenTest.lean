@@ -38,6 +38,19 @@ inductive Tr2 where
   | a : Array Tr2 → Tr2
   | b : String → Array Tr2 → Tr2
 
+/- Several recursive fields in a constructor (`ImplGen.implMultiRec`): with a parameter, the
+   recursive fields not last and not adjacent; and `Lean.ParserDescr`, `Std.Format`. -/
+inductive Bin (α : Type u) where
+  | tip : Bin α
+  | one : α → Bin α → Bin α
+  | br : Bin α → Nat → Bin α → α → Bin α
+  | three : Bin α → Bin α → Bin α → Bin α
+
+run_meta do
+  for n in [``Bin, ``Lean.ParserDescr, ``Std.Format] do
+    unless ← ImplGen.isMultiRec n do throwError "not a type with several recursive fields: {n}"
+    ImplGen.implMultiRec n
+
 run_meta do
   for n in [``Tr, ``Tr2, ``Lean.Syntax] do
     unless ← ImplGen.isNestedTree n do throwError "not a nested type of that kind: {n}"

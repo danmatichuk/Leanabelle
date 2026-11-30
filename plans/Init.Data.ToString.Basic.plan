@@ -10,6 +10,7 @@ ToString.recOn
 ToString.toString
 addParenHeuristic
 instReprExcept.match_1
+instReprExcept
 instToStringBool
 instToStringChar
 instToStringDecidable.match_1
@@ -18,6 +19,7 @@ instToStringExcept.match_1
 instToStringExcept
 instToStringNat
 instToStringFin
+instToStringFormat
 instToStringId._aux_1
 instToStringId
 instToStringId_1._aux_1

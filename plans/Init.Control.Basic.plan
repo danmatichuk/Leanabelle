@@ -95,3 +95,9 @@ _aux_Init_Control_Basic___macroRules_term_<=<__1
 _aux_Init_Control_Basic___macroRules_term_<||>__1
 _aux_Init_Control_Basic___macroRules_term_=<<__1
 _aux_Init_Control_Basic___macroRules_term_>=>__1
+term_<&&>_
+term_<&>_
+term_<=<_
+term_<||>_
+term_=<<_
+term_>=>_
