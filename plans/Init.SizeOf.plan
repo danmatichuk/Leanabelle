@@ -97,6 +97,7 @@ Lean.Syntax._sizeOf_2_eq
 Lean.Syntax.atom.sizeOf_spec
 Lean.Syntax.ident.sizeOf_spec
 Lean.Syntax.missing.sizeOf_spec
+Lean.Syntax.node.sizeOf_spec
 Lean.TSyntax._sizeOf_1
 Lean.TSyntax._sizeOf_inst
 Lean.TSyntax.mk.sizeOf_spec

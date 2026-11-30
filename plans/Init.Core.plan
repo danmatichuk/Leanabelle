@@ -343,6 +343,12 @@ Lean.Name.num.inj
 Lean.Name.num.injEq
 Lean.Name.str.inj
 Lean.Name.str.injEq
+Lean.Syntax.atom.inj
+Lean.Syntax.atom.injEq
+Lean.Syntax.ident.inj
+Lean.Syntax.ident.injEq
+Lean.Syntax.node.inj
+Lean.Syntax.node.injEq
 Lean.opaqueId
 List.cons.inj
 List.cons.injEq

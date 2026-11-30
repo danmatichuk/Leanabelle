@@ -145,7 +145,7 @@ fun current ctxt =
 (*the size of a batch, in nodes of its terms, and the time one evaluation of it may take*)
 val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<close> (K 30000);
 (*a declaration that is larger than a batch is a batch of its own, up to this size*)
-val max_size = Attrib.setup_config_int \<^binding>\<open>lean_max_size\<close> (K 300000);
+val max_size = Attrib.setup_config_int \<^binding>\<open>lean_max_size\<close> (K 5000000);
 val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 12);
 (*the least time for a part of a batch that is searched in halves: each half gets half the
   time, but not less than this*)

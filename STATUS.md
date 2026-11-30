@@ -440,8 +440,12 @@ result.
     All modules searched again: 6,821 declarations (6,656 before, none lost), 3:18 with 8
     threads. Now in: the recursors of `Lean.Syntax` with their equations (but
     `ImplAux.Iota.Lean.Syntax.node`), `Init.SizeOf` 155 (114), `Init.Core` 1,134 (1,099).
-    Still out in `Init.Prelude` (61): the `ParserDescr` family, `ImplAux.Rose.rec_node` (too
-    large), `ImplAux.Iota.Lean.Syntax.node`.
+    With the size limit raised (`lean_max_size` 5,000,000; it was there for the code generator,
+    which no longer sees the data): `ImplAux.Rose.rec_node` checks in 1.6 s, and with it
+    `ImplAux.Iota.Lean.Syntax.node`. The chain: 6,850 declarations, 3:17 searching every
+    module. Still out in `Init.Prelude` (39): `Lean.ParserDescr` and what uses it; its
+    constructors have two recursive fields (`binary p₁ p₂`), which neither `isLinearRec` nor
+    `isNestedTree` in `ImplGen` covers.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
