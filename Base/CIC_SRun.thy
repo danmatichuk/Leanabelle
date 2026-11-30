@@ -129,8 +129,10 @@ text \<open>
 definition hash_ctx_depth :: nat where "hash_ctx_depth = 4"
 
 definition hash_tctx :: "tctx \<Rightarrow> integer" where
-  "hash_tctx \<Gamma> = fold (\<lambda>(x, A) h.
-     (h * 31 + integer_of_nat x * 7 + hash_sexpr hash_ctx_depth (Rep_tm A)) mod 1000003) \<Gamma> 1"
+  "hash_tctx \<Gamma> = fold (\<lambda>x h. (case Mapping.lookup (cmap \<Gamma>) x of
+       Some A \<Rightarrow> (h * 31 + integer_of_nat x * 7 + hash_sexpr hash_ctx_depth (Rep_tm A)) mod 1000003
+     | None \<Rightarrow> h))
+     (Mapping.ordered_keys (cmap \<Gamma>)) (integer_of_nat (cbound \<Gamma>) + 1)"
 
 fun hash_req :: "req \<Rightarrow> integer" where
   "hash_req (RInfer \<Gamma> t) = hash_tctx \<Gamma> + hash_tm t * 3"
@@ -143,8 +145,54 @@ text \<open>The checker with a table, which it ignores.\<close>
 definition schk_m :: "(req, resp option) smemo_tab \<Rightarrow> senv \<Rightarrow> req \<Rightarrow> resp option" where
   "schk_m T C = schk C"
 
-lemma schk_m_code [code]: "schk_m T C r = smemo T (hash_req r) (s_step C (schk_m T C)) r"
-  unfolding smemo_def schk_m_def by (rule schk.simps)
+text \<open>
+  A request has the answer of the same request in the part of its context that it needs
+  (\<open>s_step\<close>): so the cache is consulted with that request, once, and requests in contexts that
+  differ only in what they do not need share their answer.
+\<close>
+definition req_norm :: "req \<Rightarrow> req" where
+  "req_norm r = req_with (restrict (req_ctx r) (req_fvs r)) r"
+
+lemma req_with_ctx: "req_with (req_ctx r) r = r"
+  by (cases r) simp_all
+
+lemma restrict_same:
+  assumes "\<not> shrinks (restrict \<Gamma> S) \<Gamma>"
+  shows "restrict \<Gamma> S = \<Gamma>"
+proof -
+  define P :: "fvarId \<Rightarrow> tm \<Rightarrow> bool" where
+    "P = (\<lambda>x _. x \<in> list.set (closeL (cbound \<Gamma>) (\<lambda>x. map_option (\<lambda>A. tfvs A []) (Mapping.lookup (cmap \<Gamma>) x)) S []))"
+  obtain b where r: "restrict \<Gamma> S = Ctx (Mapping.filter P (cmap \<Gamma>)) b"
+    by (simp add: restrict_def Let_def P_def)
+  from assms r have k: "Mapping.keys (cmap \<Gamma>) \<subseteq> Mapping.keys (Mapping.filter P (cmap \<Gamma>))"
+    and b: "b = cbound \<Gamma>"
+    by (simp_all add: shrinks_def)
+  have "Mapping.filter P (cmap \<Gamma>) = cmap \<Gamma>"
+  proof (rule mapping_eqI)
+    fix x show "Mapping.lookup (Mapping.filter P (cmap \<Gamma>)) x = Mapping.lookup (cmap \<Gamma>) x"
+    proof (cases "Mapping.lookup (cmap \<Gamma>) x")
+      case (Some v)
+      then have "x \<in> Mapping.keys (cmap \<Gamma>)" by (simp add: keys_dom_lookup domI)
+      with k have "x \<in> Mapping.keys (Mapping.filter P (cmap \<Gamma>))" by blast
+      with Some show ?thesis by (auto simp: keys_dom_lookup lookup_filter split: if_splits)
+    qed (simp add: lookup_filter)
+  qed
+  with r b show ?thesis by simp
+qed
+
+lemma schk_norm: "schk C r = schk C (req_norm r)"
+proof (cases "shrinks (restrict (req_ctx r) (req_fvs r)) (req_ctx r)")
+  case True
+  then show ?thesis by (subst schk.simps) (simp add: s_step_def req_norm_def Let_def)
+next
+  case False
+  then have "restrict (req_ctx r) (req_fvs r) = req_ctx r" by (rule restrict_same)
+  then show ?thesis by (simp add: req_norm_def req_with_ctx)
+qed
+
+lemma schk_m_code [code]:
+  "schk_m T C r = (let r' = req_norm r in smemo T (hash_req r') (s_step C (schk_m T C)) r')"
+  unfolding smemo_def schk_m_def Let_def by (subst schk_norm) (rule schk.simps)
 
 lemma schk_code [code]: "schk C r = schk_m (new_stab ()) C r"
   by (simp add: schk_m_def)
@@ -182,6 +230,14 @@ lemma mapE_code [code]: "mapE f k e = keepE e (mapEs f k e)"
   by (rule mapEs_correct(2))
 
 text \<open>With integers for \<open>nat\<close>, an equation that matches on \<open>Suc\<close> is not executable as it stands.\<close>
+lemma closeL_code [code]:
+  "closeL f nb todo acc = (if f = 0 then acc else (case todo of
+      [] \<Rightarrow> acc
+    | x # todo' \<Rightarrow>
+        if x \<in> list.set acc then closeL f nb todo' acc
+        else (case nb x of None \<Rightarrow> closeL f nb todo' acc | Some V \<Rightarrow> closeL (f - 1) nb (V @ todo') (x # acc))))"
+  by (cases "(f, nb, todo, acc)" rule: closeL.cases) (auto split: option.splits)
+
 lemma tproj_type_code [code]:
   "tproj_type S e j n T = (case tview T of
       VPi A B \<Rightarrow> if n = 0 then Some A else tproj_type S e (Suc j) (n - 1) (bopen B (tProj S j e))

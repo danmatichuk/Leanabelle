@@ -1,5 +1,5 @@
 theory CIC_SChk
-  imports CIC_Tm CIC_Level
+  imports CIC_Tm CIC_Level "HOL-Library.AList_Mapping"
 begin
 
 text \<open>
@@ -71,7 +71,22 @@ record senv =
   s_natop :: "name \<rightharpoonup> natfn"
   s_rule :: "name \<rightharpoonup> nat \<times> (name \<times> nat \<times> name) list"
 
-type_synonym tctx = "(fvarId \<times> tm) list"
+text \<open>
+  A context: the types of the free variables, and a bound above every variable and every free
+  variable of their types, from which new variables are taken. That the bound is one is part of
+  what a context has to satisfy (\<open>ctxs\<close> in \<open>CIC_SChk_Sound\<close>). The checker uses only the
+  operations below; the generated code represents a context differently (\<open>CIC_SRun\<close>).
+\<close>
+datatype tctx = Ctx (cmap: "(fvarId, tm) mapping") (cbound: nat)
+
+definition cnil :: tctx where "cnil = Ctx Mapping.empty 0"
+
+definition cext :: "fvarId \<Rightarrow> tm \<Rightarrow> tctx \<Rightarrow> tctx" where
+  "cext x A \<Gamma> = Ctx (Mapping.update x A (cmap \<Gamma>)) (max (cbound \<Gamma>) (Suc (max x (tMaxFV A))))"
+
+text \<open>The type of a variable.\<close>
+definition ctx_ty :: "tctx \<Rightarrow> fvarId \<Rightarrow> tm option" where
+  "ctx_ty \<Gamma> x = Mapping.lookup (cmap \<Gamma>) x"
 
 section \<open>Requests and answers\<close>
 
@@ -138,7 +153,7 @@ section \<open>Auxiliary functions\<close>
 
 text \<open>A variable above everything in the context and above the given bound.\<close>
 definition tfresh :: "tctx \<Rightarrow> nat \<Rightarrow> fvarId" where
-  "tfresh \<Gamma> n \<equiv> Suc (fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> n)"
+  "tfresh \<Gamma> n \<equiv> max (cbound \<Gamma>) (Suc n)"
 
 text \<open>
   The definition of a constant, for unfolding. A constant with rules (\<open>s_rule\<close>) is not unfolded:
@@ -212,7 +227,7 @@ definition s_infer_proj :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarr
 
 definition s_infer :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_infer C k \<Gamma> e = (case tview e of
-      VFVar x \<Rightarrow> (case map_of \<Gamma> x of Some A \<Rightarrow> Some (PTm A) | None \<Rightarrow> failed)
+      VFVar x \<Rightarrow> (case ctx_ty \<Gamma> x of Some A \<Rightarrow> Some (PTm A) | None \<Rightarrow> failed)
     | VSort u \<Rightarrow> Some (PTm (tSort (level.Succ u)))
     | VConst c us \<Rightarrow> (case s_const C c of
           Some (ps, \<tau>) \<Rightarrow> if length us = length ps then Some (PTm (tInstL ps us \<tau>)) else failed
@@ -228,12 +243,12 @@ definition s_infer :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> t
           | _ \<Rightarrow> failed)))
     | VLam A b \<Rightarrow>
         (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)) in
-         bindT (k (RInfer ((x, A) # \<Gamma>) (bopen b (tFVar x)))) (\<lambda>\<tau>.
+         bindT (k (RInfer (cext x A \<Gamma>) (bopen b (tFVar x)))) (\<lambda>\<tau>.
            Some (PTm (tPi A (bclose x \<tau>)))))
     | VPi A b \<Rightarrow>
         bindL (k (RSort \<Gamma> A)) (\<lambda>u.
           (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)) in
-           bindL (k (RSort ((x, A) # \<Gamma>) (bopen b (tFVar x)))) (\<lambda>v.
+           bindL (k (RSort (cext x A \<Gamma>) (bopen b (tFVar x)))) (\<lambda>v.
              Some (PTm (tSort (level.IMax u v))))))
     | VLet A v b nd \<Rightarrow> k (RInfer \<Gamma> (bopen b v))
     | VLit l \<Rightarrow> (case l of literal.Nat n \<Rightarrow> Some (PTm (tConst (Name STR ''Nat'') [])) | _ \<Rightarrow> failed)
@@ -508,7 +523,7 @@ text \<open>Two binders: equal domains, and equal bodies under a fresh variable.
 definition s_binder :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> body \<Rightarrow> tm \<Rightarrow> body \<Rightarrow> resp option" where
   "s_binder k \<Gamma> A t A' t' = andB (k (RDefeq \<Gamma> A A')) (\<lambda>_.
      (let x = tfresh \<Gamma> (max (tMaxFV A) (max (bMaxFV t) (bMaxFV t'))) in
-      k (RDefeq ((x, A) # \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x)))))"
+      k (RDefeq (cext x A \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x)))))"
 
 text \<open>\<open>e\<close> against a lambda, by eta-expanding \<open>e\<close>.\<close>
 definition s_eta :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
@@ -647,44 +662,82 @@ definition s_dispatch :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow>
     | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e
     | RNat \<Gamma> e \<Rightarrow> s_nat k \<Gamma> e)"
 
-text \<open>Terms without free variables.\<close>
-primrec nofv :: "expr \<Rightarrow> bool" where
-  "nofv (BVar _) = True"
-| "nofv (FVar _) = False"
-| "nofv (Sort _) = True"
-| "nofv (Const _ _) = True"
-| "nofv (App e1 e2) = (nofv e1 \<and> nofv e2)"
-| "nofv (Lam e1 e2) = (nofv e1 \<and> nofv e2)"
-| "nofv (ForallE e1 e2) = (nofv e1 \<and> nofv e2)"
-| "nofv (LetE e1 e2 e3 _) = (nofv e1 \<and> nofv e2 \<and> nofv e3)"
-| "nofv (Lit _) = True"
-| "nofv (Proj _ _ e) = nofv e"
+text \<open>The free variables of a term, added to a list.\<close>
+primrec fvs :: "expr \<Rightarrow> fvarId list \<Rightarrow> fvarId list" where
+  "fvs (BVar _) S = S"
+| "fvs (FVar x) S = x # S"
+| "fvs (Sort _) S = S"
+| "fvs (Const _ _) S = S"
+| "fvs (App e1 e2) S = fvs e1 (fvs e2 S)"
+| "fvs (Lam e1 e2) S = fvs e1 (fvs e2 S)"
+| "fvs (ForallE e1 e2) S = fvs e1 (fvs e2 S)"
+| "fvs (LetE e1 e2 e3 _) S = fvs e1 (fvs e2 (fvs e3 S))"
+| "fvs (Lit _) S = S"
+| "fvs (Proj _ _ e) S = fvs e S"
 
-lift_definition tNoFV :: "tm \<Rightarrow> bool" is nofv .
-
-text \<open>The request with the empty context, and whether it is about terms without free variables.\<close>
-fun req_drop :: "req \<Rightarrow> req" where
-  "req_drop (RInfer _ e) = RInfer [] e"
-| "req_drop (RSort _ T) = RSort [] T"
-| "req_drop (RDefeq _ a b) = RDefeq [] a b"
-| "req_drop (RWhnf d _ e) = RWhnf d [] e"
-| "req_drop (RNat _ e) = RNat [] e"
-
-fun req_closed :: "req \<Rightarrow> bool" where
-  "req_closed (RInfer \<Gamma> e) = (\<Gamma> \<noteq> [] \<and> tNoFV e)"
-| "req_closed (RSort \<Gamma> T) = (\<Gamma> \<noteq> [] \<and> tNoFV T)"
-| "req_closed (RDefeq \<Gamma> a b) = (\<Gamma> \<noteq> [] \<and> tNoFV a \<and> tNoFV b)"
-| "req_closed (RWhnf d \<Gamma> e) = (\<Gamma> \<noteq> [] \<and> tNoFV e)"
-| "req_closed (RNat \<Gamma> e) = (\<Gamma> \<noteq> [] \<and> tNoFV e)"
+lift_definition tfvs :: "tm \<Rightarrow> fvarId list \<Rightarrow> fvarId list" is fvs .
 
 text \<open>
-  A request about terms without free variables is answered in the empty context: the answer
-  holds in every context, and the request, and those it makes, are then the same whatever
-  context it was made in, so that they are answered once (in the generated code, where answers
-  are cached).
+  The variables that the variables \<open>S\<close> need: those that have a type, and the variables of
+  their types (\<open>nb\<close>), and so on, at most \<open>f\<close> of them. Whatever it finds, what is kept below is
+  part of the context, with a bound computed from it.
+\<close>
+function closeL :: "nat \<Rightarrow> (fvarId \<Rightarrow> fvarId list option) \<Rightarrow> fvarId list \<Rightarrow> fvarId list \<Rightarrow> fvarId list" where
+  "closeL 0 nb todo acc = acc"
+| "closeL (Suc f) nb [] acc = acc"
+| "closeL (Suc f) nb (x # todo) acc =
+     (if x \<in> list.set acc then closeL (Suc f) nb todo acc
+      else (case nb x of None \<Rightarrow> closeL (Suc f) nb todo acc | Some V \<Rightarrow> closeL f nb (V @ todo) (x # acc)))"
+  by pat_completeness auto
+termination by (relation "measures [\<lambda>(f, _, _, _). f, \<lambda>(_, _, todo, _). length todo]") auto
+
+text \<open>A bound above the variables \<open>K\<close> that have a type, and above the variables of their types.\<close>
+definition rbound :: "(fvarId, tm) mapping \<Rightarrow> fvarId list \<Rightarrow> nat" where
+  "rbound m K = fold (\<lambda>x b. case Mapping.lookup m x of Some A \<Rightarrow> max b (Suc (max x (tMaxFV A))) | None \<Rightarrow> b) K 0"
+
+definition restrict :: "tctx \<Rightarrow> fvarId list \<Rightarrow> tctx" where
+  "restrict \<Gamma> S = (let K = closeL (cbound \<Gamma>) (\<lambda>x. map_option (\<lambda>A. tfvs A []) (Mapping.lookup (cmap \<Gamma>) x)) S [] in
+     Ctx (Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap \<Gamma>)) (rbound (cmap \<Gamma>) K))"
+
+text \<open>
+  Whether a restriction left something out: a variable that was not kept, or a different bound.
+  Either answer is sound; this only decides whether the request is passed on in the smaller
+  context.
+\<close>
+definition shrinks :: "tctx \<Rightarrow> tctx \<Rightarrow> bool" where
+  "shrinks \<Gamma>' \<Gamma> = (\<not> Mapping.keys (cmap \<Gamma>) \<subseteq> Mapping.keys (cmap \<Gamma>') \<or> cbound \<Gamma>' \<noteq> cbound \<Gamma>)"
+
+fun req_ctx :: "req \<Rightarrow> tctx" where
+  "req_ctx (RInfer \<Gamma> _) = \<Gamma>"
+| "req_ctx (RSort \<Gamma> _) = \<Gamma>"
+| "req_ctx (RDefeq \<Gamma> _ _) = \<Gamma>"
+| "req_ctx (RWhnf _ \<Gamma> _) = \<Gamma>"
+| "req_ctx (RNat \<Gamma> _) = \<Gamma>"
+
+text \<open>The free variables of the terms of a request.\<close>
+fun req_fvs :: "req \<Rightarrow> fvarId list" where
+  "req_fvs (RInfer _ e) = tfvs e []"
+| "req_fvs (RSort _ T) = tfvs T []"
+| "req_fvs (RDefeq _ a b) = tfvs a (tfvs b [])"
+| "req_fvs (RWhnf _ _ e) = tfvs e []"
+| "req_fvs (RNat _ e) = tfvs e []"
+
+fun req_with :: "tctx \<Rightarrow> req \<Rightarrow> req" where
+  "req_with \<Gamma> (RInfer _ e) = RInfer \<Gamma> e"
+| "req_with \<Gamma> (RSort _ T) = RSort \<Gamma> T"
+| "req_with \<Gamma> (RDefeq _ a b) = RDefeq \<Gamma> a b"
+| "req_with \<Gamma> (RWhnf d _ e) = RWhnf d \<Gamma> e"
+| "req_with \<Gamma> (RNat _ e) = RNat \<Gamma> e"
+
+text \<open>
+  A request is answered in the part of its context that its terms need (\<open>restrict\<close>): the
+  answer holds in the whole context, and the request, with those it makes, is then the same
+  whatever else the context holds, so that it is answered once (in the generated code, where
+  answers are cached). Fresh variables are chosen against that part too.
 \<close>
 definition s_step :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow> resp option" where
-  "s_step C k r = (if req_closed r then k (req_drop r) else s_dispatch C k r)"
+  "s_step C k r = (let \<Gamma>' = restrict (req_ctx r) (req_fvs r) in
+     if shrinks \<Gamma>' (req_ctx r) then k (req_with \<Gamma>' r) else s_dispatch C k r)"
 
 subsection \<open>Every part is monotone in the recursive calls\<close>
 
@@ -800,11 +853,11 @@ end
 text \<open>Checking a declaration: the type is a type, and the value (if any) has that type.\<close>
 
 definition s_type_ok :: "senv \<Rightarrow> tm \<Rightarrow> bool" where
-  "s_type_ok C ty \<equiv> (case schk C (RSort [] ty) of Some (PLvl u) \<Rightarrow> True | _ \<Rightarrow> False)"
+  "s_type_ok C ty \<equiv> (case schk C (RSort cnil ty) of Some (PLvl u) \<Rightarrow> True | _ \<Rightarrow> False)"
 
 definition s_value_ok :: "senv \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> bool" where
-  "s_value_ok C v ty \<equiv> (case schk C (RInfer [] v) of
-      Some (PTm T) \<Rightarrow> T = ty \<or> schk C (RDefeq [] T ty) = yes
+  "s_value_ok C v ty \<equiv> (case schk C (RInfer cnil v) of
+      Some (PTm T) \<Rightarrow> T = ty \<or> schk C (RDefeq cnil T ty) = yes
     | _ \<Rightarrow> False)"
 
 end

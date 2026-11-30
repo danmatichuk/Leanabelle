@@ -115,7 +115,7 @@ primrec tele_ok :: "senv \<Rightarrow> level \<Rightarrow> nat \<Rightarrow> nat
       VPi A B \<Rightarrow>
         (nf \<le> n \<or> (case schk C (RSort \<Gamma> A) of Some (PLvl u) \<Rightarrow> level_le u l | _ \<Rightarrow> False)) \<and>
         (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B)) in
-         tele_ok C l nf n ((x, A) # \<Gamma>) (bopen B (tFVar x)))
+         tele_ok C l nf n (cext x A \<Gamma>) (bopen B (tFVar x)))
     | _ \<Rightarrow> False)"
 
 lemma tele_ok_code [code]:
@@ -123,7 +123,7 @@ lemma tele_ok_code [code]:
       VPi A B \<Rightarrow>
         (nf \<le> n - 1 \<or> (case schk C (RSort \<Gamma> A) of Some (PLvl u) \<Rightarrow> level_le u l | _ \<Rightarrow> False)) \<and>
         (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B)) in
-         tele_ok C l nf (n - 1) ((x, A) # \<Gamma>) (bopen B (tFVar x)))
+         tele_ok C l nf (n - 1) (cext x A \<Gamma>) (bopen B (tFVar x)))
     | _ \<Rightarrow> False)"
 proof (cases n)
   case (Suc m)
@@ -141,7 +141,7 @@ next
   case (Suc n)
   from Suc.prems(1) obtain A B where T: "tview T = VPi A B"
     and fld: "nf \<le> n \<or> (case schk C (RSort \<Gamma> A) of Some (PLvl u) \<Rightarrow> level_le u l | _ \<Rightarrow> False)"
-    and rest: "tele_ok C l nf n ((tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B)), A) # \<Gamma>)
+    and rest: "tele_ok C l nf n (cext (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B))) A \<Gamma>)
         (bopen B (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B)))))"
     by (auto split: view.splits simp: Let_def)
   define x where "x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV B))"
@@ -154,7 +154,7 @@ next
   have lcx: "lcAt 0 (FVar x)" by simp
   from Suc.prems(2) rep have arB: "n \<le> arity ?B" by simp
   then have ar': "n \<le> arity (Rep_tm ?T')" by (simp add: rep')
-  have ctx': "ctxs M \<sigma> (\<rho>(x := v)) ((x, A) # \<Gamma>)" if "v \<in> elts (sem M \<sigma> \<rho> A)" for v
+  have ctx': "ctxs M \<sigma> (\<rho>(x := v)) (cext x A \<Gamma>)" if "v \<in> elts (sem M \<sigma> \<rho> A)" for v
     using Suc.prems(4) x_def _ that by (rule ctxs_extend) simp
   show ?case
   proof (cases "nf \<le> n")
@@ -252,7 +252,7 @@ definition ok_struct :: "senv \<Rightarrow> sdecl \<Rightarrow> bool" where
      tskip cty (np + nf) = mkApps (Const S (map level.Param ps)) (map BVar (rev [nf..<nf + np])) \<and>
      (case tskip tyS np of
         Sort l \<Rightarrow> (nf = 0 \<or> equivL_dec (level.Max (level.Succ level.Zero) l) l) \<and>
-          tele_ok C l nf (np + nf) [] cty
+          tele_ok C l nf (np + nf) cnil cty
       | _ \<Rightarrow> False))"
 
 lemma good_agree:
@@ -287,7 +287,7 @@ proof -
     and res: "skip ?e (np + nf) = mkApps (Const S (map level.Param ps)) (map BVar (rev [nf..<nf + np]))"
     and srt: "skip (Rep_tm tyS) np = Sort l"
     and pos: "nf = 0 \<or> equivL_dec (level.Max (level.Succ level.Zero) l) l"
-    and tok: "tele_ok C l nf (np + nf) [] cty"
+    and tok: "tele_ok C l nf (np + nf) cnil cty"
     by (auto simp: ok_struct_def tarity.rep_eq ttele_all.rep_eq ttele_eq.rep_eq tskip.rep_eq
         list_all_iff split: expr.splits)
   have lpos: "nf = 0 \<or> 0 < evalL \<sigma> l" for \<sigma>

@@ -1453,7 +1453,7 @@ fun diagnose path cname depth ctxt =
       |> cat_lines;
     val res =
       Code_Evaluation.dynamic_value_strict ctxt
-        \<^Const>\<open>diag for \<open>HOLogic.mk_number \<^Type>\<open>nat\<close> 100000\<close> env \<^Const>\<open>Nil \<^typ>\<open>fvarId \<times> tm\<close>\<close> \<open>tm v\<close>\<close>;
+        \<^Const>\<open>diag for \<open>HOLogic.mk_number \<^Type>\<open>nat\<close> 100000\<close> env \<^Const>\<open>cnil\<close> \<open>tm v\<close>\<close>;
   in
     (case res of
       \<^Const_>\<open>Some _ for p\<close> =>

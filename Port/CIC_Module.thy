@@ -99,14 +99,14 @@ fun diag :: "nat \<Rightarrow> senv \<Rightarrow> tctx \<Rightarrow> tm \<Righta
     | VLam A b \<Rightarrow> (case diag n C \<Gamma> A of
           Some p \<Rightarrow> Some (0 # p)
         | None \<Rightarrow>
-            (case diag n C ((tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)), A) # \<Gamma>)
+            (case diag n C (cext (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))) A \<Gamma>)
                 (bopen b (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))))) of
               Some p \<Rightarrow> Some (1 # p)
             | None \<Rightarrow> diag_self C \<Gamma> t))
     | VPi A b \<Rightarrow> (case diag n C \<Gamma> A of
           Some p \<Rightarrow> Some (0 # p)
         | None \<Rightarrow>
-            (case diag n C ((tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)), A) # \<Gamma>)
+            (case diag n C (cext (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))) A \<Gamma>)
                 (bopen b (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))))) of
               Some p \<Rightarrow> Some (1 # p)
             | None \<Rightarrow> diag_self C \<Gamma> t))
@@ -124,8 +124,8 @@ fun diag :: "nat \<Rightarrow> senv \<Rightarrow> tctx \<Rightarrow> tm \<Righta
 
 text \<open>Whether a closed term has a type, and whether that is the given one.\<close>
 definition diag_top :: "senv \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> bool \<times> bool" where
-  "diag_top C v ty = (case schk C (RInfer [] v) of
-      Some (PTm T) \<Rightarrow> (True, T = ty \<or> schk C (RDefeq [] T ty) = yes)
+  "diag_top C v ty = (case schk C (RInfer cnil v) of
+      Some (PTm T) \<Rightarrow> (True, T = ty \<or> schk C (RDefeq cnil T ty) = yes)
     | _ \<Rightarrow> (False, False))"
 
 ML_file \<open>lean_module.ML\<close>

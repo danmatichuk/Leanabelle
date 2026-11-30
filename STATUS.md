@@ -414,6 +414,19 @@ result.
     functions now check. Still out: `ImplAux.Rose.pmap_dec` and `encdec` (0.6 s and 6 s alone,
     no result within their budget when batches run in parallel), and with them the recursors
     of `Lean.Syntax`; `Rose.rec_node` (too large); `ParserDescr`.
+  - Contexts (`tctx` in `CIC_SChk.thy`): a type of their own, a finite map from variables to
+    types (HOL-Library's `Mapping`, executable by association lists) with a bound above every
+    variable and every free variable of their types, from which new variables are taken
+    (`tfresh`); that the bound is one is part of `ctxs`. A request is answered in the part of
+    its context that its terms need (`restrict`: the needed variables, and those of their
+    types, with the bound computed from what is kept), and the cache is consulted with that
+    request (`req_norm`, `schk_norm`). `ImplAux.Rose.emb_dec` 9 s to 1.3 s. The chain by its
+    plans: 6,656 declarations, 5:25 with 8 threads.
+  - Where the time goes now (`Init.Prelude` by its plan, 74 s): putting the wire data through
+    `code_reflect` 39 s (the code generator's translation 28 s, Poly/ML 1.2 s), defining the
+    constants 11 s, certifying 16.5 s, of which running the checker is a small part; every
+    evaluation translates and compiles the whole checker again (about 85 % of its time). The
+    checker reflected once compiles in 1.6 s.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -476,9 +489,8 @@ this size fails without a message; evaluation that generates code dynamically wo
 - The bridge handles only constants without universe parameters.
 - The test theories read their export without Isabelle tracking the file:
   after a new export, the theory has to be edited to be re-run.
-- The semantic checker's cache keys a request with its whole context, so the same request in
-  contexts that differ only in entries it does not need is answered again (closed terms are
-  answered in the empty context).
+- Loading a module is dominated by code generation: the wire data goes through `code_reflect`,
+  and each evaluation generates and compiles the checker again.
 - The bridge cannot describe an equation between propositions, or a statement that quantifies
   over predicates and compares them.
 
@@ -499,9 +511,11 @@ operations of `Nat`.
 2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
      Compile once per theory and reuse.
-   - The semantic checker: answer a request in the part of its context that it needs, with
-     the context a type of its own and, in the generated code, the free variables of each entry
-     and the largest variable cached (a refinement by `code_datatype`).
+   - Reflect the checker once (wrappers on wire terms) and certify through it; build the wire
+     data as ML values directly instead of through `code_reflect`; then evaluate without code
+     generation per call.
+   - Contexts in the generated code: entries with their free variables, hash and bound cached
+     (a representation behind `[code abstract]`), once the evaluations no longer dominate.
 
 3. **Recursive data types** (`List` first)
    - Either hand-model `List` like `Nat`, or formalise a generic schema for recursive inductive

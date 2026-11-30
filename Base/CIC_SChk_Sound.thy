@@ -10,72 +10,111 @@ text \<open>
 
 section \<open>Contexts\<close>
 
-fun ctxs :: "model \<Rightarrow> (name \<Rightarrow> nat) \<Rightarrow> (fvarId \<Rightarrow> V) \<Rightarrow> tctx \<Rightarrow> bool" where
-  "ctxs M \<sigma> \<rho> [] = True"
-| "ctxs M \<sigma> \<rho> ((x, A) # \<Gamma>) = (ctxs M \<sigma> \<rho> \<Gamma> \<and> \<rho> x \<in> elts (sem M \<sigma> \<rho> A))"
+text \<open>
+  The values of the variables lie in their types, and the bound of the context is above every
+  variable and every free variable of their types.
+\<close>
+definition ctxs :: "model \<Rightarrow> (name \<Rightarrow> nat) \<Rightarrow> (fvarId \<Rightarrow> V) \<Rightarrow> tctx \<Rightarrow> bool" where
+  "ctxs M \<sigma> \<rho> \<Gamma> = (\<forall>x A. Mapping.lookup (cmap \<Gamma>) x = Some A \<longrightarrow>
+     \<rho> x \<in> elts (sem M \<sigma> \<rho> A) \<and> x < cbound \<Gamma> \<and> tMaxFV A < cbound \<Gamma>)"
 
-lemma ctxs_lookup: "ctxs M \<sigma> \<rho> \<Gamma> \<Longrightarrow> map_of \<Gamma> x = Some A \<Longrightarrow> \<rho> x \<in> elts (sem M \<sigma> \<rho> A)"
-  by (induction \<Gamma>) (auto split: if_splits)
+lemma ctxs_cnil [simp]: "ctxs M \<sigma> \<rho> cnil"
+  by (simp add: ctxs_def cnil_def)
 
-lemma fold_max_ge: "n \<le> fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> n"
-proof (induction \<Gamma> arbitrary: n)
-  case (Cons p \<Gamma>)
-  obtain x A where p: "p = (x, A)" by (cases p)
-  from Cons.IH[of "max n (max x (tMaxFV A))"] p show ?case by simp
+lemma ctxs_lookup: "ctxs M \<sigma> \<rho> \<Gamma> \<Longrightarrow> ctx_ty \<Gamma> x = Some A \<Longrightarrow> \<rho> x \<in> elts (sem M \<sigma> \<rho> A)"
+  by (simp add: ctxs_def ctx_ty_def)
+
+lemma tfresh_gt: "n < tfresh \<Gamma> n"
+  by (simp add: tfresh_def)
+
+lemma tfresh_bound: "cbound \<Gamma> \<le> tfresh \<Gamma> n"
+  by (simp add: tfresh_def)
+
+text \<open>A variable above the bound of the context can be given any value.\<close>
+lemma ctxs_upd:
+  assumes c: "ctxs M \<sigma> \<rho> \<Gamma>" and b: "cbound \<Gamma> \<le> x"
+  shows "ctxs M \<sigma> (\<rho>(x := v)) \<Gamma>"
+  unfolding ctxs_def
+proof (intro allI impI)
+  fix y B assume "Mapping.lookup (cmap \<Gamma>) y = Some B"
+  with c have h: "\<rho> y \<in> elts (sem M \<sigma> \<rho> B)" "y < cbound \<Gamma>" "tMaxFV B < cbound \<Gamma>"
+    by (auto simp: ctxs_def)
+  with b have "y \<noteq> x" "tMaxFV B < x" by auto
+  with h show "(\<rho>(x := v)) y \<in> elts (sem M \<sigma> (\<rho>(x := v)) B) \<and> y < cbound \<Gamma> \<and> tMaxFV B < cbound \<Gamma>"
+    by (simp add: sem_fresh)
+qed
+
+lemma ctxs_extend:
+  assumes c: "ctxs M \<sigma> \<rho> \<Gamma>" and x: "x = tfresh \<Gamma> n" and A: "tMaxFV A \<le> n"
+    and v: "v \<in> elts (sem M \<sigma> \<rho> A)"
+  shows "ctxs M \<sigma> (\<rho>(x := v)) (cext x A \<Gamma>)"
+proof -
+  have xn: "tMaxFV A < x" using A tfresh_gt[of n \<Gamma>] x by simp
+  have xb: "cbound \<Gamma> \<le> x" using x tfresh_bound by simp
+  from ctxs_upd[OF c xb] have c': "ctxs M \<sigma> (\<rho>(x := v)) \<Gamma>" .
+  have sA: "sem M \<sigma> (\<rho>(x := v)) A = sem M \<sigma> \<rho> A" using xn by (simp add: sem_fresh)
+  show ?thesis
+  proof (unfold ctxs_def cext_def tctx.sel, intro allI impI)
+    fix y B assume l: "Mapping.lookup (Mapping.update x A (cmap \<Gamma>)) y = Some B"
+    show "(\<rho>(x := v)) y \<in> elts (sem M \<sigma> (\<rho>(x := v)) B) \<and>
+      y < max (cbound \<Gamma>) (Suc (max x (tMaxFV A))) \<and> tMaxFV B < max (cbound \<Gamma>) (Suc (max x (tMaxFV A)))"
+    proof (cases "y = x")
+      case True
+      with l have "B = A" by (simp add: lookup_update')
+      with True v sA show ?thesis by auto
+    next
+      case False
+      with l have "Mapping.lookup (cmap \<Gamma>) y = Some B" by (simp add: lookup_update')
+      with c' have "(\<rho>(x := v)) y \<in> elts (sem M \<sigma> (\<rho>(x := v)) B)" "y < cbound \<Gamma>" "tMaxFV B < cbound \<Gamma>"
+        unfolding ctxs_def by blast+
+      then show ?thesis by (simp add: less_max_iff_disj)
+    qed
+  qed
+qed
+
+text \<open>The part of a context that is kept holds, with the bound computed from it.\<close>
+lemma rbound_fold_ge:
+  "b \<le> fold (\<lambda>x b. case Mapping.lookup m x of Some A \<Rightarrow> max b (Suc (max x (tMaxFV A))) | None \<Rightarrow> b) K b"
+proof (induction K arbitrary: b)
+  case (Cons y K)
+  show ?case
+    by (cases "Mapping.lookup m y") (auto intro: order_trans[OF _ Cons.IH])
 qed simp
 
-lemma fold_max_mem:
-  "(y, B) \<in> list.set \<Gamma> \<Longrightarrow>
-   y \<le> fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> n \<and>
-   tMaxFV B \<le> fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> n"
-proof (induction \<Gamma> arbitrary: n)
-  case (Cons p \<Gamma>)
-  obtain x A where p: "p = (x, A)" by (cases p)
+lemma rbound_fold_mem:
+  "y \<in> list.set K \<Longrightarrow> Mapping.lookup m y = Some B \<Longrightarrow>
+   Suc (max y (tMaxFV B)) \<le> fold (\<lambda>x b. case Mapping.lookup m x of Some A \<Rightarrow> max b (Suc (max x (tMaxFV A))) | None \<Rightarrow> b) K b"
+proof (induction K arbitrary: b)
+  case (Cons z K)
   show ?case
-  proof (cases "(y, B) = p")
+  proof (cases "z = y")
     case True
-    with p have "max n (max y (tMaxFV B)) \<le> fold (\<lambda>(x, A) m. max m (max x (tMaxFV A))) \<Gamma> (max n (max y (tMaxFV B)))"
-      using fold_max_ge by blast
-    with True p show ?thesis by auto
+    with Cons.prems show ?thesis
+      using rbound_fold_ge[of "max b (Suc (max y (tMaxFV B)))" m K] by simp
   next
     case False
-    with Cons.prems have "(y, B) \<in> list.set \<Gamma>" by simp
-    from Cons.IH[OF this] p show ?thesis by simp
+    with Cons.prems have "y \<in> list.set K" by simp
+    from Cons.IH[OF this Cons.prems(2)] show ?thesis by (cases "Mapping.lookup m z") simp_all
   qed
 qed simp
 
-lemma tfresh_gt: "n < tfresh \<Gamma> n"
-  unfolding tfresh_def using fold_max_ge[of n \<Gamma>] by simp
-
-lemma tfresh_mem: "(y, B) \<in> list.set \<Gamma> \<Longrightarrow> y < tfresh \<Gamma> n \<and> tMaxFV B < tfresh \<Gamma> n"
-  unfolding tfresh_def using fold_max_mem[of y B \<Gamma> n] by simp
-
-text \<open>A variable above everything in the context can be given any value.\<close>
-lemma ctxs_upd:
-  "ctxs M \<sigma> \<rho> \<Gamma> \<Longrightarrow> (\<And>y B. (y, B) \<in> list.set \<Gamma> \<Longrightarrow> y < x \<and> tMaxFV B < x) \<Longrightarrow>
-   ctxs M \<sigma> (\<rho>(x := v)) \<Gamma>"
-proof (induction \<Gamma>)
-  case (Cons p \<Gamma>)
-  obtain y B where p: "p = (y, B)" by (cases p)
-  from Cons.prems(2)[of y B] p have yB: "y < x" "tMaxFV B < x" by auto
-  from Cons.prems p have "ctxs M \<sigma> (\<rho>(x := v)) \<Gamma>"
-    by (intro Cons.IH) auto
-  moreover have "(\<rho>(x := v)) y = \<rho> y" using yB by simp
-  moreover have "sem M \<sigma> (\<rho>(x := v)) B = sem M \<sigma> \<rho> B" using yB by (simp add: sem_fresh)
-  ultimately show ?case using Cons.prems(1) p by (simp del: fun_upd_apply)
-qed simp
-
-lemma ctxs_extend:
-  assumes "ctxs M \<sigma> \<rho> \<Gamma>" and x: "x = tfresh \<Gamma> n" and A: "tMaxFV A \<le> n"
-    and v: "v \<in> elts (sem M \<sigma> \<rho> A)"
-  shows "ctxs M \<sigma> (\<rho>(x := v)) ((x, A) # \<Gamma>)"
+lemma ctxs_restrict:
+  assumes c: "ctxs M \<sigma> \<rho> \<Gamma>"
+  shows "ctxs M \<sigma> \<rho> (restrict \<Gamma> S)"
 proof -
-  have "tMaxFV A < x" using A tfresh_gt[of n \<Gamma>] x by simp
-  then have "sem M \<sigma> (\<rho>(x := v)) A = sem M \<sigma> \<rho> A" by (simp add: sem_fresh)
-  moreover have "ctxs M \<sigma> (\<rho>(x := v)) \<Gamma>"
-    using assms(1) by (rule ctxs_upd) (use x tfresh_mem in blast)
-  moreover have "(\<rho>(x := v)) x = v" by simp
-  ultimately show ?thesis using v by (simp del: fun_upd_apply)
+  have "ctxs M \<sigma> \<rho> (Ctx (Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap \<Gamma>)) (rbound (cmap \<Gamma>) K))" for K
+    unfolding ctxs_def tctx.sel
+  proof (intro allI impI)
+    fix y B assume "Mapping.lookup (Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap \<Gamma>)) y = Some B"
+    then have l: "Mapping.lookup (cmap \<Gamma>) y = Some B" and k: "y \<in> list.set K"
+      by (auto simp: lookup_filter split: option.splits if_splits)
+    from c l have "\<rho> y \<in> elts (sem M \<sigma> \<rho> B)" by (auto simp: ctxs_def)
+    moreover have "Suc (max y (tMaxFV B)) \<le> rbound (cmap \<Gamma>) K"
+      using rbound_fold_mem[OF k l, of 0] by (simp add: rbound_def)
+    ultimately show "\<rho> y \<in> elts (sem M \<sigma> \<rho> B) \<and> y < rbound (cmap \<Gamma>) K \<and> tMaxFV B < rbound (cmap \<Gamma>) K"
+      by (simp add: Suc_le_eq)
+  qed
+  then show ?thesis by (simp add: restrict_def Let_def)
 qed
 
 section \<open>Typed argument lists\<close>
@@ -224,7 +263,7 @@ lemma infer_fvar:
   assumes "tview e = VFVar x" "s_infer C k \<Gamma> e = Some (PTm \<tau>)" "ctxs M \<sigma> \<rho> \<Gamma>"
   shows "sem M \<sigma> \<rho> e \<in> elts (sem M \<sigma> \<rho> \<tau>)"
 proof -
-  from assms(1,2) have "map_of \<Gamma> x = Some \<tau>"
+  from assms(1,2) have "ctx_ty \<Gamma> x = Some \<tau>"
     by (auto simp: s_infer_def split: option.splits)
   with assms(3) tview_eqs(1)[OF assms(1)] show ?thesis by (simp add: ctxs_lookup)
 qed
@@ -271,14 +310,14 @@ lemma infer_lam:
   shows "sem M \<sigma> \<rho> e \<in> elts (sem M \<sigma> \<rho> \<tau>)"
 proof -
   define x where "x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))"
-  from r obtain \<tau>0 where b: "k (RInfer ((x, A) # \<Gamma>) (bopen b (tFVar x))) = Some (PTm \<tau>0)"
+  from r obtain \<tau>0 where b: "k (RInfer (cext x A \<Gamma>) (bopen b (tFVar x))) = Some (PTm \<tau>0)"
     and \<tau>: "\<tau> = tPi A (bclose x \<tau>0)"
     by (auto simp: s_infer_def e Let_def x_def elim!: bindT_E)
   have bx: "bMaxFV b < x"
     using tfresh_gt[of "max (tMaxFV A) (bMaxFV b)" \<Gamma>] unfolding x_def by simp
   have "semb M \<sigma> \<rho> b v \<in> elts (sem M \<sigma> (\<rho>(x := v)) \<tau>0)" if v: "v \<in> elts (sem M \<sigma> \<rho> A)" for v
   proof -
-    have "ctxs M \<sigma> (\<rho>(x := v)) ((x, A) # \<Gamma>)"
+    have "ctxs M \<sigma> (\<rho>(x := v)) (cext x A \<Gamma>)"
       using c x_def _ v by (rule ctxs_extend) simp
     from K_infer[OF b this] show ?thesis by (simp add: semb_fresh[OF bx])
   qed
@@ -292,14 +331,14 @@ lemma infer_pi:
 proof -
   define x where "x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))"
   from r obtain u v where A: "k (RSort \<Gamma> A) = Some (PLvl u)"
-    and b: "k (RSort ((x, A) # \<Gamma>) (bopen b (tFVar x))) = Some (PLvl v)"
+    and b: "k (RSort (cext x A \<Gamma>) (bopen b (tFVar x))) = Some (PLvl v)"
     and \<tau>: "\<tau> = tSort (level.IMax u v)"
     by (auto simp: s_infer_def e Let_def x_def elim!: bindL_E)
   have bx: "bMaxFV b < x"
     using tfresh_gt[of "max (tMaxFV A) (bMaxFV b)" \<Gamma>] unfolding x_def by simp
   have "semb M \<sigma> \<rho> b w \<in> elts (sortV (evalL \<sigma> v))" if w: "w \<in> elts (sem M \<sigma> \<rho> A)" for w
   proof -
-    have "ctxs M \<sigma> (\<rho>(x := w)) ((x, A) # \<Gamma>)"
+    have "ctxs M \<sigma> (\<rho>(x := w)) (cext x A \<Gamma>)"
       using c x_def _ w by (rule ctxs_extend) simp
     from K_sort[OF b this] show ?thesis by (simp add: semb_fresh[OF bx])
   qed
@@ -571,9 +610,8 @@ proof (cases "tspine l")
     with r Pair have "k (RDefeq \<Gamma> mj (last las)) = yes" by (simp add: s_rule_lhs_def)
     from K_defeq[OF this cx] have "sem M \<sigma> \<rho> mj = sem M \<sigma> \<rho> (last las)" .
     moreover from True have "las = ps @ [last las]" by (metis append_butlast_last_id)
-    ultimately show ?thesis
-      using tspine_eq[OF Pair] True by (metis (no_types, lifting) sem_tApps foldl_Cons foldl_Nil
-          foldl_append list.simps(8) list.simps(9) map_append)
+    with tspine_eq[OF Pair] True have "l = tApps (tConst c us) (ps @ [last las])" by simp
+    ultimately show ?thesis by (simp add: sem_tApps)
   next
     case False
     with r Pair have "k (RDefeq \<Gamma> (tApps (tConst c us) (ps @ [mj])) l) = yes"
@@ -843,13 +881,13 @@ lemma s_binder_sound:
 proof -
   define x where "x = tfresh \<Gamma> (max (tMaxFV A) (max (bMaxFV t) (bMaxFV t')))"
   from r have A: "k (RDefeq \<Gamma> A A') = yes"
-    and b: "k (RDefeq ((x, A) # \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x))) = yes"
+    and b: "k (RDefeq (cext x A \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x))) = yes"
     unfolding s_binder_def x_def by (auto dest!: andB_yes simp: Let_def)
   from K_defeq[OF A c] show "sem M \<sigma> \<rho> A = sem M \<sigma> \<rho> A'" .
   have tx: "bMaxFV t < x" "bMaxFV t' < x"
     using tfresh_gt[of "max (tMaxFV A) (max (bMaxFV t) (bMaxFV t'))" \<Gamma>] unfolding x_def by simp_all
   assume v: "v \<in> elts (sem M \<sigma> \<rho> A)"
-  have "ctxs M \<sigma> (\<rho>(x := v)) ((x, A) # \<Gamma>)"
+  have "ctxs M \<sigma> (\<rho>(x := v)) (cext x A \<Gamma>)"
     using c x_def _ v by (rule ctxs_extend) simp
   from K_defeq[OF b this] show "semb M \<sigma> \<rho> t v = semb M \<sigma> \<rho> t' v"
     by (simp add: semb_fresh[OF tx(1)] semb_fresh[OF tx(2)])
@@ -1132,9 +1170,12 @@ qed simp
 
 subsection \<open>The step\<close>
 
-text \<open>An answer in the empty context holds in every context.\<close>
-lemma sound_ans_drop: "sound_ans M (req_drop r) y \<Longrightarrow> sound_ans M r y"
-  by (cases r; cases y) simp_all
+text \<open>An answer in a part of the context holds in the whole context.\<close>
+lemma sound_ans_with:
+  assumes "sound_ans M (req_with \<Gamma>' r) y"
+    and "\<And>\<sigma> \<rho>. ctxs M \<sigma> \<rho> (req_ctx r) \<Longrightarrow> ctxs M \<sigma> \<rho> \<Gamma>'"
+  shows "sound_ans M r y"
+  using assms by (cases r; cases y) auto
 
 lemma s_dispatch_sound: "s_dispatch C k r = Some y \<Longrightarrow> sound_ans M r y"
 proof (cases r)
@@ -1165,16 +1206,19 @@ next
 qed
 
 lemma s_step_sound: "s_step C k r = Some y \<Longrightarrow> sound_ans M r y"
-proof (cases "req_closed r")
-  case True
-  assume "s_step C k r = Some y"
-  with True have "k (req_drop r) = Some y" by (simp add: s_step_def)
-  from sound_ans_drop[OF K[OF this]] show ?thesis .
-next
-  case False
-  assume "s_step C k r = Some y"
-  with False have "s_dispatch C k r = Some y" by (simp add: s_step_def)
-  then show ?thesis by (rule s_dispatch_sound)
+proof -
+  assume st: "s_step C k r = Some y"
+  let ?\<Gamma>' = "restrict (req_ctx r) (req_fvs r)"
+  show ?thesis
+  proof (cases "shrinks ?\<Gamma>' (req_ctx r)")
+    case True
+    with st have "k (req_with ?\<Gamma>' r) = Some y" by (simp add: s_step_def Let_def)
+    from sound_ans_with[OF K[OF this] ctxs_restrict] show ?thesis .
+  next
+    case False
+    with st have "s_dispatch C k r = Some y" by (simp add: s_step_def Let_def)
+    then show ?thesis by (rule s_dispatch_sound)
+  qed
 qed
 
 end
@@ -1192,7 +1236,7 @@ theorem s_type_ok_sound:
   assumes "s_type_ok C ty"
   shows "\<exists>u. sem M \<sigma> \<rho> ty \<in> elts (sortV (evalL \<sigma> u))"
 proof -
-  from assms obtain u where "schk C (RSort [] ty) = Some (PLvl u)"
+  from assms obtain u where "schk C (RSort cnil ty) = Some (PLvl u)"
     by (auto simp: s_type_ok_def split: option.splits resp.splits)
   from schk_sound[OF this] show ?thesis by auto
 qed
@@ -1201,11 +1245,11 @@ theorem s_value_ok_sound:
   assumes "s_value_ok C v ty"
   shows "sem M \<sigma> \<rho> v \<in> elts (sem M \<sigma> \<rho> ty)"
 proof -
-  from assms obtain T where T: "schk C (RInfer [] v) = Some (PTm T)"
-    and eq: "T = ty \<or> schk C (RDefeq [] T ty) = yes"
+  from assms obtain T where T: "schk C (RInfer cnil v) = Some (PTm T)"
+    and eq: "T = ty \<or> schk C (RDefeq cnil T ty) = yes"
     by (auto simp: s_value_ok_def split: option.splits resp.splits)
   from schk_sound[OF T] have "sem M \<sigma> \<rho> v \<in> elts (sem M \<sigma> \<rho> T)" by simp
-  moreover from eq schk_sound[of "RDefeq [] T ty" "PBool True"]
+  moreover from eq schk_sound[of "RDefeq cnil T ty" "PBool True"]
   have "sem M \<sigma> \<rho> T = sem M \<sigma> \<rho> ty" by auto
   ultimately show ?thesis by simp
 qed

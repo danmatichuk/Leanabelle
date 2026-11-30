@@ -17,13 +17,13 @@ section \<open>A theorem, checked\<close>
 text \<open>The statement is a proposition.\<close>
 definition s_prop_ok :: "senv \<Rightarrow> tm \<Rightarrow> bool" where
   "s_prop_ok C ty \<equiv>
-     (case schk C (RSort [] ty) of Some (PLvl u) \<Rightarrow> equivL_dec u level.Zero | _ \<Rightarrow> False)"
+     (case schk C (RSort cnil ty) of Some (PLvl u) \<Rightarrow> equivL_dec u level.Zero | _ \<Rightarrow> False)"
 
 lemma (in smodel) s_prop_ok_sound:
   assumes "s_prop_ok C ty"
   shows "sem M \<sigma> \<rho> ty \<in> elts Props"
 proof -
-  from assms obtain u where u: "schk C (RSort [] ty) = Some (PLvl u)"
+  from assms obtain u where u: "schk C (RSort cnil ty) = Some (PLvl u)"
     and z: "equivL_dec u level.Zero"
     by (auto simp: s_prop_ok_def split: option.splits resp.splits)
   from equivL_dec_sound[OF z] have "evalL \<sigma> u = 0" by (simp add: equivL_def)
