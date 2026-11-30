@@ -105,6 +105,21 @@ lemma hash_w_code [code]:
     | WProj S i e \<Rightarrow> (hash_w (d - 1) e * 47 + i + 29) mod 1000003))"
   by (cases d; cases w) simp_all
 
+text \<open>
+  In code the hash of a literal is computed on the characters with machine integers: the
+  generated fold over \<open>String.asciis_of_literal\<close> builds a list and computes every step on
+  arbitrary-precision integers, and these hashes (of the names of constants, here and in
+  \<open>hash_name\<close>) were a third of the time of a module. The values stay below
+  \<open>31 * 1000003 + 127\<close>; the characters of a literal are 7-bit, so \<open>Char.ord\<close> is what
+  \<open>String.asciis_of_literal\<close> gives.
+\<close>
+code_printing
+  constant hash_wlit \<rightharpoonup> (SML)
+    "(fn s => IntInf.fromInt (CharVector.foldl (fn (c, h) => (h * 31 + Char.ord c) mod 1000003) 7 s))"
+
+lemma hash_name_lit [code]: "hash_name c = hash_wlit (name_lit c)"
+  by (simp add: hash_name_code hash_wlit_def)
+
 definition hash_w_depth :: nat where "hash_w_depth = 6"
 
 text \<open>\<open>expr_of_w\<close> with a table, which it ignores.\<close>

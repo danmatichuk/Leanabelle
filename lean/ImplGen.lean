@@ -648,12 +648,17 @@ def mentionsGroup (Is : Array Name) (e : Expr) : Bool :=
   (e.find? fun x => match x with | .const c _ => Is.contains c | _ => false).isSome
 
 /-- Which member `e` is, with its index arguments: a type of the group `Is` (with `np`
-    parameters), or one of the auxiliary types `auxs` (numbered after the group, no indices). -/
+    parameters), or one of the auxiliary types `auxs` (each a type at its parameters, numbered
+    after the group; the indices follow the parameters). -/
 def memberOf (Is : Array Name) (np : Nat) (auxs : Array Expr) (e : Expr) :
     Option (Nat × Array Expr) :=
-  match auxs.findIdx? (· == e) with
-  | some a => some (Is.size + a, #[])
-  | none => (groupIdx Is e).map fun t => (t, e.getAppArgs.extract np e.getAppArgs.size)
+  let args := e.getAppArgs
+  let aux? := auxs.findIdx? fun d =>
+    let k := d.getAppNumArgs
+    k ≤ args.size && mkAppN e.getAppFn (args.extract 0 k) == d
+  match aux? with
+  | some a => some (Is.size + a, args.extract auxs[a]!.getAppNumArgs args.size)
+  | none => (groupIdx Is e).map fun t => (t, args.extract np args.size)
 
 /-- The fields of a constructor of the group `Is` (or of an auxiliary type `auxs`) at given
     parameters (`np` of them), its recursive fields, and the number and index arguments of the
@@ -663,7 +668,9 @@ partial def withFamFields {α} [Inhabited α] (Is : Array Name) (np : Nat) (auxs
     (ctorTy : Expr) (k : Array Expr → Array RecField → Nat → Array Expr → MetaM α) : MetaM α :=
   let rec go (ty : Expr) (fs : Array Expr) (rs : Array RecField) : MetaM α := do
     match ty with
-    | .forallE n d b bi =>
+    | .forallE n d0 b bi =>
+      -- a field of an auxiliary type at a function, `(fun _ => I) k`, is of `I`
+      let d := d0.headBeta
       for r in rs do
         if d.containsFVar fs[r.pos]!.fvarId! then throwError "a field depends on a recursive field"
       let m? := memberOf Is np auxs d
@@ -680,27 +687,36 @@ partial def withFamFields {α} [Inhabited α] (Is : Array Name) (np : Nat) (auxs
            | some (t, idx) => rs.push { pos := fs.size, ty := t, idx }
            | none => rs)
     | body =>
-      let some (t, idx) := memberOf Is np auxs body | throwError "a constructor of another type"
+      let some (t, idx) := memberOf Is np auxs body.headBeta | throwError "a constructor of another type"
       for r in rs do
         if idx.any (·.containsFVar fs[r.pos]!.fvarId!) then
           throwError "an index depends on a recursive field"
       k fs rs t idx
   go ctorTy #[] #[]
 
-/-- The auxiliary types of a nested group (its nested occurrences, such as `List I`) at the
-    parameters `ps`: from the motives of the recursor after those of the types of the group. -/
-def auxTypes (ind : InductiveVal) (ps : Array Expr) : MetaM (Array Expr) := do
+/-- The auxiliary types of a nested group (its nested occurrences, such as `List I` or
+    `Vec I`) at the parameters `ps`, each its type applied to its parameters (without its
+    indices): from the motives of the recursor after those of the types of the group. -/
+def auxTypes (ind : InductiveVal) (ps : Array Expr) (us : Option (List Level) := none) :
+    MetaM (Array Expr) := do
   if ind.numNested == 0 then return #[]
   let nt := ind.all.length
   let rc ← getConstInfo (mkRecName ind.all.head!)
-  forallBoundedTelescope (← instantiateForall rc.type ps) (some (nt + ind.numNested)) fun ms _ =>
+  -- at given universe levels of the type (the first parameter of the recursor is its motive's)
+  let ty := match us with
+    | some us => rc.type.instantiateLevelParams rc.levelParams (Level.zero :: us)
+    | none => rc.type
+  forallBoundedTelescope (← instantiateForall ty ps) (some (nt + ind.numNested)) fun ms _ =>
     (ms.extract nt ms.size).mapM fun m => do
-      let .forallE _ d _ _ ← inferType m | throwError "a motive that is not a function"
-      return d
+      forallTelescope (← inferType m) fun ys _ => do
+        let d ← inferType ys.back!
+        let .const C _ := d.getAppFn | throwError "an auxiliary type that is not inductive"
+        let .inductInfo cnd ← getConstInfo C | throwError "an auxiliary type that is not inductive"
+        return mkAppN d.getAppFn (d.getAppArgs.extract 0 cnd.numParams)
 
 /-- Is `I` of a group of types that `implFamily` implements: recursive, indexed or mutual, in
     `Type u`, with constructors whose recursive occurrences are fields of types of the group or
-    of its auxiliary types; these are inductive types without indices, not mutual or nested
+    of its auxiliary types; these are inductive types (indexed ones too), not mutual or nested
     themselves, that eliminate into any sort? -/
 def isFamily (I : Name) : MetaM Bool := do
   let .inductInfo ind ← getConstInfo I | return false
@@ -718,12 +734,15 @@ def isFamily (I : Name) : MetaM Bool := do
       for d in auxs do
         let .const C cl := d.getAppFn | throwError "an auxiliary type that is not inductive"
         let .inductInfo cnd ← getConstInfo C | throwError "an auxiliary type that is not inductive"
-        if cnd.numIndices != 0 || cnd.all.length != 1 || cnd.numNested != 0
-            || cnd.numParams != d.getAppNumArgs then
-          throwError "an auxiliary type of another kind"
+        if cnd.all.length != 1 then throwError "an auxiliary type of a mutual group"
+        -- a container that is nested itself: its own nested occurrences are auxiliary types too
+        if cnd.numNested != 0 then
+          unless (← auxTypes cnd d.getAppArgs (some cl)).all (auxs.contains ·) do
+            throwError "an auxiliary type of another kind"
         if (← getConstInfo (mkRecName C)).levelParams.length != cnd.levelParams.length + 1 then
           throwError "an auxiliary type that eliminates into Prop only"
-        unless ← isDefEq (← inferType d) sort do throwError "an auxiliary type in another sort"
+        let ok ← forallTelescope (← inferType d) fun _ r => isDefEq r sort
+        unless ok do throwError "an auxiliary type in another sort"
         for c in cnd.ctors do
           let ci ← getConstInfo c
           let ty := ci.type.instantiateLevelParams ci.levelParams cl
@@ -810,6 +829,11 @@ def implFamily (I : Name) : MetaM Unit := do
     (← auxTypes ind ps).mapM (mkLambdaFVars ps ·)
   let auxAt (ps : Array Expr) (a : Nat) : Expr := auxFns[a]!.beta ps
   let auxsAt (ps : Array Expr) : Array Expr := (Array.range na).map (auxAt ps)
+  -- their numbers of indices
+  let auxNIdx ← forallBoundedTelescope ind.type (some np) fun ps _ => do
+    (← auxTypes ind ps).mapM fun d => do
+      let .inductInfo cnd ← getConstInfo d.getAppFn.constName! | throwError "not inductive"
+      pure cnd.numIndices
   -- the constructors: of the types of the group, then of the auxiliary types
   let mut ctorNs : Array Name := #[]
   for jnd in inds do
@@ -868,6 +892,20 @@ def implFamily (I : Name) : MetaM Unit := do
   let recTy : Array (Array Nat) := shapes.map fun (rs, _) => rs.map (·.2)
   let others (j : Nat) (fs : Array Expr) : Array Expr :=
     (Array.range fs.size).filter (!recPos[j]!.contains ·) |>.map (fs[·]!)
+  -- the indices of the recursive fields of constructor `j`: with the fields `fs`, and from the
+  -- value `x` in a label (the other fields as its projections)
+  let kidIdxF (ps : Array Expr) (j : Nat) (fs : Array Expr) : MetaM (Array (Array Expr)) :=
+    atCtor ps j fun fs' rs _ _ => pure (rs.map fun r => r.idx.map (·.replaceFVars fs' fs))
+  let kidIdxX (ps : Array Expr) (j : Nat) (x : Expr) : MetaM (Array (Array Expr)) :=
+    atCtor ps j fun fs' rs _ _ => do
+      let os := others j fs'
+      let vals := tupleProjs os.size (.proj ``PULift 0 x)
+      pure (rs.map fun r => r.idx.map (·.replaceFVars os vals))
+  -- the indices of the type that constructor `j` builds, with the fields `vs`
+  let ctorIdx (ps : Array Expr) (j : Nat) (vs : Array Expr) : MetaM (Array Expr) := do
+    let body ← instantiateForall (← ctorTyAt ps j) vs
+    let k := if j < ncP then np else (auxAt ps auxOf[j - ncP]!).getAppNumArgs
+    return body.getAppArgs.extract k body.getAppArgs.size
   -- the fields `vs` of constructor `j` with the `i`-th recursive one replaced by `f i`
   let fillRec (j : Nat) (vs : Array Expr) (f : Nat → Expr) : Array Expr := Id.run do
     let mut out := vs
@@ -877,13 +915,35 @@ def implFamily (I : Name) : MetaM Unit := do
     let mut out := vs
     for i in [0:pos.size] do out := out.set! pos[i]! zs[i]!
     return out
-  -- the auxiliary types in an order in which each comes after the others its constructors use
-  let mut orderM : Array Nat := #[]
-  let mut todo : List Nat := List.range na
+  -- the units of encoding: an auxiliary type by the recursor of its type; or, for a container
+  -- that is nested itself, its type with its own nested occurrences (auxiliary types too), by
+  -- the recursors of the container, in the order of their motives
+  let units : Array (Array Nat) ← forallBoundedTelescope ind.type (some np) fun ps _ => do
+    let auxs := auxsAt ps
+    let mut us : Array (Array Nat) := #[]
+    let mut taken : Array Nat := #[]
+    for a in [0:na] do
+      let d := auxs[a]!
+      let .inductInfo cnd ← getConstInfo d.getAppFn.constName! | throwError "not inductive"
+      if cnd.numNested != 0 then
+        let ms ← (← auxTypes cnd d.getAppArgs (some d.getAppFn.constLevels!)).mapM fun e =>
+          match auxs.findIdx? (· == e) with
+          | some b => pure b
+          | none => throwError "a nested occurrence of a container that is not one of the group"
+        let u := #[a] ++ ms
+        if u.any (taken.contains ·) then throwError "auxiliary types of two containers: {I}"
+        us := us.push u
+        taken := taken ++ u
+    for a in [0:na] do
+      unless taken.contains a do us := us.push #[a]
+    return us
+  -- the units in an order in which each comes after the others its constructors use
+  let mut orderM : Array (Array Nat) := #[]
+  let mut todo : List (Array Nat) := units.toList
   while !todo.isEmpty do
-    let done := orderM
-    let ready := todo.filter fun a => (auxCtorsOf a).all fun j =>
-      recTy[j]!.all fun t => t < nt || t == nt + a || done.contains (t - nt)
+    let done := orderM.flatten
+    let ready := todo.filter fun u => u.all fun a => (auxCtorsOf a).all fun j =>
+      recTy[j]!.all fun t => t < nt || u.contains (t - nt) || done.contains (t - nt)
     if ready.isEmpty then throwError "auxiliary types that contain each other: {I}"
     orderM := orderM ++ ready.toArray
     todo := todo.filter (!ready.contains ·)
@@ -906,8 +966,8 @@ def implFamily (I : Name) : MetaM Unit := do
     return (mkAppN (.const (labelName I0) lps) ps, sels.set! 0 (selAt ps), Ls)
   -- signatures: the number of a member with the tuple of its indices
   let memTy (ps : Array Expr) (t : Nat) : MetaM Expr :=
-    if t < nt then instantiateForall inds[t]!.type ps else pure (mkSort s)
-  let numIdx (t : Nat) : Nat := if t < nt then inds[t]!.numIndices else 0
+    if t < nt then instantiateForall inds[t]!.type ps else inferType (auxAt ps (t - nt))
+  let numIdx (t : Nat) : Nat := if t < nt then inds[t]!.numIndices else auxNIdx[t - nt]!
   let idxLs (ps : Array Expr) : MetaM (Array Expr) :=
     (Array.range nm).mapM fun t => do
       forallTelescope (← memTy ps t) fun is _ => do lift (← tupleTy is)
@@ -927,7 +987,7 @@ def implFamily (I : Name) : MetaM Unit := do
     forallTelescope (← memTy ps t) fun is _ => do
       let e := dmk ssels[0]! (succs t zero) (up sLs[t]! (← tupleVal is))
       return (e.abstract is).instantiateRev vs
-  let sAux (ps : Array Expr) (a : Nat) : MetaM Expr := sigAt ps (nt + a) #[]
+  let sAux (ps : Array Expr) (a : Nat) (is : Array Expr) : MetaM Expr := sigAt ps (nt + a) is
   -- the arity
   let arTy ← forallBoundedTelescope ind.type (some np) fun ps _ => do
     let (N, _, _) ← mkN ps
@@ -1052,7 +1112,9 @@ def implFamily (I : Name) : MetaM Unit := do
     return dmk sels[0]! (succs j zero) x
   -- the nodes of constructor `j`, from the value in the label and the children, as constants:
   -- the proofs mention them often
-  let nodeName (j : Nat) : Name := `ImplAux.Node ++ I0 ++ ctorNames[j]!
+  let nodeName (j : Nat) : Name :=
+    if j < ncP then `ImplAux.Node ++ I0 ++ ctorNames[j]!
+    else `ImplAux.Node ++ auxRecs[auxOf[j - ncP]!]! ++ ctorNames[j]!
   for j in [0:nc] do
     let (ty, val) ← forallBoundedTelescope ind.type (some np) fun ps _ => do
       let g ← gen ps
@@ -1065,21 +1127,22 @@ def implFamily (I : Name) : MetaM Unit := do
     addDef (nodeName j) lvls ty val
   let nodeWith (ps : Array Expr) (j : Nat) (x : Expr) (fams : Array Expr) : Expr :=
     mkAppN (.const (nodeName j) lps) (ps ++ #[x] ++ fams)
-  let encAt (ps : Array Expr) (a : Nat) (c : Expr) : Expr :=
-    mkAppN (.const (encName auxRecs[a]!) lps) (ps.push c)
+  let encAt (ps : Array Expr) (a : Nat) (is : Array Expr) (c : Expr) : Expr :=
+    mkAppN (.const (encName auxRecs[a]!) lps) (ps ++ is |>.push c)
   -- the children of constructor `j` with the fields `fs`: the fields of auxiliary types encoded
-  let famsOf (ps : Array Expr) (j : Nat) (fs : Array Expr) : Array Expr :=
-    (Array.range recPos[j]!.size).map fun i =>
+  let famsOf (ps : Array Expr) (j : Nat) (fs : Array Expr) : MetaM (Array Expr) := do
+    let kis ← kidIdxF ps j fs
+    return (Array.range recPos[j]!.size).map fun i =>
       let t := recTy[j]![i]!
       let f := fs[recPos[j]![i]!]!
-      if t < nt then f else encAt ps (t - nt) f
+      if t < nt then f else encAt ps (t - nt) kis[i]! f
   let decAt (ps : Array Expr) (sg x : Expr) : Expr := mkAppN (.const (decName I0) lps) (ps ++ #[sg, x])
   let decMAt (ps : Array Expr) : Expr := mkAppN (.const (decMName I0) lps) ps
   let decNdAt (ps : Array Expr) : Expr := mkAppN (.const (decNdName I0) lps) ps
   let encDecAt (ps : Array Expr) (sg x : Expr) : Expr :=
     mkAppN (.const (encDecName I0) lps) (ps ++ #[sg, x])
-  let decEncAt (ps : Array Expr) (a : Nat) (c : Expr) : Expr :=
-    mkAppN (.const (decEncName auxRecs[a]!) lps) (ps.push c)
+  let decEncAt (ps : Array Expr) (a : Nat) (is : Array Expr) (c : Expr) : Expr :=
+    mkAppN (.const (decEncName auxRecs[a]!) lps) (ps ++ is |>.push c)
   let congrA (A B : Expr) (lA lB : Level) (a₁ a₂ f h : Expr) : Expr :=
     mkAppN (.const ``congrArg [lA, lB]) #[A, B, a₁, a₂, f, h]
   let castE (v : Level) (α β e x : Expr) : Expr := mkAppN (.const ``cast [v]) #[α, β, e, x]
@@ -1210,30 +1273,52 @@ def implFamily (I : Name) : MetaM Unit := do
               mkLambdaFVars #[h0] (mkAppN split #[cs, hl, b, h0])
             return mkAppN (.const ``ImplAux.Rose.atNode [u, v]) (gM ++ #[nj, cs, f]))
         mkLambdaFVars #[n, cs, b] (mkApp2 e (.proj ``ImplAux.DPair 0 n) (.proj ``ImplAux.DPair 1 n)).headBeta
+  -- the recursor of a unit's container for its `k`-th member, at the motives `mots` and the minor
+  -- premises built by `minor` from the fields `fs`, their indices `kis`, the positions of the
+  -- fields of members of the unit (`selfIdx`) and the inductive hypotheses for them `ihs`
+  let unitRec (ps : Array Expr) (u : Array Nat) (k : Nat) (lv : Level) (mots : Array Expr)
+      (ihTy : Nat → Array Expr → Expr → MetaM Expr)
+      (minor : Nat → Array Expr → Array (Array Expr) → Array Nat → Array Expr → MetaM Expr) :
+      MetaM Expr := do
+    let d0 := imp (auxAt ps u[0]!)
+    let C := d0.getAppFn.constName!
+    let mins ← u.flatMap auxCtorsOf |>.mapM fun j => do
+      forallBoundedTelescope (imp (← ctorTyAt ps j)) (some (numFields j)) fun fs _ => do
+        let kis ← kidIdxF ps j fs
+        let selfIdx := (Array.range recPos[j]!.size).filter fun i =>
+          nt ≤ recTy[j]![i]! && u.contains (recTy[j]![i]! - nt)
+        let ihTys ← selfIdx.toList.mapM fun i =>
+          ihTy (recTy[j]![i]! - nt) kis[i]! fs[recPos[j]![i]!]!
+        withDecls `ih ihTys fun ihs => do
+          mkLambdaFVars (fs ++ ihs) (← minor j fs kis selfIdx ihs)
+    let recName := if k == 0 then mkRecName C else C.str s!"rec_{k}"
+    return mkAppN (.const recName (lv :: d0.getAppFn.constLevels!)) (d0.getAppArgs ++ mots ++ mins)
+  -- a motive over the indices and the values of an auxiliary type
+  let auxMotive (ps : Array Expr) (b : Nat) (body : Array Expr → Expr → MetaM Expr) : MetaM Expr := do
+    let db := imp (auxAt ps b)
+    forallTelescope (← inferType db) fun is _ => withLocalDeclD `c (mkAppN db is) fun c => do
+      mkLambdaFVars (is.push c) (← body is c)
   -- encoding the values of the auxiliary types, by the recursors of their types
-  for a in order do
-    let encTy ← forallBoundedTelescope ind.type (some np) fun ps _ => do
-      mkForallFVars ps (← mkArrow (imp (auxAt ps a)) (fam (← gen ps) (← sAux ps a)))
-    let encVal ← forallBoundedTelescope ind.type (some np) fun ps _ => do
-      let g ← gen ps
-      let d := imp (auxAt ps a)
-      let FA := fam g (← sAux ps a)
-      let motive ← withLocalDeclD `c d fun c => mkLambdaFVars #[c] FA
-      let mins ← (auxCtorsOf a).mapM fun j => do
-        forallBoundedTelescope (imp (← ctorTyAt ps j)) (some (numFields j)) fun fs _ => do
-          let k := recPos[j]!.size
-          let selfIdx := (Array.range k).filter fun i => recTy[j]![i]! == nt + a
-          withDecls `ih (selfIdx.toList.map fun _ => FA) fun ihs => do
-            let fams := (Array.range k).map fun i =>
-              let t := recTy[j]![i]!
-              let f := fs[recPos[j]![i]!]!
-              if t < nt then f else if t == nt + a then ihs[selfIdx.idxOf i]! else encAt ps (t - nt) f
-            mkLambdaFVars (fs ++ ihs) (nodeWith ps j (← labelX ps j fs) fams)
-      let C := d.getAppFn.constName!
-      let recC := mkAppN (.const (mkRecName C) (s :: d.getAppFn.constLevels!))
-        (d.getAppArgs ++ #[motive] ++ mins)
-      withLocalDeclD `c d fun c => mkLambdaFVars (ps.push c) (mkApp recC c)
-    addDef (encName auxRecs[a]!) lvls encTy encVal
+  for u in order do
+    for k in [0:u.size] do
+      let a := u[k]!
+      let (encTy, encVal) ← forallBoundedTelescope ind.type (some np) fun ps _ => do
+        let g ← gen ps
+        let FAt (b : Nat) (is : Array Expr) : MetaM Expr := do return fam g (← sAux ps b is)
+        let mots ← u.mapM fun b => auxMotive ps b fun is _ => FAt b is
+        let recC ← unitRec ps u k s mots (fun b is _ => FAt b is) fun j fs kis selfIdx ihs => do
+          let fams := (Array.range recPos[j]!.size).map fun i =>
+            let t := recTy[j]![i]!
+            let f := fs[recPos[j]![i]!]!
+            if t < nt then f
+            else if selfIdx.contains i then ihs[selfIdx.idxOf i]!
+            else encAt ps (t - nt) kis[i]! f
+          return nodeWith ps j (← labelX ps j fs) fams
+        let da := imp (auxAt ps a)
+        forallTelescope (← inferType da) fun is _ => withLocalDeclD `c (mkAppN da is) fun c => do
+          let xs := ps ++ is |>.push c
+          return (← mkForallFVars xs (← FAt a is), ← mkLambdaFVars xs (mkAppN recC (is.push c)))
+      addDef (encName auxRecs[a]!) lvls encTy encVal
   if na > 0 then
     -- decoding: the motive, the function for the nodes, the decoding
     let dmTy ← forallBoundedTelescope ind.type (some np) fun ps _ => do
@@ -1242,8 +1327,8 @@ def implFamily (I : Name) : MetaM Unit := do
       withLocalDeclD `s S fun sv => withLocalDeclD `x (fam g sv) fun x =>
         mkForallFVars (ps ++ #[sv, x]) (mkSort s)
     let dmVal ← forallBoundedTelescope ind.type (some np) fun ps _ => do
-      mkLambdaFVars ps (← mkM ps s fun t _ _ _ => do
-        if t < nt then return mkConst ``PUnit [s] else return imp (auxAt ps (t - nt)))
+      mkLambdaFVars ps (← mkM ps s fun t _ ivs _ => do
+        if t < nt then return mkConst ``PUnit [s] else return imp (mkAppN (auxAt ps (t - nt)) ivs))
     addDef (decMName I0) lvls dmTy dmVal
     let dnVal ← forallBoundedTelescope ind.type (some np) fun ps _ => do
       mkLambdaFVars ps (← mkNd ps s (decMAt ps) fun j _ _ _ _ args subs ihs => do
@@ -1261,10 +1346,10 @@ def implFamily (I : Name) : MetaM Unit := do
       mkLambdaFVars ps (mkAppN (.const ``ImplAux.Rose.recI [u, s]) (g ++ #[decMAt ps, decNdAt ps]))
     addDef (decName I0) lvls decTy decVal
     -- encoding a decoded tree gives the tree
-    let mp (ps : Array Expr) : MetaM Expr := mkM ps Level.zero fun t sg _ x => do
+    let mp (ps : Array Expr) : MetaM Expr := mkM ps Level.zero fun t sg ivs x => do
       if t < nt then return mkConst ``True
       let g ← gen ps
-      return mkApp3 (.const ``Eq [s]) (fam g sg) (encAt ps (t - nt) (decAt ps sg x)) x
+      return mkApp3 (.const ``Eq [s]) (fam g sg) (encAt ps (t - nt) ivs (decAt ps sg x)) x
     let edTy ← forallBoundedTelescope ind.type (some np) fun ps _ => do
       let (S, _, _) ← mkS ps
       let g ← gen ps
@@ -1277,66 +1362,72 @@ def implFamily (I : Name) : MetaM Unit := do
       let nd ← mkNd ps Level.zero M fun j x nj csK h0 args subs ihs => do
         if j < ncP then return mkConst ``True.intro
         let a := auxOf[j - ncP]!
-        let A := imp (auxAt ps a)
         let X := subMk g (outN g nj) (nodeE g nj csK) h0
         let fieldsD := fillRec j args fun i =>
           if recTy[j]![i]! < nt then subs[i]! else decAt ps (inpN g nj i) subs[i]!
+        let idxC ← ctorIdx ps j fieldsD
+        let A := imp (mkAppN (auxAt ps a) idxC)
         let ctorD := mkAppN (auxCtor ps j) fieldsD
         let dX := decAt ps (outN g nj) X
         let D := recINode s g (decMAt ps) (decNdAt ps) nj csK (outN g nj) h0
         let FT := fam g (outN g nj)
-        let encF := mkAppN (.const (encName auxRecs[a]!) lps) ps
+        let encF := mkAppN (.const (encName auxRecs[a]!) lps) (ps ++ idxC)
         let step₁ := congrA A FT s s dX ctorD encF D
         let k := recPos[j]!.size
+        let kis ← kidIdxX ps j x
         let auxPos := (Array.range k).filter fun i => nt ≤ recTy[j]![i]!
         let famsX := (Array.range k).map fun i =>
           if recTy[j]![i]! < nt then subs[i]!
-          else encAt ps (recTy[j]![i]! - nt) (decAt ps (inpN g nj i) subs[i]!)
+          else encAt ps (recTy[j]![i]! - nt) kis[i]! (decAt ps (inpN g nj i) subs[i]!)
         let c ← chain FT (auxPos.map fun i => fam g (inpN g nj i))
           (fun zs => pure (nodeWith ps j x (setAt famsX auxPos zs)))
           (auxPos.map (famsX[·]!)) (auxPos.map (subs[·]!)) (auxPos.map (ihs[·]!))
-        return transE s FT (encAt ps a dX) (mkApp encF ctorD) X step₁ c
+        return transE s FT (mkApp encF dX) (mkApp encF ctorD) X step₁ c
       mkLambdaFVars ps (mkAppN (.const ``ImplAux.Rose.recI [u, Level.zero]) (g ++ #[M, nd]))
     addDecl <| .thmDecl { name := encDecName I0, levelParams := lvls, type := edTy, value := edVal }
   -- decoding an encoded value gives the value, by the recursors of the auxiliary types
-  for a in order do
-    let (ty, val) ← forallBoundedTelescope ind.type (some np) fun ps _ => do
-      let g ← gen ps
-      let d := imp (auxAt ps a)
-      let sA ← sAux ps a
-      let sAuxs ← (Array.range na).mapM (sAux ps ·)
-      let eqT (c : Expr) := mkApp3 (.const ``Eq [s]) d (decAt ps sA (encAt ps a c)) c
-      let motive ← withLocalDeclD `c d fun c => mkLambdaFVars #[c] (eqT c)
-      let mins ← (auxCtorsOf a).mapM fun j => do
-        forallBoundedTelescope (imp (← ctorTyAt ps j)) (some (numFields j)) fun fs _ => do
-          let k := recPos[j]!.size
-          let selfIdx := (Array.range k).filter fun i => recTy[j]![i]! == nt + a
-          withDecls `ih (selfIdx.toList.map fun i => eqT fs[recPos[j]![i]!]!) fun ihs => do
-            let fams := famsOf ps j fs
-            let x ← labelX ps j fs
-            let nj ← labelN ps j x
-            let X := nodeWith ps j x fams
-            let csK := listOf (rose g[0]!) (fams.map (Expr.proj ``Subtype 0 ·))
-            let auxPos := (Array.range k).filter fun i => nt ≤ recTy[j]![i]!
-            let xOf (i : Nat) : Expr := decAt ps sAuxs[recTy[j]![i]! - nt]! fams[i]!
-            let fieldsD := fillRec j fs fun i =>
-              if recTy[j]![i]! < nt then fs[recPos[j]![i]!]! else xOf i
-            let ctor := auxCtor ps j
-            let D := recINode s g (decMAt ps) (decNdAt ps) nj csK (outN g nj) (.proj ``Subtype 1 X)
-            let hOf (i : Nat) : Expr :=
-              let t := recTy[j]![i]!
-              if t == nt + a then ihs[selfIdx.idxOf i]! else decEncAt ps (t - nt) fs[recPos[j]![i]!]!
-            let posF := auxPos.map (recPos[j]![·]!)
-            let tys ← posF.mapM fun p => inferType fs[p]!
-            let c ← chain d tys (fun zs => pure (mkAppN ctor (setAt fs posF zs)))
-              (auxPos.map xOf) (posF.map (fs[·]!)) (auxPos.map hOf)
-            let lhs := decAt ps sA (encAt ps a (mkAppN ctor fs))
-            mkLambdaFVars (fs ++ ihs) (transE s d lhs (mkAppN ctor fieldsD) (mkAppN ctor fs) D c)
-      let recC := mkAppN (.const (mkRecName d.getAppFn.constName!) (Level.zero :: d.getAppFn.constLevels!))
-        (d.getAppArgs ++ #[motive] ++ mins)
-      withLocalDeclD `c d fun c => do
-        return (← mkForallFVars (ps.push c) (eqT c), ← mkLambdaFVars (ps.push c) (mkApp recC c))
-    addDecl <| .thmDecl { name := decEncName auxRecs[a]!, levelParams := lvls, type := ty, value := val }
+  for u in order do
+    for k in [0:u.size] do
+      let a := u[k]!
+      let (ty, val) ← forallBoundedTelescope ind.type (some np) fun ps _ => do
+        let g ← gen ps
+        let eqT (b : Nat) (is : Array Expr) (c : Expr) : MetaM Expr := do
+          let db := imp (auxAt ps b)
+          return mkApp3 (.const ``Eq [s]) (mkAppN db is) (decAt ps (← sAux ps b is) (encAt ps b is c)) c
+        let mots ← u.mapM fun b => auxMotive ps b (eqT b)
+        let recC ← unitRec ps u k Level.zero mots eqT fun j fs kis selfIdx ihs => do
+          let b := auxOf[j - ncP]!
+          let d := imp (auxAt ps b)
+          let k' := recPos[j]!.size
+          let fams ← famsOf ps j fs
+          let x ← labelX ps j fs
+          let nj ← labelN ps j x
+          let X := nodeWith ps j x fams
+          let csK := listOf (rose g[0]!) (fams.map (Expr.proj ``Subtype 0 ·))
+          let auxPos := (Array.range k').filter fun i => nt ≤ recTy[j]![i]!
+          let sigK ← (Array.range k').mapM fun i =>
+            if recTy[j]![i]! < nt then pure (mkConst ``True) else sAux ps (recTy[j]![i]! - nt) kis[i]!
+          let xOf (i : Nat) : Expr := decAt ps sigK[i]! fams[i]!
+          let fieldsD := fillRec j fs fun i =>
+            if recTy[j]![i]! < nt then fs[recPos[j]![i]!]! else xOf i
+          let ctor := auxCtor ps j
+          let idxC ← ctorIdx ps j fs
+          let dT := mkAppN d idxC
+          let D := recINode s g (decMAt ps) (decNdAt ps) nj csK (outN g nj) (.proj ``Subtype 1 X)
+          let hOf (i : Nat) : Expr :=
+            if selfIdx.contains i then ihs[selfIdx.idxOf i]!
+            else decEncAt ps (recTy[j]![i]! - nt) kis[i]! fs[recPos[j]![i]!]!
+          let posF := auxPos.map (recPos[j]![·]!)
+          let tys ← posF.mapM fun p => inferType fs[p]!
+          let ch ← chain dT tys (fun zs => pure (mkAppN ctor (setAt fs posF zs)))
+            (auxPos.map xOf) (posF.map (fs[·]!)) (auxPos.map hOf)
+          let lhs := decAt ps (← sAux ps b idxC) (encAt ps b idxC (mkAppN ctor fs))
+          return transE s dT lhs (mkAppN ctor fieldsD) (mkAppN ctor fs) D ch
+        let da := imp (auxAt ps a)
+        forallTelescope (← inferType da) fun is _ => withLocalDeclD `c (mkAppN da is) fun c => do
+          let xs := ps ++ is |>.push c
+          return (← mkForallFVars xs (← eqT a is c), ← mkLambdaFVars xs (mkAppN recC (is.push c)))
+      addDecl <| .thmDecl { name := decEncName auxRecs[a]!, levelParams := lvls, type := ty, value := val }
   -- the constructors
   for j in [0:ncP] do
     let c := ctors[j]!
@@ -1344,14 +1435,14 @@ def implFamily (I : Name) : MetaM Unit := do
     let val ← forallBoundedTelescope ty (some (np + numFields j)) fun xs _ => do
       let ps := xs.extract 0 np
       let fs := xs.extract np xs.size
-      mkLambdaFVars xs (nodeWith ps j (← labelX ps j fs) (famsOf ps j fs))
+      mkLambdaFVars xs (nodeWith ps j (← labelX ps j fs) (← famsOf ps j fs))
     addDef (implName c.name) c.levelParams ty val
   -- the recursors: the motive by signature and the function for the nodes
   let recParts (ps motives mins : Array Expr) (v : Level) : MetaM (Expr × Expr) := do
     let g ← gen ps
     let M ← mkM ps v fun t sg ivs x => do
       if t < nt then return mkAppN motives[t]! (ivs.push x)
-      return mkApp motives[t]! (decAt ps sg x)
+      return mkAppN motives[t]! (ivs.push (decAt ps sg x))
     let nd ← mkNd ps v M fun j x nj csK h0 args subs ihs => do
       let k := recPos[j]!.size
       let fields := fillRec j args fun i =>
@@ -1369,9 +1460,10 @@ def implFamily (I : Name) : MetaM Unit := do
         let Q ← withLocalDeclD `z J fun z => mkLambdaFVars #[z] (mkAppN motives[t]! (idx.push z))
         let ctorE := mkAppN (.const (implName ctorNames[j]!) lps) (ps ++ fields)
         let FT := fam g (outN g nj)
+        let kis ← kidIdxX ps j x
         let famsX := (Array.range k).map fun i =>
           if recTy[j]![i]! < nt then subs[i]!
-          else encAt ps (recTy[j]![i]! - nt) (decAt ps (inpN g nj i) subs[i]!)
+          else encAt ps (recTy[j]![i]! - nt) kis[i]! (decAt ps (inpN g nj i) subs[i]!)
         let eSub ← chain FT (auxPos.map fun i => fam g (inpN g nj i))
           (fun zs => pure (nodeWith ps j x (setAt famsX auxPos zs)))
           (auxPos.map (famsX[·]!)) (auxPos.map (subs[·]!))
@@ -1380,8 +1472,9 @@ def implFamily (I : Name) : MetaM Unit := do
         return castE v (mkApp Q ctorE).headBeta (mkApp Q X).headBeta e val
       -- a constructor of an auxiliary type: the decoded node is the constructor by `recI_node`
       let a := auxOf[j - ncP]!
-      let A := imp (auxAt ps a)
-      let B := motives[nt + a]!
+      let idxC ← ctorIdx ps j fields
+      let A := imp (mkAppN (auxAt ps a) idxC)
+      let B := mkAppN motives[nt + a]! idxC
       let ctorE := mkAppN (auxCtor ps j) fields
       let dX := decAt ps (outN g nj) X
       let D := recINode s g (decMAt ps) (decNdAt ps) nj csK (outN g nj) h0
@@ -1426,18 +1519,20 @@ def implFamily (I : Name) : MetaM Unit := do
     let rty := imp rc.type
     let us := rc.levelParams.map mkLevelParam
     let v := us.head!
-    let rval ← forallBoundedTelescope rty (some (np + nm + nc + 1)) fun xs _ => do
+    let nidx := auxNIdx[a]!
+    let rval ← forallBoundedTelescope rty (some (np + nm + nc + nidx + 1)) fun xs _ => do
       let ps := xs.extract 0 np
       let motives := xs.extract np (np + nm)
-      let c := xs[np + nm + nc]!
+      let is := xs.extract (np + nm + nc) (np + nm + nc + nidx)
+      let c := xs[np + nm + nc + nidx]!
       let g ← gen ps
       let (M, nd) := recPartsC (xs.extract 0 (np + nm + nc)) us
-      let sA ← sAux ps a
-      let A := imp (auxAt ps a)
-      let B := motives[nt + a]!
-      let dE := decAt ps sA (encAt ps a c)
-      let r := mkAppN (.const ``ImplAux.Rose.recI [u, v]) (g ++ #[M, nd, sA, encAt ps a c])
-      let e := congrA A (mkSort v) s (Level.succ v) dE c B (decEncAt ps a c)
+      let sA ← sAux ps a is
+      let A := imp (mkAppN (auxAt ps a) is)
+      let B := mkAppN motives[nt + a]! is
+      let dE := decAt ps sA (encAt ps a is c)
+      let r := mkAppN (.const ``ImplAux.Rose.recI [u, v]) (g ++ #[M, nd, sA, encAt ps a is c])
+      let e := congrA A (mkSort v) s (Level.succ v) dE c B (decEncAt ps a is c)
       mkLambdaFVars xs (castE v (mkApp B dE) (mkApp B c) e r)
     addDef (implName R) rc.levelParams rty rval
   -- how the recursors compute (after all of them, which the equations mention): by `recI_node`,
@@ -1450,15 +1545,17 @@ def implFamily (I : Name) : MetaM Unit := do
     let .recInfo rv ← getConstInfo R | throwError "not a recursor: {R}"
     let us := rv.levelParams.map mkLevelParam
     let v := us.head!
-    for rule in rv.rules do
+    for (rule, ruleNo) in rv.rules.zipIdx do
       let (type, value) ← forallBoundedTelescope rty (some (np + nm + nc)) fun pre _ => do
         let ps := pre.extract 0 np
         let motives := pre.extract np (np + nm)
         let mins := pre.extract (np + nm) (np + nm + nc)
         let g ← gen ps
-        let j := ctorNames.idxOf rule.ctor
+        -- by position: the constructor of a container can be that of two auxiliary types
+        let j := if isAux then (auxCtorsOf (ri - nt))[ruleNo]! else ctorNames.idxOf rule.ctor
         forallTelescope (imp (← ctorTyAt ps j)) fun fs body => do
-          let idx := if isAux then #[] else body.getAppArgs.extract np body.getAppArgs.size
+          let idx := body.getAppArgs.extract (if isAux then (auxAt ps (ri - nt)).getAppNumArgs else np)
+            body.getAppArgs.size
           let G (vs : Array Expr) : Expr :=
             if j < ncP then mkAppN (.const (implName rule.ctor) lps) (ps ++ vs)
             else mkAppN (auxCtor ps j) vs
@@ -1473,7 +1570,7 @@ def implFamily (I : Name) : MetaM Unit := do
           let (M, nd, sg) := (rargs[5]!, rargs[6]!, rargs[7]!)
           let x ← labelX ps j fs
           let nj ← labelN ps j x
-          let fams := famsOf ps j fs
+          let fams ← famsOf ps j fs
           let X := nodeWith ps j x fams
           let csK := listOf (rose g[0]!) (fams.map (Expr.proj ``Subtype 0 ·))
           let h := Expr.proj ``Subtype 1 X
@@ -1483,19 +1580,21 @@ def implFamily (I : Name) : MetaM Unit := do
           if !isAux && auxPos.isEmpty then
             return (type, ← mkLambdaFVars (pre ++ fs) node₀)
           let (Q, T) ← if isAux then
-              pure (motives[ri]!, imp (auxAt ps (ri - nt)))
+              pure (mkAppN motives[ri]! idx, imp (mkAppN (auxAt ps (ri - nt)) idx))
             else do
               let J := mkAppN (.const (implName Is[ri]!) lps) (ps ++ idx)
               let Q ← withLocalDeclD `z J fun z => mkLambdaFVars #[z] (mkAppN motives[ri]! (idx.push z))
               pure (Q, J)
           let lT ← getLevel T
-          let sAuxs ← (Array.range na).mapM (sAux ps ·)
           let bOf (i : Nat) : Nat := recTy[j]![i]! - nt
           let fOf (i : Nat) : Expr := fs[recPos[j]![i]!]!
-          let xOf (i : Nat) : Expr := decAt ps sAuxs[bOf i]! (encAt ps (bOf i) (fOf i))
+          let kis ← kidIdxF ps j fs
+          let sigK ← (Array.range k).mapM fun i =>
+            if recTy[j]![i]! < nt then pure (mkConst ``True) else sAux ps (bOf i) kis[i]!
+          let xOf (i : Nat) : Expr := decAt ps sigK[i]! (encAt ps (bOf i) kis[i]! (fOf i))
           let ihOf (i : Nat) : Expr :=
-            mkAppN (.const ``ImplAux.Rose.recI [u, v]) (g ++ #[M, nd, sAuxs[bOf i]!, encAt ps (bOf i) (fOf i)])
-          let hOf (i : Nat) : Expr := decEncAt ps (bOf i) (fOf i)
+            mkAppN (.const ``ImplAux.Rose.recI [u, v]) (g ++ #[M, nd, sigK[i]!, encAt ps (bOf i) kis[i]! (fOf i)])
+          let hOf (i : Nat) : Expr := decEncAt ps (bOf i) kis[i]! (fOf i)
           let rhsArgs := rhs.getAppArgs
           let ihsR := rhsArgs.extract (numFields j) rhsArgs.size
           let fieldsX := fillRec j fs fun i => if nt ≤ recTy[j]![i]! then xOf i else fOf i
@@ -1527,8 +1626,8 @@ def implFamily (I : Name) : MetaM Unit := do
             let D := recINode s g (decMAt ps) (decNdAt ps) nj csK (outN g nj) h
             let e₂ := congrA A (mkSort v) s (Level.succ v) ctorX dX B
               (mkAppN (.const ``Eq.symm [s]) #[A, dX, ctorX, D])
-            let dE := decAt ps sAuxs[a]! (encAt ps a major)
-            let e₁ := congrA A (mkSort v) s (Level.succ v) dE major B (decEncAt ps a major)
+            let dE := decAt ps (← sAux ps a idx) (encAt ps a idx major)
+            let e₁ := congrA A (mkSort v) s (Level.succ v) dE major B (decEncAt ps a idx major)
             let vX := mkAppN mins[j]! (fieldsX ++ ihsX)
             let α' := mkApp B ctorX
             let αc := mkApp B dE
@@ -1545,8 +1644,8 @@ def implFamily (I : Name) : MetaM Unit := do
             let i := auxPos[m]!
             let p := recPos[j]![i]!
             let b := bOf i
-            let A := imp (auxAt ps b)
-            let Bm := motives[nt + b]!
+            let A := imp (mkAppN (auxAt ps b) kis[i]!)
+            let Bm := mkAppN motives[nt + b]! kis[i]!
             let valsN := vals.set! p fs[p]!
             let cb := castE v (mkApp Bm (xOf i)) (mkApp Bm fs[p]!)
               (congrA A (mkSort v) s (Level.succ v) (xOf i) fs[p]! Bm (hOf i)) (ihOf i)

@@ -1081,9 +1081,9 @@ ImplAux.Out.Lean.Syntax
 ImplAux.Inp.Lean.Syntax
 ImplAux.Node.Lean.Syntax.Lean.Syntax.missing
 ImplAux.Node.Lean.Syntax.Lean.Syntax.node
-ImplAux.Node.Lean.Syntax.Array.mk
-ImplAux.Node.Lean.Syntax.List.nil
-ImplAux.Node.Lean.Syntax.List.cons
+ImplAux.Node.Lean.Syntax.rec_1.Array.mk
+ImplAux.Node.Lean.Syntax.rec_2.List.nil
+ImplAux.Node.Lean.Syntax.rec_2.List.cons
 ImplAux.Enc.Lean.Syntax.rec_2
 ImplAux.Enc.Lean.Syntax.rec_1
 ImplAux.Node.Lean.Syntax.Lean.Syntax.atom

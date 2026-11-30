@@ -398,7 +398,12 @@ fun candidates (consts: Lean_Exec.const list) =
 
 (*The candidates in an order in which each comes after the candidates it refers to, as far as
   that is possible; otherwise as given. The export lists declarations by dependency, but an
-  implementation may use what the constant it stands in for does not.*)
+  implementation may use what the constant it stands in for does not. A declaration that refers
+  to a recursor also comes after the rules of that recursor, which its check may compute with
+  (the encoding of a nested type by the recursor of its container, ImplGen.implFamily); not the
+  equations themselves and the rules, which would wait for each other within a group. The rules
+  of a recursor come after every equation of its group (the recursors that equations mention
+  together): checked after the rules, an equation of the group no longer sees through them.*)
 fun sort_cands cands =
   let
     fun add_names \<^Const_>\<open>Name for l\<close> =
@@ -408,11 +413,40 @@ fun sort_cands cands =
       | add_names (f $ x) = add_names f #> add_names x
       | add_names _ = I;
     val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands);
+    val rules_of =
+      fold (fn CRule (R, _, _, _, E, _) => Symtab.cons_list (R, "rule:" ^ E) | _ => I) cands
+        Symtab.empty;
+    fun names_of c = Symtab.keys (fold add_names (cand_terms c) Symtab.empty);
+    (*the equations of a group of recursors (those that equations mention together): they are
+      checked before the rules of any of them, since with the rules a recursor computes by them
+      and is no longer unfolded*)
+    val iotas = filter (fn c => String.isPrefix iota_prefix (cand_name c)) cands;
+    fun recs_in c = filter (Symtab.defined rules_of) (names_of c);
+    fun find reps R = (case Symtab.lookup reps R of SOME R' => if R' = R then R else find reps R' | NONE => R);
+    val reps =
+      fold (fn c => fn reps =>
+          (case recs_in c of
+            [] => reps
+          | R :: Rs =>
+              fold (fn R' => fn reps =>
+                let val (a, b) = (find reps R', find reps R)
+                in if a = b then reps else Symtab.update (a, b) reps end) Rs
+                (Symtab.default (R, R) reps))) iotas Symtab.empty;
+    val eqs_of =
+      fold (fn c =>
+          (case recs_in c of
+            [] => I
+          | R :: _ => Symtab.cons_list (find reps R, cand_name c))) iotas Symtab.empty;
     fun visit c (seen, acc) =
       if Symtab.defined seen (cand_name c) then (seen, acc)
       else
         let
-          val deps = Symtab.keys (fold add_names (cand_terms c) Symtab.empty) @ cand_extra c;
+          val names = names_of c;
+          val rules =
+            if is_early c then [] else maps (Symtab.lookup_list rules_of) names;
+          val eqs =
+            (case c of CRule (R, _, _, _, _, _) => Symtab.lookup_list eqs_of (find reps R) | _ => []);
+          val deps = names @ cand_extra c @ rules @ eqs;
           val (seen', acc') =
             fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I)) deps
               (Symtab.insert_set (cand_name c) seen, acc);

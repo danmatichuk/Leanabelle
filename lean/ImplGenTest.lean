@@ -36,7 +36,10 @@ run_meta do
    Nested groups: through `List` with a parameter, the children not the last field; through
    `Array` (and so `List`), two constructors with children; through `Option` and through
    `List (Nat × I)`; nested fields next to direct ones and two in one constructor; nested in two
-   levels (`List (Option I)`); a mutual nested group; and `Lean.Syntax`. -/
+   levels (`List (Option I)`); a mutual nested group; through an indexed family (`Vec I n`), with
+   the index a field and a constant; through a container that is nested itself; `Lean.Syntax`,
+   `Lean.Json` and `Lean.PrefixTreeNode` (through `Std` tree maps, at functions), and
+   `Lean.Elab.InfoTree` and `Lean.Widget.MsgEmbed` (through nested containers). -/
 inductive Bin (α : Type u) where
   | tip : Bin α
   | one : α → Bin α → Bin α
@@ -89,6 +92,20 @@ inductive Mix where
 inductive LO where
   | nd : List (Option LO) → LO
 
+inductive VT where
+  | nd : (n : Nat) → Vec VT n → VT
+
+inductive VT2 (α : Type u) where
+  | lf : α → VT2 α
+  | nd : Vec (VT2 α) 2 → List (VT2 α) → VT2 α
+
+inductive RoseC (α : Type u) where
+  | nd : α → List (RoseC α) → RoseC α
+
+inductive UR where
+  | z : UR
+  | mk : RoseC UR → Option UR → UR
+
 mutual
 inductive MA where
   | a : List MB → MA
@@ -99,6 +116,7 @@ end
 run_meta do
   for n in [``Bin, ``Vec, ``Fin2, ``Ev, ``FA, ``Lean.ParserDescr, ``Std.Format, ``Lean.Name,
       ``Std.Tactic.BVDecide.BVExpr, ``Std.DTreeMap.Internal.Impl,
-      ``Tr, ``Tr2, ``OT, ``PT, ``Mix, ``LO, ``MA, ``Lean.Syntax] do
+      ``Tr, ``Tr2, ``OT, ``PT, ``Mix, ``LO, ``MA, ``VT, ``VT2, ``UR, ``Lean.Syntax, ``Lean.Json, ``Lean.PrefixTreeNode,
+      ``Lean.Elab.InfoTree, ``Lean.Widget.MsgEmbed] do
     unless ← ImplGen.isFamily n do throwError "not a family of that kind: {n}"
     ImplGen.implFamily n

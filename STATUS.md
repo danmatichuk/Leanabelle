@@ -569,10 +569,37 @@ result.
     a term that is the same object as equal at once: the derived equality walked equal terms in
     full, 40 % of the time of `Init.Prelude` with the nested equations, and the equation of
     `Lean.Syntax.rec` at `node` took 22 s more there (in the cone, where the dependencies are
-    statements, much less). `Init.Prelude` is loaded with smaller batches (30,000 nodes), since
-    a large one with that equation is a long evaluation on one thread (35.9 s against 21.5 s
-    for the module). The chain: all 86 modules complete, 13,479 declarations (49 more: the new
-    constants of the recipe), by the plans 1:33 (8 threads; 1:29 before), evaluations 32.6 s.
+    statements, much less). The chain: all 86 modules complete, 13,479 declarations (49 more:
+    the new constants of the recipe), by the plans 1:33 (8 threads; 1:29 before), evaluations
+    32.6 s, with `Init.Prelude` in smaller batches (since removed, below).
+  - The rest of the recursive data types:
+    - Containers with indices (`Vec I n`): an auxiliary type is its type at its parameters, with
+      indices like a member of a family; `Enc`, `DecEnc` and the recursors of the auxiliary
+      types take them.
+    - Containers that are nested themselves (`PersistentArrayNode`, `TaggedText`): such a
+      container with its own nested occurrences, which are auxiliary types of the group too, is
+      encoded as one unit, by the recursors of the container with all their motives.
+    - Fields at a function (`β k` with `β := fun _ => Json`, the tree maps of `Std`) are read
+      after beta reduction.
+    - All 84 recursive, indexed, mutual or nested types not in `Prop` of Lean and `Std` (apart
+      from `Nat` and `List`) are now implemented by `implFamily`, `Lean.Json`,
+      `Lean.PrefixTreeNode`, `Lean.Elab.InfoTree` and `Lean.Widget.MsgEmbed` among them; none
+      has a recursive field under a binder. `ImplGenTest.lean` adds `Vec` nesting, a nested
+      container and these four. Cone checks (untracked `lean/ConeVec.lean`, `lean/ConeUR.lean`):
+      all 92 and 77 generated declarations, with evaluations by `rfl`.
+  - The loader's order (`sort_cands`, `lean_module.ML`): a declaration that refers to a
+    recursor comes after its rules (`Enc` of a nested type computes with the recursor of its
+    container), and the rules of a group of recursors (those that equations mention together)
+    come after all equations of the group: checked after them, an equation no longer sees
+    through the recursors. Both orders were a matter of luck before; in a cone with the
+    container in the same module the first failed, and the second with a nested container.
+  - Speed, from a sub-agent's investigation of the slow equation of `Lean.Syntax.rec` at `node`:
+    it was not slow by itself (0.4 s now); all equations of implemented types were checked
+    before the rules they compute with, and a third of the time went to hashing the names of
+    constants on arbitrary-precision integers. The hash of a literal is now a fold on machine
+    integers in the generated code (`CIC_Wire.thy`), and with the order above `Init.Prelude`
+    takes 14.9 s (21.5 s) with the usual batch size. The chain by the plans: 1:23 (8 threads),
+    evaluations 21.6 s, module time 66 s.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -618,9 +645,8 @@ this size fails without a message; evaluation that generates code dynamically wo
 
 ### What does not work yet
 
-- Inductive types: nested ones only through containers without indices that are not mutual or
-  nested themselves (`ImplGen.isFamily`), and recursive fields not under binders; mutual or
-  nested inductive predicates,
+- Inductive types: not through containers that are mutual groups, and not with recursive fields
+  under binders (no type of Lean or `Std` has either); mutual or nested inductive predicates,
   and inductive propositions that eliminate into `Type` other than the ones implemented by hand.
   Types in `Sort u` that may be propositions (`PEmpty`) only by hand.
 - A ported statement cannot mention a generated inductive predicate: the bridge has no HOL
@@ -663,10 +689,13 @@ operations of `Nat`.
      Compile once per theory and reuse.
    - The evaluations that still go through the full checker (`ok_ax`, `defn_expr`, porting)
      could be reflected once too, as the checks of a batch are.
-   - The chain's module time (75 s): about 23 s reading files and preparing candidates, 33 s
-     evaluations (the wire hash is the largest part), the rest definitions and theorems.
-   - The equation of `Lean.Syntax.rec` at `node` is the slowest declaration of `Init.Prelude`;
-     why it is much slower in the chain than in the cone is not known.
+   - The chain's module time (66 s): about 23 s reading files and preparing candidates, 22 s
+     evaluations (the walk of the wire hash is the largest part), the rest definitions and
+     theorems.
 
 3. **Recursive data types**
-   - Recursive fields under binders (`Nat → I`), and containers with indices.
+   - Recursive fields under binders (`Nat → I`) would need trees with infinitely many children,
+     not the finite trees of `ImplRose.lean`: a primitive of the model, as for `Acc`. No type of
+     Lean or `Std` needs it.
+   - Inductive predicates that are mutual or nested, and propositions that eliminate into
+     `Type`.
