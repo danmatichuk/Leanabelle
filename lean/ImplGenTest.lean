@@ -27,22 +27,16 @@ run_meta do
     unless ← ImplGen.isIndPred n do throwError "not an inductive predicate: {n}"
     ImplGen.implIndPred n
 
-/- Nested types (`ImplGen.implNested`): through `List` with a parameter, the children not the
-   last field; through `Array`, two constructors with children; and `Lean.Syntax`. -/
-inductive Tr (α : Type u) where
-  | leaf : α → Tr α
-  | node : Nat → List (Tr α) → Bool → Tr α
-  | empty : Tr α
-
-inductive Tr2 where
-  | a : Array Tr2 → Tr2
-  | b : String → Array Tr2 → Tr2
-
 /- Families (`ImplGen.implFamily`): several recursive fields in a constructor, with a parameter,
    the recursive fields not last and not adjacent; an indexed family with an index that depends
    on another; a mutual group; a mutual indexed group; and `Lean.ParserDescr`, `Std.Format`,
    `Lean.Name`, and from `Std` `BVExpr` (indexed) and `DTreeMap.Internal.Impl` (in
-   `Type (max u v)`). -/
+   `Type (max u v)`).
+
+   Nested groups: through `List` with a parameter, the children not the last field; through
+   `Array` (and so `List`), two constructors with children; through `Option` and through
+   `List (Nat × I)`; nested fields next to direct ones and two in one constructor; nested in two
+   levels (`List (Option I)`); a mutual nested group; and `Lean.Syntax`. -/
 inductive Bin (α : Type u) where
   | tip : Bin α
   | one : α → Bin α → Bin α
@@ -73,13 +67,38 @@ inductive FB : Nat → Type
   | b {n : Nat} : FA n → FA n → FB n
 end
 
-run_meta do
-  for n in [``Bin, ``Vec, ``Fin2, ``Ev, ``FA, ``Lean.ParserDescr, ``Std.Format, ``Lean.Name,
-      ``Std.Tactic.BVDecide.BVExpr, ``Std.DTreeMap.Internal.Impl] do
-    unless ← ImplGen.isFamily n do throwError "not a family of that kind: {n}"
-    ImplGen.implFamily n
+inductive Tr (α : Type u) where
+  | leaf : α → Tr α
+  | node : Nat → List (Tr α) → Bool → Tr α
+  | empty : Tr α
+
+inductive Tr2 where
+  | a : Array Tr2 → Tr2
+  | b : String → Array Tr2 → Tr2
+
+inductive OT where
+  | nd : Option OT → Nat → OT
+
+inductive PT where
+  | nd : List (Nat × PT) → PT
+
+inductive Mix where
+  | z : Mix
+  | m : Mix → List Mix → Option Mix → Mix → Mix
+
+inductive LO where
+  | nd : List (Option LO) → LO
+
+mutual
+inductive MA where
+  | a : List MB → MA
+inductive MB where
+  | b : MA → Option MB → MB
+end
 
 run_meta do
-  for n in [``Tr, ``Tr2, ``Lean.Syntax] do
-    unless ← ImplGen.isNestedTree n do throwError "not a nested type of that kind: {n}"
-    ImplGen.implNested n
+  for n in [``Bin, ``Vec, ``Fin2, ``Ev, ``FA, ``Lean.ParserDescr, ``Std.Format, ``Lean.Name,
+      ``Std.Tactic.BVDecide.BVExpr, ``Std.DTreeMap.Internal.Impl,
+      ``Tr, ``Tr2, ``OT, ``PT, ``Mix, ``LO, ``MA, ``Lean.Syntax] do
+    unless ← ImplGen.isFamily n do throwError "not a family of that kind: {n}"
+    ImplGen.implFamily n

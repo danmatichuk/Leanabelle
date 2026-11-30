@@ -162,6 +162,13 @@ lemma cmfv_cache [simp]: "cmfv (cache e) = mfv e"
 lemma clbr_cache [simp]: "clbr (cache e) = lbr e"
   by (induction e) (simp_all add: xcons_defs)
 
+text \<open>
+  Equality of representations is ML's structural equality, which takes a term to be equal to
+  itself at once: equal terms are often the same object (a subterm shared by the conversion or
+  left as it is by substitution), and the walk over them is then saved.
+\<close>
+code_printing constant "HOL.equal :: cexpr \<Rightarrow> cexpr \<Rightarrow> bool" \<rightharpoonup> (SML) infixl 6 "="
+
 section \<open>Terms and bodies represented so\<close>
 
 text \<open>

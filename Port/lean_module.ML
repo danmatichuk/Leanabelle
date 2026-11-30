@@ -264,7 +264,7 @@ fun rule_of name ty =
       | bvar_num _ = NONE;
     fun spine \<^Const_>\<open>App for f a\<close> acc = spine f (a :: acc)
       | spine t acc = (t, acc);
-    (*the equations of nested types (ImplGen.implNested) are stated with the implementations*)
+    (*the equations are stated with the implementations (Impl.c), as c*)
     fun const \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> =
           Option.map unimpl (try HOLogic.dest_literal l)
       | const _ = NONE;

@@ -9,6 +9,16 @@ ImplAux.Sig.Std.Format
 ImplAux.Arity.Std.Format
 ImplAux.Out.Std.Format
 ImplAux.Inp.Std.Format
+ImplAux.Node.Std.Format.Std.Format.nil
+ImplAux.Node.Std.Format.Std.Format.line
+ImplAux.Node.Std.Format.Std.Format.align
+ImplAux.Node.Std.Format.Std.Format.text
+ImplAux.Node.Std.Format.Std.Format.nest
+ImplAux.Node.Std.Format.Std.Format.append
+ImplAux.Node.Std.Format.Std.Format.group
+ImplAux.Node.Std.Format.Std.Format.tag
+ImplAux.RecM.Std.Format
+ImplAux.RecNd.Std.Format
 Std.Format
 Std.Format.nil
 Std.Format.line

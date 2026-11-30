@@ -5,6 +5,10 @@ ImplAux.Sig.Lean.RArray
 ImplAux.Arity.Lean.RArray
 ImplAux.Out.Lean.RArray
 ImplAux.Inp.Lean.RArray
+ImplAux.Node.Lean.RArray.Lean.RArray.leaf
+ImplAux.Node.Lean.RArray.Lean.RArray.branch
+ImplAux.RecM.Lean.RArray
+ImplAux.RecNd.Lean.RArray
 Lean.RArray
 Lean.RArray.leaf
 Lean.RArray.branch

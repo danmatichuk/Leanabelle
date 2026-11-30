@@ -551,6 +551,28 @@ result.
     replaces it. A module without a plan has no `lean_plan` until its plan is written (to
     `lean_plan_dir`, default `../plans`). The survey and the tests still use the ML functions
     (`load`, `load_plan`).
+  - Nested types by families, in place of `implNested` (removed): the nested occurrences of a
+    group (`List I`, `Option I`, `List (Nat × I)`, `List (Option I)`, `Array I` with its
+    `List I`) are its auxiliary types, members of the family with the constructors of their
+    types (`List.cons`) as nodes; any number of nested fields next to direct ones, and mutual
+    nested groups. A field of an auxiliary type stays a value of it (`List (Impl.Tr α)`); its
+    tree is the value encoded (`ImplAux.Enc`, by the recursor of the container), the recursors
+    decode it (`ImplAux.Dec`, by `recI`) and cast their result along the proofs that encoding
+    and decoding give back what there was (`ImplAux.EncDec`, `ImplAux.DecEnc`); the equations
+    take the casts apart by `ImplAux.Rose.cast_arg` and `cast_cast` (`ImplRose.lean`). The
+    nodes of every constructor (`ImplAux.Node`) and the motive and node function of the
+    recursors (`ImplAux.RecM`, `RecNd`) are constants, which keeps the proofs below the size
+    limit. `ImplGenTest.lean` adds seven nested groups and `Lean.Syntax`; a cone check
+    (`lean/ConeNest.lean`, untracked) takes all 143 generated declarations of four of them and
+    `Lean.Syntax`, with evaluations by `rfl` through nested recursors.
+  - The equality of cached terms in the generated code is ML's (`CIC_Tm_Code.thy`), which takes
+    a term that is the same object as equal at once: the derived equality walked equal terms in
+    full, 40 % of the time of `Init.Prelude` with the nested equations, and the equation of
+    `Lean.Syntax.rec` at `node` took 22 s more there (in the cone, where the dependencies are
+    statements, much less). `Init.Prelude` is loaded with smaller batches (30,000 nodes), since
+    a large one with that equation is a long evaluation on one thread (35.9 s against 21.5 s
+    for the module). The chain: all 86 modules complete, 13,479 declarations (49 more: the new
+    constants of the recipe), by the plans 1:33 (8 threads; 1:29 before), evaluations 32.6 s.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -596,9 +618,9 @@ this size fails without a message; evaluation that generates code dynamically wo
 
 ### What does not work yet
 
-- Inductive types: nested ones only through `List` and `Array` with one such field per
-  constructor (`ImplGen.implNested`), not through other containers (`Option I`,
-  `List (Nat × I)`) or mixed with other recursive fields; mutual or nested inductive predicates,
+- Inductive types: nested ones only through containers without indices that are not mutual or
+  nested themselves (`ImplGen.isFamily`), and recursive fields not under binders; mutual or
+  nested inductive predicates,
   and inductive propositions that eliminate into `Type` other than the ones implemented by hand.
   Types in `Sort u` that may be propositions (`PEmpty`) only by hand.
 - A ported statement cannot mention a generated inductive predicate: the bridge has no HOL
@@ -641,10 +663,10 @@ operations of `Nat`.
      Compile once per theory and reuse.
    - The evaluations that still go through the full checker (`ok_ax`, `defn_expr`, porting)
      could be reflected once too, as the checks of a batch are.
-   - The chain's module time (71 s): about 23 s reading files and preparing candidates, 25 s
-     evaluations (the wire hash and the equality of cached terms are the largest parts), the
-     rest definitions and theorems.
+   - The chain's module time (75 s): about 23 s reading files and preparing candidates, 33 s
+     evaluations (the wire hash is the largest part), the rest definitions and theorems.
+   - The equation of `Lean.Syntax.rec` at `node` is the slowest declaration of `Init.Prelude`;
+     why it is much slower in the chain than in the cone is not known.
 
 3. **Recursive data types**
-   - Nesting through any container (`Option I`, `List (Nat × I)`) by families, in place of
-     `implNested`, which takes only `List I` and `Array I`.
+   - Recursive fields under binders (`Nat → I`), and containers with indices.

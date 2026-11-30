@@ -1,6 +1,6 @@
 /-
-Trees with lists of children ("rose trees"), for the implementations of nested inductive types
-(`ImplGen.implNested`, for example `Lean.Syntax`, whose `node` has an `Array Syntax`).
+Trees with lists of children ("rose trees"), for the implementations of recursive, indexed,
+mutual and nested inductive types (`ImplGen.implFamily`).
 
 `Rose L N` has the leaves `leaf (l : L)` and the nodes `node (n : N) (cs : List (Rose L N))`. It
 is not an inductive type: a tree is a pair `⟨m, x⟩` of a number and a value `x : T m`, where `T m`
@@ -539,6 +539,20 @@ theorem atNode_self (ar : N → Nat) (out : N → S) (inp : N → Nat → S)
     atNode ar out inp M n cs f (out n) h = f h := rfl
 
 end Fam
+
+/-! Transport, for the recursors of nested types (`ImplGen.implFamily`): a field of an auxiliary
+type (such as `List I`) is encoded as a tree and decoded again, which gives back the field only
+by a proof; the recursors carry their result along it. -/
+
+theorem cast_cast.{w} {α β γ : Sort w} (e : α = β) (e' : β = γ) (a : α) :
+    cast e' (cast e a) = cast (Eq.trans e e') a := by
+  subst e; subst e'; rfl
+
+/-- One field `x` replaced by `y`, with what goes with it (`b`) carried along `h`. -/
+theorem cast_arg.{w₁, w₂, w₃} {A : Sort w₁} (B : A → Sort w₂) (T : A → Sort w₃) {R : Sort w₃}
+    (F : (x : A) → B x → T x) (x y : A) (h : x = y) (b : B x) (E : T x = R) (E' : T y = R) :
+    cast E (F x b) = cast E' (F y (cast (congrArg B h) b)) := by
+  subst h; rfl
 
 end ImplAux.Rose
 

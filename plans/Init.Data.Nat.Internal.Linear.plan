@@ -7,6 +7,13 @@ ImplAux.Sig.Nat.Internal.Linear.Expr
 ImplAux.Arity.Nat.Internal.Linear.Expr
 ImplAux.Out.Nat.Internal.Linear.Expr
 ImplAux.Inp.Nat.Internal.Linear.Expr
+ImplAux.Node.Nat.Internal.Linear.Expr.Nat.Internal.Linear.Expr.num
+ImplAux.Node.Nat.Internal.Linear.Expr.Nat.Internal.Linear.Expr.var
+ImplAux.Node.Nat.Internal.Linear.Expr.Nat.Internal.Linear.Expr.add
+ImplAux.Node.Nat.Internal.Linear.Expr.Nat.Internal.Linear.Expr.mulL
+ImplAux.Node.Nat.Internal.Linear.Expr.Nat.Internal.Linear.Expr.mulR
+ImplAux.RecM.Nat.Internal.Linear.Expr
+ImplAux.RecNd.Nat.Internal.Linear.Expr
 Nat.Internal.Linear.Expr
 Nat.Internal.Linear.Expr.num
 Nat.Internal.Linear.Expr.var
