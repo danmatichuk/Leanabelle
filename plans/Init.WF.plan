@@ -1,4 +1,11 @@
 Acc
+Acc.below.rec._proof_1
+Acc.below.rec._proof_2
+Acc.below
+Acc.below.intro
+Acc.below.rec
+Acc.below.casesOn
+Acc.brecOn
 Acc.casesOn
 Acc.recOn
 Acc.inv

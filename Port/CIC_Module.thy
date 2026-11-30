@@ -43,6 +43,14 @@ lemmas [code] = senv_of_wenv_Senv
 code_reflect Lean_Checker functions ok_entries_w ok_stmts_w accepted_w accepted_stmts_w
 
 text \<open>
+  Evaluations call these through \<open>Lean_Checker\<close>. Without their code equations the code
+  generator does not translate the checker again for every evaluation (about 1 s each).
+\<close>
+setup \<open>fold Code.declare_unimplemented_global
+  [\<^const_name>\<open>ok_entries_w\<close>, \<^const_name>\<open>ok_stmts_w\<close>, \<^const_name>\<open>accepted_w\<close>,
+   \<^const_name>\<open>accepted_stmts_w\<close>]\<close>
+
+text \<open>
   The declarations of a module, and the proofs, as the loader read them: by a key, without a
   definition. In the generated code they are looked up in a table that the loader fills from the
   module file (\<open>Lean_Blob\<close> in \<open>lean_module.ML\<close>), so that they never become HOL terms. What holds of

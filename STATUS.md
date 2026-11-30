@@ -467,6 +467,19 @@ result.
     The chain: 10,021 declarations (8,932), none lost, all searched in 5:55 (24 threads); by
     the plans 3:44 with 8 threads, modules 212 s in all, `Init.Prelude` 40 s (23 s). Every
     module now complete but `Init.WF` (2 out) and `Array.GetLit` (1).
+  - The last three: `Acc.below` (for `Acc.brecOn`, `Acc.below.casesOn`) is implemented in
+    `Impl.lean` by `Acc.rec` into `Prop`, which computes by `ImplAux.Iota.Acc.intro`; it
+    eliminates into every sort, its recursor by `Acc.rec` as well. `List.drop.eq_def`: the
+    environment of the export imports more than the chain, and its version of this equation is
+    that of `Init.Data.List.TakeDrop`, with a private constant of that module; a constant of a
+    module outside the chain is now written with the first module that needs it
+    (`Modules.foreignDeps`; this is the only one). Every module of the chain is complete:
+    10,030 declarations.
+  - The code equations of the reflected checks (`ok_entries_w` and the others) are dropped
+    after `code_reflect`: every evaluation translated the whole checker again (about 1 s, which
+    was then thrown away), now 0.1 s. `Init.Prelude` by its plan 40 s to 22 s; the chain by its
+    plans 3:44 to 1:27 (`Lean_Init`, 8 threads), modules 212 s to 78 s in all. Still on the
+    full checker: `ok_ax`, `defn_expr` and the porting evaluations, in about 12 links.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -552,7 +565,8 @@ operations of `Nat`.
 2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
      Compile once per theory and reuse.
-   - Each evaluation still costs about 1 s of code generation for its term.
+   - The evaluations that still go through the full checker (`ok_ax`, `defn_expr`, porting)
+     could be reflected once too, as the checks of a batch are.
    - Contexts in the generated code: entries with their free variables, hash and bound cached
      (a representation behind `[code abstract]`), once the evaluations no longer dominate.
 

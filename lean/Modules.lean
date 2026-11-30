@@ -4,7 +4,8 @@ Exporting Lean modules one by one, like theories that import each other.
 `#port_modules "dir"` takes the modules that `Modules.roots` import (transitively), in an order
 in which every module comes after its imports, followed by `Modules.last`, and writes one file `dir/<module>.sexp` for
 each, with the constants that the module declares; and `dir/modules.txt`, the list of the
-modules in that order. A constant of another module is only referred to by name.
+modules in that order. A constant of another module is only referred to by name, except one of
+a module outside the chain (`foreignDeps`), which is written with the first module that needs it.
 
 A module's file also has the implementations (`Impl.lean`) of its constants: the ones written
 by hand, and the ones that `ImplGen.lean` generates, here for every structure in `Prop` and
@@ -131,6 +132,26 @@ def propProjOverrides (ns : Array Name) : MetaM (NameMap Expr) := do
       if v' != v then m := m.insert n v'
   return m
 
+/-- The constants of modules outside the chain that the given constants depend on, apart from
+    those in `skip`, with what they depend on in turn. The environment of the export imports
+    more than the chain, and a constant that several modules declare for themselves (an equation
+    such as `List.drop.eq_def`) is there the version of one of them, possibly outside the chain,
+    with the private auxiliary constants of that module. -/
+partial def foreignDeps (env : Environment) (inChain : Name → Bool) (skip : NameSet)
+    (ns : Array Name) : NameSet := Id.run do
+  let mut acc : NameSet := {}
+  let mut todo := ns.toList
+  while !todo.isEmpty do
+    let n := todo.head!
+    todo := todo.tail!
+    let some ci := env.find? n | continue
+    let used := ci.type.getUsedConstants ++ ((ci.value? (allowOpaque := true)).map (·.getUsedConstants)).getD #[]
+    for c in used do
+      if !inChain c && !isImplName c && !skip.contains c && !acc.contains c && env.contains c then
+        acc := acc.insert c
+        todo := c :: todo
+  return acc
+
 /-- The modules of the chain: what these import, and they themselves. -/
 def roots : List Name := [`Init.Data.Nat.MinMax, `Init.Data.Nat.Dvd, `Ops]
 
@@ -157,6 +178,12 @@ elab_rules : command
     -- implementations are written with the module of what they implement; an auxiliary one
     -- with the first module that needs it
     let mut writtenImpl : NameSet := {}
+    -- constants of modules outside the chain, written with the first module that needs them
+    let chainIdx := mods.filterMap (env0.getModuleIdx? ·)
+    let inChain (c : Name) : Bool := match env0.getModuleIdxFor? c with
+      | some i => chainIdx.contains i
+      | none => true
+    let mut writtenForeign : NameSet := {}
     for m in mods do
       let ns := Modules.moduleConsts env0 m
       liftTermElabM <| Modules.generate ns
@@ -169,7 +196,11 @@ elab_rules : command
           if (`Impl).isPrefixOf n && env.contains orig && !own.contains orig then acc
           else acc.insert n
         else acc
-      let only := ns.foldl (·.insert ·) impls
+      let foreign := Modules.foreignDeps env inChain writtenForeign ns
+      unless foreign.isEmpty do
+        IO.println s!"{m}: from modules outside the chain {foreign.toList}"
+      writtenForeign := foreign.foldl (·.insert ·) writtenForeign
+      let only := foreign.foldl (·.insert ·) (ns.foldl (·.insert ·) impls)
       -- the equations for operations on numbers, with the module of the operation
       let eqs := natOpEqs.foldl (init := []) fun acc (c, es) => if own.contains c then acc ++ es else acc
       -- how the recursors of implemented types compute, with the module of the type

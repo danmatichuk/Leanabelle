@@ -356,6 +356,35 @@ theorem ImplAux.Iota.Acc.intro.{u_1, u} {α : Sort u} {r : α → α → Prop}
     @Acc.rec α r motive intro x (Acc.intro x h) =
       intro x h (fun y a => @Acc.rec α r motive intro y (h y a)) := rfl
 
+/- The auxiliary predicate that Lean derives for structural recursion over `Acc` (`Acc.brecOn`),
+   by `Acc.rec` into `Prop`, which computes by the equation above. It eliminates into every
+   sort; its recursor is `Acc.rec` too, the fields of a proof of it at `Acc.intro` taken apart
+   by `And.left` and `And.right`. -/
+def Impl.Acc.below.{u} {α : Sort u} {r : α → α → Prop} {motive : (a : α) → Acc r a → Prop}
+    {a : α} (t : Acc r a) : Prop :=
+  @Acc.rec α r (fun _ _ => Prop)
+    (fun x h ih => ∀ (y : α) (a : r y x), And (ih y a) (motive y (h y a))) a t
+def Impl.Acc.below.intro.{u} {α : Sort u} {r : α → α → Prop} {motive : (a : α) → Acc r a → Prop}
+    (x : α) (h : ∀ (y : α), r y x → Acc r y)
+    (ih : ∀ (y : α) (a : r y x), @Impl.Acc.below α r motive y (h y a))
+    (h_ih : ∀ (y : α) (a : r y x), motive y (h y a)) :
+    @Impl.Acc.below α r motive x (Acc.intro x h) :=
+  fun y a => And.intro (ih y a) (h_ih y a)
+def Impl.Acc.below.rec.{u_1, u} {α : Sort u} {r : α → α → Prop}
+    {motive : (a : α) → Acc r a → Prop}
+    {motive_1 : {a : α} → (t : Acc r a) → @Impl.Acc.below α r motive a t → Sort u_1}
+    (intro : (x : α) → (h : ∀ (y : α), r y x → Acc r y) →
+      (ih : ∀ (y : α) (a : r y x), @Impl.Acc.below α r motive y (h y a)) →
+      (h_ih : ∀ (y : α) (a : r y x), motive y (h y a)) →
+      ((y : α) → (a : r y x) → motive_1 (h y a) (ih y a)) →
+      motive_1 (Acc.intro x h) (Impl.Acc.below.intro x h ih h_ih))
+    {a : α} {t : Acc r a} (t_1 : @Impl.Acc.below α r motive a t) : motive_1 t t_1 :=
+  @Acc.rec α r (fun a t => (b : @Impl.Acc.below α r motive a t) → motive_1 t b)
+    (fun x h IH b =>
+      intro x h (fun y a => And.left (b y a)) (fun y a => And.right (b y a))
+        (fun y a => IH y a (And.left (b y a))))
+    a t t_1
+
 /-- How `Quot.lift` computes. The quotient constants are not implemented either: the Isabelle
     side has them in its model (`Model/CIC_Quot.thy`), where this equation holds; it is taken
     as a rule there in the same way. -/

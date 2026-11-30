@@ -22,6 +22,8 @@ Array.toListLitAux.eq_def
 List.drop.eq_1
 List.drop.eq_2
 List.drop.eq_3
+_private.Init.Data.List.TakeDrop.0.List.take.match_1.splitter
+List.drop.eq_def
 _private.Init.Data.Array.GetLit.0.Array.toListLitAux.match_1.eq_1
 _private.Init.Data.Array.GetLit.0.Array.toListLitAux.match_1.eq_2
 _private.Init.Data.Array.GetLit.0.List.take.match_1.eq_1
