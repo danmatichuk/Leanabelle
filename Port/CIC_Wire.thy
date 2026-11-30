@@ -64,6 +64,71 @@ primrec expr_of_w :: "wexpr \<Rightarrow> expr" where
 | "expr_of_w (WLit l) = Lit (lit_of_w l)"
 | "expr_of_w (WProj S i e) = Proj (Name S) (nat_of_integer i) (expr_of_w e)"
 
+subsection \<open>Converting each subterm once\<close>
+
+text \<open>
+  A term of a module file shares its subterms, and so does its \<open>wexpr\<close>; \<open>expr_of_w\<close> by its
+  equations would convert a shared subterm again wherever it occurs, and the checker would get
+  every copy as a term of its own (a proof by \<open>omega\<close>: 9,000 subterms, 2.3 million unshared).
+  In code the conversion goes through a table (\<open>smemo\<close>, \<open>CIC_SRun\<close>), so that a subterm is
+  converted once and its result is shared. The hash looks at the top levels only.
+\<close>
+definition hash_wlit :: "String.literal \<Rightarrow> integer" where
+  "hash_wlit l = fold (\<lambda>k h. (h * 31 + k) mod 1000003) (String.asciis_of_literal l) 7"
+
+fun hash_w :: "nat \<Rightarrow> wexpr \<Rightarrow> integer" where
+  "hash_w 0 w = 0"
+| "hash_w (Suc d) (WBVar i) = 1 + i"
+| "hash_w (Suc d) (WFVar x) = 2 + 7 * x"
+| "hash_w (Suc d) (WSort l) = 3"
+| "hash_w (Suc d) (WConst c us) = 5 + hash_wlit c"
+| "hash_w (Suc d) (WApp f a) = (hash_w d f * 31 + hash_w d a * 17 + 11) mod 1000003"
+| "hash_w (Suc d) (WLam A b) = (hash_w d A * 37 + hash_w d b * 19 + 13) mod 1000003"
+| "hash_w (Suc d) (WForallE A b) = (hash_w d A * 41 + hash_w d b * 23 + 17) mod 1000003"
+| "hash_w (Suc d) (WLetE A v b nd) =
+     (hash_w d A * 43 + hash_w d v * 29 + hash_w d b * 3 + 19) mod 1000003"
+| "hash_w (Suc d) (WLit l) = 27"
+| "hash_w (Suc d) (WProj S i e) = (hash_w d e * 47 + i + 29) mod 1000003"
+
+lemma hash_w_code [code]:
+  "hash_w d w = (if d = 0 then 0 else (case w of
+      WBVar i \<Rightarrow> 1 + i
+    | WFVar x \<Rightarrow> 2 + 7 * x
+    | WSort l \<Rightarrow> 3
+    | WConst c us \<Rightarrow> 5 + hash_wlit c
+    | WApp f a \<Rightarrow> (hash_w (d - 1) f * 31 + hash_w (d - 1) a * 17 + 11) mod 1000003
+    | WLam A b \<Rightarrow> (hash_w (d - 1) A * 37 + hash_w (d - 1) b * 19 + 13) mod 1000003
+    | WForallE A b \<Rightarrow> (hash_w (d - 1) A * 41 + hash_w (d - 1) b * 23 + 17) mod 1000003
+    | WLetE A v b nd \<Rightarrow>
+        (hash_w (d - 1) A * 43 + hash_w (d - 1) v * 29 + hash_w (d - 1) b * 3 + 19) mod 1000003
+    | WLit l \<Rightarrow> 27
+    | WProj S i e \<Rightarrow> (hash_w (d - 1) e * 47 + i + 29) mod 1000003))"
+  by (cases d; cases w) simp_all
+
+definition hash_w_depth :: nat where "hash_w_depth = 6"
+
+text \<open>\<open>expr_of_w\<close> with a table, which it ignores.\<close>
+definition expr_of_w_m :: "(wexpr, expr) smemo_tab \<Rightarrow> wexpr \<Rightarrow> expr" where
+  "expr_of_w_m T = expr_of_w"
+
+lemma expr_of_w_m_code [code]:
+  "expr_of_w_m T w = smemo T (hash_w hash_w_depth w) (\<lambda>w. case w of
+      WBVar i \<Rightarrow> BVar (nat_of_integer i)
+    | WFVar x \<Rightarrow> FVar (nat_of_integer x)
+    | WSort l \<Rightarrow> Sort (level_of_w l)
+    | WConst c us \<Rightarrow> Const (Name c) (map level_of_w us)
+    | WApp f a \<Rightarrow> App (expr_of_w_m T f) (expr_of_w_m T a)
+    | WLam A b \<Rightarrow> Lam (expr_of_w_m T A) (expr_of_w_m T b)
+    | WForallE A b \<Rightarrow> ForallE (expr_of_w_m T A) (expr_of_w_m T b)
+    | WLetE A v b nd \<Rightarrow> LetE (expr_of_w_m T A) (expr_of_w_m T v) (expr_of_w_m T b) nd
+    | WLit l \<Rightarrow> Lit (lit_of_w l)
+    | WProj S i e \<Rightarrow> Proj (Name S) (nat_of_integer i) (expr_of_w_m T e)) w"
+  by (cases w) (simp_all add: smemo_def expr_of_w_m_def)
+
+text \<open>Each conversion of a term from outside with a fresh table.\<close>
+lemma expr_of_w_code [code]: "expr_of_w w = expr_of_w_m SMemo_Tab w"
+  by (simp add: expr_of_w_m_def)
+
 definition tm_of_w :: "wexpr \<Rightarrow> tm" where
   "tm_of_w w = the_tm (expr_of_w w)"
 

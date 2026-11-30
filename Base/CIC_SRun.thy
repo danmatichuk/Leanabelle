@@ -81,6 +81,19 @@ definition hash_name :: "name \<Rightarrow> integer" where
      (String.explode (name_lit c)) 7"
 
 text \<open>
+  In code, by the codes of the characters of the literal, which the target language gives
+  directly: going through \<open>String.explode\<close> builds every character bit by bit.
+\<close>
+lemma hash_name_code [code]:
+  "hash_name c = fold (\<lambda>k h. (h * 31 + k) mod 1000003) (String.asciis_of_literal (name_lit c)) 7"
+proof -
+  have "String.asciis_of_literal s = map of_char (String.explode s)" for s
+    by (simp add: String.asciis_of_literal.rep_eq)
+  then show ?thesis
+    by (simp add: hash_name_def fold_map comp_def integer_of_nat_eq_of_nat of_nat_of_char)
+qed
+
+text \<open>
   The hash of a term looks at its top levels only (\<open>hash_depth\<close>): a request is hashed once for
   every lookup, and a hash of the whole term would make that as costly as the term is large.
 \<close>

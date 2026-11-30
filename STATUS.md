@@ -487,6 +487,13 @@ result.
     `Nat.sub_min_sub_left` with their auxiliary proofs, made by `omega`: 2.3 million nodes
     unshared (9,000 shared), above `lean_max_size`; with the limit raised they check, in about
     36 s for the two.
+  - Why they cost so much (profiled on their cone, 39.5 s): names were hashed through
+    `String.explode`, every character built bit by bit (now by the codes of the literal,
+    `hash_name_code`: 30.6 s); the module file shares subterms, but the loader (`ml_wexpr`) and
+    `expr_of_w` converted a shared subterm wherever it occurs (now once each, through a table:
+    `share_conv`, `expr_of_w_m`; 26.6 s). What remains is the checker itself: substitution
+    builds unshared terms, and every request computes the free variables of its terms
+    (`req_fvs`) by a walk over the whole term.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic

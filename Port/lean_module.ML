@@ -501,7 +501,39 @@ fun ml_wlevel t =
   | \<^Const_>\<open>level.Param for \<^Const_>\<open>Name for l\<close>\<close> => Lean_Wire.WParam (ml_lit l)
   | _ => raise TERM ("ml_wlevel", [t]));
 
-fun ml_wexpr t =
+(*A term read from a module file shares its subterms (Lean_Exec.read_dump). Each subterm is
+  converted once, and its value shared: a table by a hash of the top levels, where the same
+  subterm is found by pointer equality first. Without it a proof by omega (9,000 subterms) is
+  converted as 2.3 million.*)
+local
+  fun thash d t =
+    if d = 0 then 0
+    else
+      (case t of
+        f $ x => (thash (d - 1) f * 31 + thash (d - 1) x * 17 + 11) mod 1000003
+      | Const (c, _) => (size c * 7 + (if c = "" then 0 else Char.ord (String.sub (c, size c - 1)))) mod 1000003
+      | Free (x, _) => size x + 3
+      | _ => 5);
+  fun same (t, t') = pointer_eq (t, t') orelse t = t';
+in
+fun share_conv conv =
+  let
+    val tab = Unsynchronized.ref Inttab.empty;
+    fun memo t =
+      let val h = thash 6 t in
+        (case Inttab.lookup (! tab) h of
+          SOME es =>
+            (case find_first (fn (t', _) => same (t, t')) es of
+              SOME (_, v) => v
+            | NONE => add h es t)
+        | NONE => add h [] t)
+      end
+    and add h es t =
+      let val v = conv memo t in tab := Inttab.update (h, (t, v) :: es) (! tab); v end;
+  in memo end;
+end;
+
+fun ml_wexpr_step ml_wexpr t =
   (case t of
     \<^Const_>\<open>BVar for n\<close> => Lean_Wire.WBVar (ml_int n)
   | \<^Const_>\<open>FVar for n\<close> => Lean_Wire.WFVar (ml_int n)
@@ -519,6 +551,8 @@ fun ml_wexpr t =
   | \<^Const_>\<open>Proj for \<^Const_>\<open>Name for l\<close> n e\<close> =>
       Lean_Wire.WProj (ml_wname l, ml_int n, ml_wexpr e)
   | _ => raise TERM ("ml_wexpr", [t]));
+
+fun ml_wexpr t = share_conv ml_wexpr_step t;
 
 fun ml_wire (CDef (c, ps, ty, v, h)) =
       Lean_Wire.WDef (ml_name c, map ml_name ps, ml_wexpr ty, ml_wexpr v, h)
