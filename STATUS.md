@@ -435,6 +435,13 @@ result.
     another value). What holds of the chain does not depend on these values; that the table
     holds what the file says is trusted, as the code generator is. `Init.Prelude` by its plan
     83 s to 15.5 s; the chain by its plans 5:25 to 1:25 (6,656 declarations, 8 threads).
+  - The search too (`accepted_w`, `accepted_stmts_w`; the bounds are integers, since the checker's
+    own `nat` is not the evaluation's): `Init.Prelude` searched in 35 s (147 s), 2,257 kept.
+    All modules searched again: 6,821 declarations (6,656 before, none lost), 3:18 with 8
+    threads. Now in: the recursors of `Lean.Syntax` with their equations (but
+    `ImplAux.Iota.Lean.Syntax.node`), `Init.SizeOf` 155 (114), `Init.Core` 1,134 (1,099).
+    Still out in `Init.Prelude` (61): the `ParserDescr` family, `ImplAux.Rose.rec_node` (too
+    large), `ImplAux.Iota.Lean.Syntax.node`.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
@@ -520,8 +527,7 @@ operations of `Nat`.
 2. **Speed**
    - Each `eval` on the larger environments takes 10 to 20 s, mostly recompiling the environment.
      Compile once per theory and reuse.
-   - Each evaluation still costs about 1 s of code generation for its term; the search still
-     evaluates `accepted` with the checker generated again.
+   - Each evaluation still costs about 1 s of code generation for its term.
    - Contexts in the generated code: entries with their free variables, hash and bound cached
      (a representation behind `[code abstract]`), once the evaluations no longer dominate.
 

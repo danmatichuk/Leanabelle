@@ -730,22 +730,23 @@ fun commit_batches name skip search seconds (batches: cand list list)
     val nat = HOLogic.mk_number natT;
     fun find (k, cands) =
       let
-        val prev = nth envs_before k;
-        val es = nth cands_cs k;
-        (*the candidates from a up to b*)
+        val W = nth wenvs_before k;
+        val ws = nth wires k;
+        (*the candidates from a up to b, by the checker compiled once (Lean_Checker)*)
         fun range a b seconds =
           let
             val sub = take (b - a) (drop a cands);
-            val E = if a = 0 then prev else extend prev \<^Const>\<open>take entryT for \<open>nat a\<close> es\<close>;
-            val es' =
-              if a = 0 andalso b = length cands then es
-              else \<^Const>\<open>take entryT for \<open>nat (b - a)\<close> \<^Const>\<open>drop entryT for \<open>nat a\<close> es\<close>\<close>;
             val t =
-              if skip then \<^Const>\<open>accepted_stmts for E es'\<close>
+              if skip then \<^Const>\<open>accepted_stmts_w for W ws \<open>int a\<close> \<open>int b\<close>\<close>
               else
-                \<^Const>\<open>accepted for E es'
-                  \<open>proofs_tm (run ^ "/" ^ string_of_int (nth idx k) ^ "/" ^ string_of_int a ^ "-" ^
-                    string_of_int b ^ "/proofs") sub\<close>\<close>;
+                let
+                  val key = run ^ "/" ^ string_of_int (nth idx k) ^ "/" ^ string_of_int a ^ "-" ^
+                    string_of_int b ^ "/proofs";
+                  val _ = Lean_Blob.put_wexprs key (map_filter ml_proof sub);
+                in
+                  \<^Const>\<open>accepted_w for W ws \<open>int a\<close> \<open>int b\<close>
+                    \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>
+                end;
             val start = Timing.start ();
           in
             (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1)) t of
@@ -753,7 +754,11 @@ fun commit_batches name skip search seconds (batches: cand list list)
             | Exn.Exn exn =>
                 if Exn.is_interrupt exn then Exn.reraise exn
                 else if b - a = 1 then
-                  (log lthy ("  no result in " ^ elapsed start ^ ": " ^ cand_name (hd sub)); [false])
+                  (log lthy ("  no result in " ^ elapsed start ^ ": " ^ cand_name (hd sub) ^
+                    (if (case exn of Timeout.TIMEOUT _ => true | _ => false) then ""
+                     else
+                       let val m = Runtime.exn_message exn
+                       in " (" ^ String.extract (m, Int.max (0, size m - 700), NONE) ^ ")" end)); [false])
                 else
                   let
                     val m = (a + b) div 2;
@@ -840,7 +845,7 @@ fun commit_batches name skip search seconds (batches: cand list list)
     (*4. the entries check, given the proofs; without proofs: they check apart from the
       proofs, and the oracle has it that there are proofs*)
     (*the bases before the links, with their facts*)
-    val weqs_before = Thm.transfer' lthy2 weq :: map (Thm.transfer' lthy2) (take (length weqs - 1) weqs);
+    val weqs_before = take (length links) (map (Thm.transfer' lthy2) (weq :: weqs));
     fun certify ({k, fl, prev, es, picked, wprev, ...}, (weq_prev, [entries_def, _, _])) =
       let
         val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ fl);

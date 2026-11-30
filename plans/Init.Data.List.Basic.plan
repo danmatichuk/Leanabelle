@@ -75,6 +75,11 @@ List.Sublist.casesOn
 List.Sublist.cons₂
 List.Sublist.recOn
 List.Subset
+List._aux_Init_Data_List_Basic___unexpand_List_IsInfix_1
+List._aux_Init_Data_List_Basic___unexpand_List_IsPrefix_1
+List._aux_Init_Data_List_Basic___unexpand_List_IsSuffix_1
+List._aux_Init_Data_List_Basic___unexpand_List_Perm_1
+List._aux_Init_Data_List_Basic___unexpand_List_Sublist_1
 List.any.match_1
 List.all._f
 List.all
@@ -684,6 +689,11 @@ List.zipWith_nil_right
 List.zip_cons_cons
 List.zip_nil_left
 List.zip_nil_right
+List._aux_Init_Data_List_Basic___macroRules_List_term_<+:__1
+List._aux_Init_Data_List_Basic___macroRules_List_term_<+__1
+List._aux_Init_Data_List_Basic___macroRules_List_term_<:+:__1
+List._aux_Init_Data_List_Basic___macroRules_List_term_<:+__1
+List._aux_Init_Data_List_Basic___macroRules_List_term_~__1
 _private.Init.Data.List.Basic.0.List.append.match_1.eq_1
 _private.Init.Data.List.Basic.0.List.append.match_1.eq_2
 _private.Init.Data.List.Basic.0.List.beq.match_1.eq_1

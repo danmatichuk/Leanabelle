@@ -25,9 +25,22 @@ lemma ok_stmts_by_w:
    ok_stmts E es"
   by (simp add: ok_stmts_w_def)
 
+text \<open>
+  For the search (a hint only: what is kept is certified afterwards): which of the entries from
+  \<open>a\<close> up to \<open>b\<close> check, after those before \<open>a\<close>. The bounds are integers: only the types of the
+  wire terms, lists, booleans and integers are shared with the code of an evaluation.
+\<close>
+definition accepted_w :: "wenv \<Rightarrow> wentry list \<Rightarrow> integer \<Rightarrow> integer \<Rightarrow> wexpr list \<Rightarrow> bool list" where
+  "accepted_w W ws a b ps = (let es = map entry_of_w ws; a' = nat_of_integer a; b' = nat_of_integer b in
+     accepted (foldl ext_entry (senv_of_wenv W) (take a' es)) (take (b' - a') (drop a' es)) (map tm_of_w ps))"
+
+definition accepted_stmts_w :: "wenv \<Rightarrow> wentry list \<Rightarrow> integer \<Rightarrow> integer \<Rightarrow> bool list" where
+  "accepted_stmts_w W ws a b = (let es = map entry_of_w ws; a' = nat_of_integer a; b' = nat_of_integer b in
+     accepted_stmts (foldl ext_entry (senv_of_wenv W) (take a' es)) (take (b' - a') (drop a' es)))"
+
 lemmas [code] = senv_of_wenv_Senv
 
-code_reflect Lean_Checker functions ok_entries_w ok_stmts_w
+code_reflect Lean_Checker functions ok_entries_w ok_stmts_w accepted_w accepted_stmts_w
 
 text \<open>
   The declarations of a module, and the proofs, as the loader read them: by a key, without a

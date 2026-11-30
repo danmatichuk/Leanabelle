@@ -15,6 +15,7 @@ GetElem?.toGetElem
 LawfulGetElem.getElem?_def._autoParam
 LawfulGetElem.getElem!_def._autoParam
 Array.getInternal.congr_simp
+Fin._aux_Init_GetElem___macroRules_tacticGet_elem_tactic_extensible_1
 Fin.instGetElemFinVal
 Fin.instGetElem?FinVal
 Fin.getElem!_fin
@@ -35,6 +36,7 @@ GetElem?.noConfusionType
 GetElem?.noConfusion
 GetElem?.mk.noConfusion
 GetElem?.recOn
+Lean.Syntax.instGetElemNatTrue
 List.get?Internal._sparseCasesOn_1
 List.get?Internal.match_1
 List.instGetElemNatLtLength
@@ -61,3 +63,7 @@ decidableGetElem?.congr_simp
 getElem_congr
 getElem_congr_coll
 getElem_congr_idx
+_aux_Init_GetElem___macroRules_term__[_]'__1
+_aux_Init_GetElem___macroRules_term__[_]_!_1
+_aux_Init_GetElem___macroRules_term__[_]_1
+_aux_Init_GetElem___macroRules_term__[_]_?_1

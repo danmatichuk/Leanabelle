@@ -67,6 +67,12 @@ ToBool.noConfusion
 ToBool.mk.noConfusion
 ToBool.recOn
 ToBool.toBool
+_aux_Init_Control_Basic___unexpand_Bind_bindLeft_1
+_aux_Init_Control_Basic___unexpand_Bind_kleisliLeft_1
+_aux_Init_Control_Basic___unexpand_Bind_kleisliRight_1
+_aux_Init_Control_Basic___unexpand_Functor_mapRev_1
+_aux_Init_Control_Basic___unexpand_andM_1
+_aux_Init_Control_Basic___unexpand_orM_1
 bool.match_1
 andM
 bool
@@ -83,3 +89,9 @@ instToBoolBool
 notM
 optional
 orM
+_aux_Init_Control_Basic___macroRules_term_<&&>__1
+_aux_Init_Control_Basic___macroRules_term_<&>__1
+_aux_Init_Control_Basic___macroRules_term_<=<__1
+_aux_Init_Control_Basic___macroRules_term_<||>__1
+_aux_Init_Control_Basic___macroRules_term_=<<__1
+_aux_Init_Control_Basic___macroRules_term_>=>__1
