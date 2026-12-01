@@ -647,6 +647,13 @@ result.
     time): the reader collects them on the graph of the module file (`refs` of
     `Lean_Exec.const`), as raw names (the walk had them escaped, so that non-ASCII names never
     matched). The module: 24 s; the chain with proofs: 3:19 against 7:15.
+  - Two more steps, both complete with their proofs at the first attempt:
+    `Init.Data.Ord.Basic`, `Init.Data.Int.LemmasAux`, `Init.Data.BitVec.Bootstrap` (485
+    declarations, `Lean_Ord`), then every module of `Init` whose imports were in the chain (104
+    modules, 4,743 declarations, `Lean_Ready1`; among them `Grind`, the `Float` model,
+    `ByteArray`, `Hashable`, `Task`). The chain: 304 modules, 33,386 declarations, 5:19 with
+    proofs. That is 302 of the 653 modules of `Init` and about half of its declarations (none
+    yet of `Std` or `Lean`).
   - Tried on the way and dropped: comparing keys through a table of pairs of nodes, per cache
     or per comparison, and hash-consing the nodes that an operation builds. A table searched by
     pointer under a structural hash degrades when a term holds many equal copies, which is
@@ -660,7 +667,7 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, about 3.3 min with proofs at 8 threads, 197 modules):
+  - `Modules/` (`Lean_Init`, image, about 5.3 min with proofs at 8 threads, 304 modules):
     modules of Lean's library as a chain.
   - Each session has a timeout of about twice its expected time in `ROOT`, which takes
     precedence over `-o timeout`.

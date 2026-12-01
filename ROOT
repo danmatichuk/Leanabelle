@@ -7,7 +7,7 @@
   (the images of the sessions below CIC_Tests are built and kept as needed).
 
   Each session has a timeout of about twice its time with 8 threads (CIC_Base 0:28, CIC_Model
-  0:08, CIC_Port 0:55, Lean_Init 3:19, CIC_Tests 1:00), so that a step that loops ends the build;
+  0:08, CIC_Port 0:55, Lean_Init 5:19, CIC_Tests 1:00), so that a step that loops ends the build;
   the ROOT's options take precedence over -o timeout. Raise one with the expected time.
 
   Needs the AFP entry ZFC_in_HOL.
@@ -55,9 +55,11 @@ session Lean_Init in Modules = CIC_Port +
     once, theorems kept by their statements. Needs the module files in export/mod, written by
     lean/Modules.lean.
   "
-  options [timeout = 420]
+  options [timeout = 600]
   theories
     Lean_Nat
+    Lean_Ord
+    Lean_Ready1
     Lean_Targets
 
 session Lean_Frontier in Frontier = Lean_Init +
