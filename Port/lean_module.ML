@@ -408,6 +408,41 @@ fun candidates (consts: Lean_Exec.const list) =
   end;
 
 
+(*The names that the terms of a candidate mention, from what the reader found for the constants
+  they come from (Lean_Exec.const: refs, by constant): the type of the constant, or of Impl.c for
+  a constant that is only there as an implementation; the value of Impl.c if there is one; for a
+  theorem taken without its proof, the type alone.*)
+type refs = (string list * string list) Symtab.table;
+
+fun refs_of (consts: Lean_Exec.const list) : refs =
+  Symtab.make (map (fn {name, refs, ...} => (name, refs)) consts);
+
+fun cand_term_refs (refs: refs) c =
+  let
+    fun get n = Symtab.lookup refs n;
+    fun ty_of n =
+      (case get n of
+        SOME (t, _) => t
+      | NONE => (case get ("Impl." ^ n) of SOME (t, _) => t | NONE => []));
+    fun val_of n =
+      (case get ("Impl." ^ n) of
+        SOME (_, v) => v
+      | NONE => (case get n of SOME (_, v) => v | NONE => []));
+    val names =
+      (case c of
+        CDef (n, _, _, _, _) => ty_of n @ val_of n
+      | CThm (n, _, _, _) => ty_of n @ val_of n
+      | CStmt (n, _, _) => ty_of n
+      | CAx (n, _, _) => ty_of n
+      | CStruct (n, ctor, _, _, _, _, _) => ty_of n @ ty_of ctor
+      | CAcc _ => maps ty_of acc_names
+      | CQuot _ => maps ty_of quot_names
+      | CPEmpty _ => maps ty_of pempty_names
+      | _ => []);
+  in Symtab.keys (fold (Symtab.insert_set o unimpl) names Symtab.empty) end;
+
+fun cand_refs refs c = cand_term_refs refs c @ cand_extra c;
+
 (* order *)
 
 (*The candidates in an order in which each comes after the candidates it refers to, as far as
@@ -418,19 +453,13 @@ fun candidates (consts: Lean_Exec.const list) =
   equations themselves and the rules, which would wait for each other within a group. The rules
   of a recursor come after every equation of its group (the recursors that equations mention
   together): checked after the rules, an equation of the group no longer sees through them.*)
-fun sort_cands cands =
+fun sort_cands refs cands =
   let
-    fun add_names \<^Const_>\<open>Name for l\<close> =
-          (case try HOLogic.dest_literal l of
-            SOME c => Symtab.insert_set (unimpl c)
-          | NONE => I)
-      | add_names (f $ x) = add_names f #> add_names x
-      | add_names _ = I;
     val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands);
     val rules_of =
       fold (fn CRule (R, _, _, _, E, _) => Symtab.cons_list (R, "rule:" ^ E) | _ => I) cands
         Symtab.empty;
-    fun names_of c = Symtab.keys (fold add_names (cand_terms c) Symtab.empty);
+    fun names_of c = cand_term_refs refs c;
     (*the equations of a group of recursors (those that equations mention together): they are
       checked before the rules of any of them, since with the rules a recursor computes by them
       and is no longer unfolded*)
@@ -676,15 +705,6 @@ fun log ctxt line =
 val reinit = Local_Theory.exit_global #> Named_Target.theory_init;
 
 (*the names that the terms of a candidate refer to*)
-fun cand_refs c =
-  let
-    fun add_names \<^Const_>\<open>Name for l\<close> =
-          (case try HOLogic.dest_literal l of
-            SOME c => Symtab.insert_set (unimpl c)
-          | NONE => I)
-      | add_names (f $ x) = add_names f #> add_names x
-      | add_names _ = I;
-  in Symtab.keys (fold add_names (cand_terms c) Symtab.empty) @ cand_extra c end;
 
 (*Without proofs: theorems as statements, and only what can be referred to from outside, that
   is the candidates with public names and what their terms (now without proofs) refer to.*)
@@ -695,7 +715,7 @@ val no_proofs = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c);
 
 (*With keep_all (lean_keep_all), every candidate is kept, internal ones too: for what other
   declarations are checked on top of (lean/ConeExport.lean).*)
-fun statements keep_all cands =
+fun statements refs keep_all cands =
   let
     val cands' = no_proofs cands;
     val tab = Symtab.make (maps (fn c => map (rpair c) (cand_names c)) cands');
@@ -703,7 +723,7 @@ fun statements keep_all cands =
       if Symtab.defined seen (cand_name c) then seen
       else
         fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I))
-          (cand_refs c) (Symtab.insert_set (cand_name c) seen);
+          (cand_refs refs c) (Symtab.insert_set (cand_name c) seen);
     val seen = fold (fn c => if internal (cand_name c) then I else visit c) cands' Symtab.empty;
   in if keep_all then cands' else filter (Symtab.defined seen o cand_name) cands' end;
 
@@ -772,7 +792,7 @@ fun wlink sname b wrhs rule defs lthy =
   (settle), but some effects are not by name: a rule changes how its constant computes.*)
 exception Recheck of string list;
 
-fun commit_batches name skip search seconds (batches: cand list list)
+fun commit_batches name refs skip search seconds (batches: cand list list)
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) : state =
   let
     val n = length batches;
@@ -903,7 +923,7 @@ fun commit_batches name skip search seconds (batches: cand list list)
             if ok then I else fold Symtab.insert_set (cand_names c))) batches flagss bad;
         val flagss' =
           map2 (map2 (fn c => fn ok =>
-            ok andalso not (exists (Symtab.defined bad') (cand_refs c)))) batches flagss;
+            ok andalso not (exists (Symtab.defined bad') (cand_refs refs c)))) batches flagss;
       in if flagss' = flagss then flagss else settle bad' flagss' end;
     val flagss = settle Symtab.empty found;
     val no = flat (map2 (fn cands => fn fl =>
@@ -1458,7 +1478,7 @@ fun commit_quot name ts ({chain = {env, model, inv, wenv, weq}, count, kept, lef
   end;
 
 (*the batches up to an axiom together, then the axiom*)
-fun process name skip search seconds batches st =
+fun process name refs skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
       | is_ax [COps _] = true
@@ -1503,7 +1523,7 @@ fun process name skip search seconds batches st =
       in
         if null run' then add_left st
         else
-          (case Exn.result (commit_batches name skip search seconds run') st of
+          (case Exn.result (commit_batches name refs skip search seconds run') st of
             Exn.Res st' => add_left st'
           | Exn.Exn (Recheck bad) =>
               (log (#lthy st) ("  do not check where certified, left out and the batches again: " ^
@@ -1544,12 +1564,13 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
       ones that only proofs refer to, and a later module can be loaded with its proofs.*)
     val by_full_plan = is_some full_lines;
     val (consts, sizes) = Lean_Exec.read_consts_sized (Path.append master (Path.explode path));
+    val refs = refs_of consts;
     val all_cands =
       candidates consts
       (*without proofs: everything as statements, as a module of the chain is checked in full; in
         a search, what is not needed may be left out (lean_keep_all keeps it, for a cone)*)
       |> skip ? (if by_full_plan orelse not (searching orelse Config.get lthy0 search_anew)
-                 then no_proofs else statements (Config.get lthy0 keep_all));
+                 then no_proofs else statements refs (Config.get lthy0 keep_all));
     val plan_path =
       (case full_path of
         SOME p => if skip andalso not (File.exists p) then SOME (Path.ext "skip" p) else SOME p
@@ -1591,7 +1612,7 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
       them the operations are recorded*)
     val sorted =
       map_filter (fn (c, n) => if n > max then NONE else SOME c) sized0
-      |> List.partition is_early |> (op @) |> sort_cands;
+      |> List.partition is_early |> (op @) |> sort_cands refs;
     val last_eq = find_index is_natop_eq (rev sorted);
     val sorted' =
       if last_eq < 0 then sorted
@@ -1619,7 +1640,7 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     val seconds = Time.fromSeconds (Config.get lthy0 batch_seconds);
     val start = Timing.start ();
     val {chain, kept, left, lthy, count, ...} =
-      process name skip search seconds bs
+      process name refs skip search seconds bs
         {chain = current lthy0, count = 0, kept = 0, left = [], lthy = reinit lthy0};
     val _ =
       if search then ()

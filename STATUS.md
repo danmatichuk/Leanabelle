@@ -635,6 +635,23 @@ result.
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
     (16,000 bindings: 106 s).
+  - `Init.WFExtrinsicFix` (106 s in the chain) was slow because substitution did not keep the
+    sharing of its input: `cinst` (`bopen`) rebuilt a shared subterm containing the variable
+    once per path to it, so that opening a few binders of the `WellFounded.fix` machinery made
+    results of up to 24 million fresh nodes, and the cache of requests then compared such
+    copies as trees (one comparison: 822 million node pairs, 10 s). `cinst` and `cabs` now
+    remember within a call what they made of each node at each depth (`pmemo`,
+    `CIC_Tm_Code.thy`). The hash of a term now counts universe levels and the flag of a `let`,
+    which removed the collisions in the cache. The loader no longer walks HOL terms for the
+    names a declaration mentions (`cand_refs`, `sort_cands`, `statements`, a fifth of the
+    time): the reader collects them on the graph of the module file (`refs` of
+    `Lean_Exec.const`), as raw names (the walk had them escaped, so that non-ASCII names never
+    matched). The module: 24 s; the chain with proofs: 3:19 against 7:15.
+  - Tried on the way and dropped: comparing keys through a table of pairs of nodes, per cache
+    or per comparison, and hash-consing the nodes that an operation builds. A table searched by
+    pointer under a structural hash degrades when a term holds many equal copies, which is
+    exactly the case here (Poly/ML cannot hash pointers); the cause had to go, not be coped
+    with. Probes for this are on the branch `eq-probe` (worktree `CIC-probe`).
 - **Sessions** (`ROOT`): the theories are in four directories, one session each, so that a
   change rebuilds only what lies above it.
   - `Base/` (`CIC_Base`, image): type theory, the semantics, the checker with its soundness
@@ -643,8 +660,10 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, about 3.5 min by the plans, 1 min without proofs): modules
-    of Lean's library as a chain.
+  - `Modules/` (`Lean_Init`, image, about 3.3 min with proofs at 8 threads, 197 modules):
+    modules of Lean's library as a chain.
+  - Each session has a timeout of about twice its expected time in `ROOT`, which takes
+    precedence over `-o timeout`.
   - `Frontier/` (`Lean_Frontier`): the next modules of the chain while they are searched.
   - `isabelle build -d <afp>/thys/ZFC_in_HOL -d . CIC_Tests` builds everything; after a change
     to a test or to the porting code, only the sessions from there on are rebuilt. A theory of

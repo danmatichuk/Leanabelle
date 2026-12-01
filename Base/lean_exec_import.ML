@@ -17,7 +17,8 @@ sig
     | Ctor of {induct: string, nparams: int, nfields: int}
     | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
         rules: (string * int) list}
-  type const = {name: string, lparams: string list, ty: term, kind: kind}
+  type const = {name: string, lparams: string list, ty: term, kind: kind,
+    refs: string list * string list}
   type env = {name: string, term: term, decls: term, consts: const list}
   val mk_name: string -> term
   val dest_name: term -> string
@@ -46,7 +47,11 @@ datatype kind =
   | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
       rules: (string * int) list}
 
-type const = {name: string, lparams: string list, ty: term, kind: kind}
+(*refs: the names of the constants and structures that the type and the value (of a definition,
+  theorem or opaque constant) mention, as the module file has them; found on its graph of
+  expressions, not by a walk over the terms*)
+type const = {name: string, lparams: string list, ty: term, kind: kind,
+  refs: string list * string list}
 
 type env = {name: string, term: term, decls: term, consts: const list}
 
@@ -106,22 +111,44 @@ type raw =
   exprs: term Inttab.table,
   consts: const list,  (*reversed*)
   rhss: term Symtab.table,  (*right-hand sides of recursor rules, by rule key*)
-  sizes: (int * int) Symtab.table}
+  sizes: (int * int) Symtab.table,
+  graph: (string list * int list) Inttab.table}
+    (*for each expression, the names at it and its parts*)
     (*the sizes of declarations with sharing, as the exporter counts them: all, and the statement*)
 
 fun rule_key (r, c) = r ^ "|" ^ c
 
-fun read_item item ({levels, exprs, consts, rhss, sizes}: raw) : raw =
+(*the names on the graph from the expressions ids, each expression visited once*)
+fun graph_names graph ids =
+  let
+    fun go i (seen, acc) =
+      if Inttab.defined seen i then (seen, acc)
+      else
+        (case Inttab.lookup graph i of
+          SOME (ns, ks) => fold go ks (Inttab.update (i, ()) seen, fold Symtab.insert_set ns acc)
+        | NONE => (seen, acc));
+  in Symtab.keys (#2 (fold go ids (Inttab.empty, Symtab.empty))) end
+
+fun read_item item ({levels, exprs, consts, rhss, sizes, graph}: raw) : raw =
   let
     fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => bad "level reference" item)
     fun exp i = (case Inttab.lookup exprs i of SOME e => e | NONE => bad "expression reference" item)
     fun add_level i l =
-      {levels = Inttab.update (i, l) levels, exprs = exprs, consts = consts, rhss = rhss, sizes = sizes}
-    fun add_expr i e =
-      {levels = levels, exprs = Inttab.update (i, e) exprs, consts = consts, rhss = rhss, sizes = sizes}
-    fun add_const n ps ty kind =
-      {levels = levels, exprs = exprs, rhss = rhss, sizes = sizes,
-       consts = {name = str n, lparams = map str (list ps), ty = exp (num ty), kind = kind} :: consts}
+      {levels = Inttab.update (i, l) levels, exprs = exprs, consts = consts, rhss = rhss,
+       sizes = sizes, graph = graph}
+    (*an expression, with the names at it and its parts*)
+    fun add_expr i ns ks e =
+      {levels = levels, exprs = Inttab.update (i, e) exprs, consts = consts, rhss = rhss,
+       sizes = sizes, graph = Inttab.update (i, (ns, ks)) graph}
+    (*a constant, with the expression of its value if it has one*)
+    fun add_const n ps ty v kind =
+      let
+        val refs = (graph_names graph [num ty], graph_names graph (the_list v));
+      in
+        {levels = levels, exprs = exprs, rhss = rhss, sizes = sizes, graph = graph,
+         consts = {name = str n, lparams = map str (list ps), ty = exp (num ty), kind = kind,
+           refs = refs} :: consts}
+      end
     open SMTLIB
   in
     (case item of
@@ -132,55 +159,55 @@ fun read_item item ({levels, exprs, consts, rhss, sizes}: raw) : raw =
     | S [Sym "L", Num i, Sym "imax", Num a, Num b] =>
         add_level i \<^Const>\<open>level.IMax for \<open>lev a\<close> \<open>lev b\<close>\<close>
     | S [Sym "L", Num i, Sym "param", p] => add_level i (mk_param (str p))
-    | S [Sym "E", Num i, Sym "bvar", Num k] => add_expr i (mk_bvar k)
-    | S [Sym "E", Num i, Sym "sort", Num l] => add_expr i \<^Const>\<open>Sort for \<open>lev l\<close>\<close>
+    | S [Sym "E", Num i, Sym "bvar", Num k] => add_expr i [] [] (mk_bvar k)
+    | S [Sym "E", Num i, Sym "sort", Num l] => add_expr i [] [] \<^Const>\<open>Sort for \<open>lev l\<close>\<close>
     | S [Sym "E", Num i, Sym "const", n, ls] =>
-        add_expr i (mk_const (str n) (map (lev o num) (list ls)))
-    | S [Sym "E", Num i, Sym "app", Num f, Num a] => add_expr i (mk_app (exp f) (exp a))
+        add_expr i [str n] [] (mk_const (str n) (map (lev o num) (list ls)))
+    | S [Sym "E", Num i, Sym "app", Num f, Num a] => add_expr i [] [f, a] (mk_app (exp f) (exp a))
     | S [Sym "E", Num i, Sym "lam", Num t, Num b] =>
-        add_expr i \<^Const>\<open>Lam for \<open>exp t\<close> \<open>exp b\<close>\<close>
+        add_expr i [] [t, b] \<^Const>\<open>Lam for \<open>exp t\<close> \<open>exp b\<close>\<close>
     | S [Sym "E", Num i, Sym "pi", Num t, Num b] =>
-        add_expr i \<^Const>\<open>ForallE for \<open>exp t\<close> \<open>exp b\<close>\<close>
+        add_expr i [] [t, b] \<^Const>\<open>ForallE for \<open>exp t\<close> \<open>exp b\<close>\<close>
     | S [Sym "E", Num i, Sym "let", Num t, Num v, Num b, Num nd] =>
-        add_expr i
+        add_expr i [] [t, v, b]
           \<^Const>\<open>LetE for \<open>exp t\<close> \<open>exp v\<close> \<open>exp b\<close> \<open>if nd = 1 then \<^Const>\<open>True\<close> else \<^Const>\<open>False\<close>\<close>\<close>
     | S [Sym "E", Num i, Sym "natlit", Num n] =>
-        add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.Nat for \<open>mk_nat n\<close>\<close>\<close>
+        add_expr i [] [] \<^Const>\<open>Lit for \<^Const>\<open>literal.Nat for \<open>mk_nat n\<close>\<close>\<close>
     | S [Sym "E", Num i, Sym "strlit", s] =>
-        add_expr i \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>HOLogic.mk_string (str s)\<close>\<close>\<close>
+        add_expr i [] [] \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>HOLogic.mk_string (str s)\<close>\<close>\<close>
     | S [Sym "E", Num i, Sym "proj", n, Num k, Num e] =>
-        add_expr i \<^Const>\<open>Proj for \<open>mk_name (str n)\<close> \<open>mk_nat k\<close> \<open>exp e\<close>\<close>
-    | S [Sym "axiom", n, ps, ty] => add_const n ps ty Axiom
-    | S [Sym "quot", n, ps, ty] => add_const n ps ty Quot
+        add_expr i [str n] [e] \<^Const>\<open>Proj for \<open>mk_name (str n)\<close> \<open>mk_nat k\<close> \<open>exp e\<close>\<close>
+    | S [Sym "axiom", n, ps, ty] => add_const n ps ty NONE Axiom
+    | S [Sym "quot", n, ps, ty] => add_const n ps ty NONE Quot
     | S [Sym "def", n, ps, ty, Num v, h] =>
-        add_const n ps ty
+        add_const n ps ty (SOME v)
           (Def (exp v,
             (case h of
               Sym "opaque" => Opaque
             | Sym "abbrev" => Abbrev
             | Num k => Regular k
             | _ => bad "hint" item)))
-    | S [Sym "thm", n, ps, ty, Num v] => add_const n ps ty (Thm (exp v))
-    | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (Opaq (exp v))
+    | S [Sym "thm", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Thm (exp v))
+    | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Opaq (exp v))
     | S [Sym "ind", n, ps, ty, Num np, Num ni, cs, Num r] =>
-        add_const n ps ty
+        add_const n ps ty NONE
           (Ind {nparams = np, nindices = ni, ctors = map str (list cs), is_rec = (r = 1)})
     | S [Sym "ctor", n, ps, ty, ind, Num np, Num nf] =>
-        add_const n ps ty (Ctor {induct = str ind, nparams = np, nfields = nf})
+        add_const n ps ty NONE (Ctor {induct = str ind, nparams = np, nfields = nf})
     | S [Sym "rec", n, ps, ty, Num np, Num ni, Num nmot, Num nmin, Num k, rs] =>
         let
           val rules =
             list rs |> map (fn S [c, Num nf, Num rhs] => (str c, nf, exp rhs) | _ => bad "rule" item)
-          val {levels, exprs, consts, rhss, sizes} =
-            add_const n ps ty
+          val {levels, exprs, consts, rhss, sizes, graph} =
+            add_const n ps ty NONE
               (Rec {nparams = np, nindices = ni, nmotives = nmot, nminors = nmin, k = (k = 1),
                 rules = map (fn (c, nf, _) => (c, nf)) rules})
           val rhss' =
             fold (fn (c, _, rhs) => Symtab.update (rule_key (str n, c), rhs)) rules rhss
-        in {levels = levels, exprs = exprs, consts = consts, rhss = rhss', sizes = sizes} end
+        in {levels = levels, exprs = exprs, consts = consts, rhss = rhss', sizes = sizes, graph = graph} end
     | S [Sym "size", n, Num k, Num t] =>
         {levels = levels, exprs = exprs, consts = consts, rhss = rhss,
-         sizes = Symtab.update (str n, (k, t)) sizes}
+         sizes = Symtab.update (str n, (k, t)) sizes, graph = graph}
     | _ => bad "item" item)
   end
 
@@ -190,7 +217,7 @@ fun read_dump path =
       let val {consts, rhss, sizes, ...} =
         fold read_item items
           {levels = Inttab.empty, exprs = Inttab.empty, consts = [], rhss = Symtab.empty,
-           sizes = Symtab.empty}
+           sizes = Symtab.empty, graph = Inttab.empty}
       in (rev consts, rhss, sizes) end
   | t => bad "dump" t)
 
