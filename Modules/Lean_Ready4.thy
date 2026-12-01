@@ -6,14 +6,7 @@ text \<open>More modules of Init, from the rest in the order of the export (214 
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-text \<open>
-  Known failure: \<open>Init.Data.SInt.Lemmas\<close> (2,416 declarations) does not finish with its
-  proofs (more than 10 minutes, with caches of millions of entries); taken by its statements.
-\<close>
-declare [[lean_skip_proofs = true]]
 lean_module "../export/mod/Init.Data.SInt.Lemmas.sexp"
-declare [[lean_skip_proofs = false]]
-
 lean_module "../export/mod/Init.Data.SInt.Bitwise.sexp"
 lean_module "../export/mod/Init.Grind.Homo.UInt8.sexp"
 lean_module "../export/mod/Init.Grind.Homo.UInt16.sexp"

@@ -6,14 +6,7 @@ text \<open>The last modules of Init, in the order of the export (37 modules).\<
 
 declare [[lean_module_log = "$ISABELLE_HOME_USER/lean_module.log"]]
 
-text \<open>
-  Known failure: \<open>Init.Data.Range.Polymorphic.SInt\<close> runs out of memory with its proofs
-  (signed integers, bounds such as \<open>2^63\<close>); taken by its statements.
-\<close>
-declare [[lean_skip_proofs = true]]
 lean_module "../export/mod/Init.Data.Range.Polymorphic.SInt.sexp"
-declare [[lean_skip_proofs = false]]
-
 lean_module "../export/mod/Init.Data.Range.Polymorphic.IntLemmas.sexp"
 lean_module "../export/mod/Init.Data.Range.Polymorphic.GetElemTactic.sexp"
 lean_module "../export/mod/Init.Data.Range.Polymorphic.sexp"

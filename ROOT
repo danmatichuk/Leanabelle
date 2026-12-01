@@ -7,7 +7,7 @@
   (the images of the sessions below CIC_Tests are built and kept as needed).
 
   Each session has a timeout of about twice its time with 8 threads (CIC_Base 0:28, CIC_Model
-  0:08, CIC_Port 0:55, Lean_Init 10:32, CIC_Tests 1:00), so that a step that loops ends the build;
+  0:08, CIC_Port 0:55, Lean_Init 9:41, CIC_Tests 1:00), so that a step that loops ends the build;
   the ROOT's options take precedence over -o timeout. Raise one with the expected time.
 
   Needs the AFP entry ZFC_in_HOL.

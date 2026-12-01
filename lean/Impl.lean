@@ -343,6 +343,14 @@ theorem shr_zero (n : Nat) : Nat.shiftRight n Nat.zero = n := rfl
 theorem shr_succ (n m : Nat) :
     Nat.shiftRight n (Nat.succ m) = Nat.div (Nat.shiftRight n m) (Nat.succ (Nat.succ Nat.zero)) := rfl
 
+/-! The greatest common divisor (`Init.Data.Nat.Gcd`), by Euclid's step. `Nat.gcd` is defined by
+    well-founded recursion, which does not compute on literals by unfolding in reasonable time
+    (`omega` takes it of numbers near `2^31`); Lean's kernel has it among its operations on
+    literals. Exported with the module of `Nat.gcd_succ`. -/
+theorem gcd_zero (n : Nat) : Nat.gcd Nat.zero n = n := Nat.gcd_zero_left n
+theorem gcd_succ (n m : Nat) :
+    Nat.gcd (Nat.succ n) m = Nat.gcd (Nat.mod m (Nat.succ n)) (Nat.succ n) := Nat.gcd_succ n m
+
 end ImplAux.NatOp
 
 /-- How `Acc.rec` computes. `Acc` is not implemented: the Isabelle side has it in its model
@@ -408,7 +416,8 @@ def natOpEqs : List (Lean.Name × List Lean.Name) :=
    (``Nat.lor, [``ImplAux.NatOp.lor_zl, ``ImplAux.NatOp.lor_sz, ``ImplAux.NatOp.lor_ss]),
    (``Nat.xor, [``ImplAux.NatOp.xor_zl, ``ImplAux.NatOp.xor_sz, ``ImplAux.NatOp.xor_ss]),
    (``Nat.shiftLeft, [``ImplAux.NatOp.shl_zero, ``ImplAux.NatOp.shl_succ]),
-   (``Nat.shiftRight, [``ImplAux.NatOp.shr_zero, ``ImplAux.NatOp.shr_succ])]
+   (``Nat.shiftRight, [``ImplAux.NatOp.shr_zero, ``ImplAux.NatOp.shr_succ]),
+   (``Nat.gcd_succ, [``ImplAux.NatOp.gcd_zero, ``ImplAux.NatOp.gcd_succ])]
 
 /-- What to export along with the targets. -/
 def implRoots : List Lean.Name :=

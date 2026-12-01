@@ -664,6 +664,17 @@ result.
     30 s. On the way: the hash tables of the generated code grow no further than 2^21 buckets
     (the 32-bit Poly/ML limits arrays), and the certification of a batch has a time limit
     (`lean_certify_seconds`, 120 s), past which the module ends with the batch named.
+  - **All of `Init` with its proofs**, no known failures left: 653 modules, 65,879
+    declarations, 9:41 at 8 threads. The two known failures were the checker's: a term with
+    free variables was taken as a possible literal (`s_nat`), so that `toNat x + 32768` was
+    unfolded through every `Nat.succ` to find it was none (now refused at once, as by Lean's
+    `has_fvar` test); and applications were compared one partial application at a time
+    (`s_shape`), so that `omega`'s `rfl` steps compared `Int.add (-2^31)` against
+    `Int.add (-2^31+1)` as functions, at a new variable, down to `x - 2^31` against
+    `x - (2^31-1)` (now by spines, head and arguments, as Lean's `is_def_eq_app`; this also made
+    the chain faster). `Nat.gcd` is an operation on literals now too (`OGcd`, with its equations
+    from `ImplAux.NatOp` and `nat_gcd_char`), as in Lean's kernel. Found with cones of single
+    declarations on an image of their base, and a temporary trace of the stack of requests.
   - Tried on the way and dropped: comparing keys through a table of pairs of nodes, per cache
     or per comparison, and hash-consing the nodes that an operation builds. A table searched by
     pointer under a structural hash degrades when a term holds many equal copies, which is
@@ -677,7 +688,7 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, about 10.5 min with proofs at 8 threads, all of `Init`):
+  - `Modules/` (`Lean_Init`, image, about 9.7 min with proofs at 8 threads, all of `Init`):
     modules of Lean's library as a chain.
   - Each session has a timeout of about twice its expected time in `ROOT`, which takes
     precedence over `-o timeout`.

@@ -34,7 +34,7 @@ text \<open>
 unbundle bit_operations_syntax
 
 datatype natop = OAdd | OSub | OMul | ODiv | OMod | OPow | OBle | OBeq
-  | OAnd | OOr | OXor | OShl | OShr
+  | OAnd | OOr | OXor | OShl | OShr | OGcd
 
 fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" where
   "nat_op OAdd m n = m + n"
@@ -50,6 +50,7 @@ fun nat_op :: "natop \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" wher
 | "nat_op OXor m n = m XOR n"
 | "nat_op OShl m n = m * 2 ^ n"
 | "nat_op OShr m n = m div 2 ^ n"
+| "nat_op OGcd m n = gcd m n"
 
 datatype natfn = FOp natop | FEqn name
 
@@ -275,13 +276,21 @@ definition nat_lit :: "tm \<Rightarrow> nat option" where
     | VConst c us \<Rightarrow> if c = (Name STR ''Nat.zero'') \<and> us = [] then Some 0 else None
     | _ \<Rightarrow> None)"
 
+text \<open>The free variables of a term; and the same in order, for going through them.\<close>
+lift_definition tfvs :: "tm \<Rightarrow> fvarId set" is fvars .
+
+definition tfvl :: "tm \<Rightarrow> fvarId list" where
+  "tfvl t = sorted_list_of_set (tfvs t)"
+
 text \<open>
   The literal that a term normalises to: its weak head normal form is a literal, \<open>Nat.zero\<close>, or
   \<open>Nat.succ\<close> of a term with a literal. This is not part of normalisation, where a successor
-  stays one; it is what the operations on literals ask of their arguments.
+  stays one; it is what the operations on literals ask of their arguments. A term with free
+  variables is not taken to be a literal, as in Lean's kernel: \<open>x + 32768\<close> would otherwise
+  be normalised through every \<open>Nat.succ\<close> down to \<open>x\<close>, to find that it is none.
 \<close>
 definition s_nat :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
-  "s_nat k \<Gamma> e = bindT (k (RWhnf True \<Gamma> e)) (\<lambda>e'.
+  "s_nat k \<Gamma> e = (if tfvl e \<noteq> [] then failed else bindT (k (RWhnf True \<Gamma> e)) (\<lambda>e'.
      (case nat_lit e' of
        Some n \<Rightarrow> Some (PTm (tLit (literal.Nat n)))
      | None \<Rightarrow> (case tview e' of
@@ -294,7 +303,7 @@ definition s_nat :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp 
                      | None \<Rightarrow> failed))
                  else failed
              | _ \<Rightarrow> failed)
-         | _ \<Rightarrow> failed)))"
+         | _ \<Rightarrow> failed))))"
 
 text \<open>The two sides of an equation.\<close>
 definition eq_sides :: "tm \<Rightarrow> (tm \<times> tm) option" where
@@ -555,7 +564,14 @@ definition s_lit :: "chk \<Rightarrow> tctx \<Rightarrow> literal \<Rightarrow> 
         | _ \<Rightarrow> no)
     | _ \<Rightarrow> no)"
 
-text \<open>Terms of the same shape, neither a lambda nor a literal.\<close>
+text \<open>
+  Terms of the same shape, neither a lambda nor a literal. Applications are compared by their
+  spines, as in Lean's kernel: the heads and then the arguments, as many on each side. Comparing
+  the function parts as terms would compare partial applications as functions, at a new
+  variable, under which nothing computes: \<open>Int.add (-2^31)\<close> against \<open>Int.add (-2^31+1)\<close> came
+  down to \<open>x - 2^31\<close> against \<open>x - (2^31-1)\<close>, unfolded through every \<open>Nat.succ\<close>. If the
+  spines do not match, the caller unfolds the whole applications.
+\<close>
 definition s_shape :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_shape k \<Gamma> a b = (case tview a of
       VSort u \<Rightarrow> (case tview b of VSort v \<Rightarrow> Some (PBool (equivL_dec u v)) | _ \<Rightarrow> no)
@@ -566,9 +582,9 @@ definition s_shape :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm 
     | VProj S i s \<Rightarrow> (case tview b of
           VProj S' i' s' \<Rightarrow> if S = S' \<and> i = i' then k (RDefeq \<Gamma> s s') else no
         | _ \<Rightarrow> no)
-    | VApp f x \<Rightarrow> (case tview b of
-          VApp g y \<Rightarrow> andB (k (RDefeq \<Gamma> f g)) (\<lambda>_. k (RDefeq \<Gamma> x y))
-        | _ \<Rightarrow> no)
+    | VApp f x \<Rightarrow> (case tspine a of (h, as) \<Rightarrow> (case tspine b of (h', bs) \<Rightarrow>
+          if length as = length bs then andB (k (RDefeq \<Gamma> h h')) (\<lambda>_. s_eqs k \<Gamma> (zip as bs))
+          else no))
     | _ \<Rightarrow> no)"
 
 definition s_structural :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
@@ -674,12 +690,6 @@ definition s_dispatch :: "senv \<Rightarrow> chk \<Rightarrow> req \<Rightarrow>
     | RDefeq \<Gamma> a b \<Rightarrow> s_defeq C k \<Gamma> a b
     | RWhnf delta \<Gamma> e \<Rightarrow> s_whnf C k delta \<Gamma> e
     | RNat \<Gamma> e \<Rightarrow> s_nat k \<Gamma> e)"
-
-text \<open>The free variables of a term; and the same in order, for going through them.\<close>
-lift_definition tfvs :: "tm \<Rightarrow> fvarId set" is fvars .
-
-definition tfvl :: "tm \<Rightarrow> fvarId list" where
-  "tfvl t = sorted_list_of_set (tfvs t)"
 
 text \<open>
   The variables that the variables \<open>S\<close> need: those that have a type, and the variables of

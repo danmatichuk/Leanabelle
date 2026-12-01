@@ -496,6 +496,29 @@ proof (intro HOL.ext)
   qed (simp add: assms)
 qed
 
+text \<open>The greatest common divisor, by Euclid's step (\<open>ImplAux.NatOp.gcd_zero\<close>, \<open>gcd_succ\<close>).\<close>
+lemma nat_gcd_char:
+  fixes f g :: "nat \<Rightarrow> nat \<Rightarrow> nat"
+  assumes z: "\<And>n. f 0 n = n" and s: "\<And>n m. f (Suc n) m = f (g m (Suc n)) (Suc n)" and g: "g = (mod)"
+  shows "f = gcd"
+proof (intro HOL.ext)
+  fix n m show "f n m = gcd n m"
+  proof (induction n arbitrary: m rule: less_induct)
+    case (less n)
+    show ?case
+    proof (cases n)
+      case 0 then show ?thesis by (simp add: z)
+    next
+      case (Suc k)
+      have "m mod Suc k < n" using Suc by simp
+      then have "f (m mod Suc k) (Suc k) = gcd (m mod Suc k) (Suc k)" by (rule less)
+      moreover have "gcd (m mod Suc k) (Suc k) = gcd (Suc k) m"
+        by (metis gcd.commute gcd_red_nat)
+      ultimately show ?thesis using Suc by (simp add: s g)
+    qed
+  qed
+qed
+
 lemma nat_min_char:
   fixes f :: "nat \<Rightarrow> nat \<Rightarrow> nat"
   assumes "\<And>n m. l n m \<Longrightarrow> f n m = n" "\<And>n m. l m n \<Longrightarrow> f n m = m" "l = (\<le>)"

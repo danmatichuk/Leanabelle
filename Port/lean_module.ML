@@ -1242,7 +1242,9 @@ val natops =
    ("Nat.shiftLeft", "shl", SOME (\<^Const>\<open>OShl\<close>, @{thm nat_op_eqs(12)}),
       ["shl_zero", "shl_succ"], @{thm nat_shl_char}, ["f", "g"], ["mul"]),
    ("Nat.shiftRight", "shr", SOME (\<^Const>\<open>OShr\<close>, @{thm nat_op_eqs(13)}),
-      ["shr_zero", "shr_succ"], @{thm nat_shr_char}, ["f", "d"], ["div"])];
+      ["shr_zero", "shr_succ"], @{thm nat_shr_char}, ["f", "d"], ["div"]),
+   ("Nat.gcd", "gcd", SOME (\<^Const>\<open>OGcd\<close>, @{thm nat_op_eqs(14)}),
+      ["gcd_zero", "gcd_succ"], @{thm nat_gcd_char}, ["f", "g"], ["mod"])];
 
 fun const_dep d = String.isPrefix "=" d;
 fun dep_name d = if const_dep d then String.extract (d, 1, NONE) else d;

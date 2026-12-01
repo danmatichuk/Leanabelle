@@ -88,6 +88,7 @@ lemma nat_op_eqs:
   "(div) = nat_op ODiv" "(mod) = nat_op OMod"
   "(\<lambda>n m. n AND m) = nat_op OAnd" "(\<lambda>n m. n OR m) = nat_op OOr" "(\<lambda>n m. n XOR m) = nat_op OXor"
   "(\<lambda>n m. n * 2 ^ m) = nat_op OShl" "(\<lambda>n m. n div 2 ^ m) = nat_op OShr"
+  "gcd = nat_op OGcd"
   by (intro HOL.ext; simp)+
 
 lemma natop_emb:

@@ -526,7 +526,7 @@ proof -
                  else failed
              | _ \<Rightarrow> failed)
          | _ \<Rightarrow> failed)) = Some (PTm t)"
-    unfolding s_nat_def by (auto elim!: bindT_E)
+    unfolding s_nat_def by (auto elim!: bindT_E split: if_splits)
   show ?thesis
   proof (cases "nat_lit e'")
     case (Some n)
@@ -986,11 +986,15 @@ next
   from K_defeq[OF d c] tview_eqs(9)[OF VProj] tview_eqs(9)[OF b] show ?thesis by simp
 next
   case (VApp f x)
-  with r obtain g y where b: "tview b = VApp g y"
-    and d: "k (RDefeq \<Gamma> f g) = yes" "k (RDefeq \<Gamma> x y) = yes"
-    unfolding s_shape_def by (auto split: view.splits dest!: andB_yes)
-  from K_defeq[OF d(1) c] K_defeq[OF d(2) c] tview_eqs(4)[OF VApp] tview_eqs(4)[OF b]
-  show ?thesis by simp
+  obtain h as where sa: "tspine a = (h, as)" by (cases "tspine a")
+  obtain h' bs where sb: "tspine b = (h', bs)" by (cases "tspine b")
+  from r VApp sa sb have l: "length as = length bs"
+    and d: "k (RDefeq \<Gamma> h h') = yes" and e: "s_eqs k \<Gamma> (zip as bs) = yes"
+    unfolding s_shape_def by (auto split: if_splits dest!: andB_yes)
+  have "map (sem M \<sigma> \<rho>) as = map (sem M \<sigma> \<rho>) bs"
+    using l s_eqs_sound[OF e c] by (induction as bs rule: list_induct2) auto
+  with K_defeq[OF d c] tspine_eq[OF sa] tspine_eq[OF sb] show ?thesis
+    by (simp add: sem_tApps)
 qed (use r in \<open>auto simp: s_shape_def\<close>)
 
 lemma s_lam_lam:
