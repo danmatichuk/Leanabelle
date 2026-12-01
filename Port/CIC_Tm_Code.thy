@@ -577,7 +577,8 @@ struct
             val n = Array.sub (count, 0);
             val a = Array.sub (arr, 0);
             val a =
-              if n < 2 * Array.length a then a
+              (*no more buckets than hashes spread over, and within what Poly/ML allows*)
+              if n < 2 * Array.length a orelse Array.length a >= 2097152 then a
               else
                 let
                   val m = 4 * Array.length a;

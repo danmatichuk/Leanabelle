@@ -176,6 +176,9 @@ val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds
 (*the least time for a part of a batch that is searched in halves: each half gets half the
   time, but not less than this*)
 val min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_min_seconds\<close> (K 2);
+(*the time that the certification of a batch may take: past it, the module ends with the batch
+  named (the slowest batches of the chain take about 20 s)*)
+val certify_seconds = Attrib.setup_config_int \<^binding>\<open>lean_certify_seconds\<close> (K 120);
 (*theorems by their statements only, on the word of an oracle*)
 (*the default is the system option of the same name (etc/options), for a whole build:
   isabelle build -o lean_skip_proofs ...*)
@@ -791,6 +794,8 @@ fun wlink sname b wrhs rule defs lthy =
   batches before; whatever refers by name to a candidate that is left out is left out as well
   (settle), but some effects are not by name: a rule changes how its constant computes.*)
 exception Recheck of string list;
+(*a batch whose certification did not finish in time (lean_certify_seconds)*)
+exception Slow of string;
 
 fun commit_batches name refs skip search seconds (batches: cand list list)
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) : state =
@@ -1007,9 +1012,14 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
     fun certify ({k, fl, prev, es, picked, wprev, ...}, (weq_prev, [entries_def, _, _])) =
       let
         val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ fl);
+        val limit = Config.get lthy2 certify_seconds;
         fun eval_prove t =
-          Goal.prove lthy2 [] [] (HOLogic.mk_Trueprop t)
-            (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1);
+          Timeout.apply (Time.fromSeconds limit) (fn () =>
+            Goal.prove lthy2 [] [] (HOLogic.mk_Trueprop t)
+              (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)) ()
+          handle Timeout.TIMEOUT _ =>
+            raise Slow ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
+              " did not check within " ^ string_of_int limit ^ " s (lean_certify_seconds)");
         (*by the checker compiled once (Lean_Checker), on the compiled base and entries*)
         val es_eq = entries_def RS @{thm meta_eq_to_obj_eq};
       in
@@ -1053,6 +1063,10 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
     val oks =
       let
         val res = Par_List.map (Exn.result certify) (links ~~ (weqs_before ~~ link_defs));
+        val _ =
+          (case get_first (fn Exn.Exn (Slow msg) => SOME msg | _ => NONE) res of
+            SOME msg => error msg
+          | NONE => ());
         val bad = maps (fn Exn.Exn (Recheck bad) => bad | _ => []) res;
       in if null bad then map Exn.release res else raise Recheck bad end;
 

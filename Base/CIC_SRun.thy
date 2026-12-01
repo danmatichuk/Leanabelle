@@ -43,6 +43,7 @@ struct
   fun new () : ('k, 'v) tab =
     {arr = Array.array (1, Array.array (64, [])), count = Array.array (1, 0)};
   fun slot n h = IntInf.toInt (IntInf.mod (h, IntInf.fromInt n));
+  val max_buckets = 2097152;
   fun grow ({arr, ...}: ('k, 'v) tab) =
     let
       val old = Array.sub (arr, 0);
@@ -62,7 +63,10 @@ struct
           let
             val v = f k;
             val c = Array.sub (count, 0);
-            val _ = if c >= 2 * Array.length (Array.sub (arr, 0)) then grow tab else ();
+            val l = Array.length (Array.sub (arr, 0));
+            (*no more buckets than hashes spread over (they are below about a million), and
+               within the arrays that Poly/ML allows*)
+            val _ = if c >= 2 * l andalso l < max_buckets then grow tab else ();
             val (a, i) = bucket ();
             val _ = Array.update (a, i, (h, k, v) :: Array.sub (a, i));
             val _ = Array.update (count, 0, c + 1);

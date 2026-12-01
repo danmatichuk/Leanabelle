@@ -654,6 +654,16 @@ result.
     `ByteArray`, `Hashable`, `Task`). The chain: 304 modules, 33,386 declarations, 5:19 with
     proofs. That is 302 of the 653 modules of `Init` and about half of its declarations (none
     yet of `Std` or `Lean`).
+  - **All of `Init`**: every one of its 653 modules is in the chain (`Lean_Ready2` to
+    `Lean_Ready5`, taken in the order of the export), 65,877 declarations, 10:32 with proofs at
+    8 threads. Two are known failures, taken by their statements (`lean_skip_proofs` around the
+    module, with a note in the theory): `Init.Data.SInt.Lemmas` (does not finish with its
+    proofs, caches of millions of entries) and `Init.Data.Range.Polymorphic.SInt` (runs out of
+    memory); both work with bounds such as `2^63` of signed integers. Slowest with proofs:
+    `Init.Data.BitVec.Lemmas` 34 s, `Init.Data.String.Lemmas.Pattern.String.ForwardSearcher`
+    30 s. On the way: the hash tables of the generated code grow no further than 2^21 buckets
+    (the 32-bit Poly/ML limits arrays), and the certification of a batch has a time limit
+    (`lean_certify_seconds`, 120 s), past which the module ends with the batch named.
   - Tried on the way and dropped: comparing keys through a table of pairs of nodes, per cache
     or per comparison, and hash-consing the nodes that an operation builds. A table searched by
     pointer under a structural hash degrades when a term holds many equal copies, which is
@@ -667,7 +677,7 @@ result.
   - `Port/` (`CIC_Port`, image, about 5 s): base environment, bridge, axioms, setup
     (`lean_port.ML`, `lean_setup.ML`).
   - `Tests/` (`CIC_Tests`, about 80 s): the exported environments, checked and ported.
-  - `Modules/` (`Lean_Init`, image, about 5.3 min with proofs at 8 threads, 304 modules):
+  - `Modules/` (`Lean_Init`, image, about 10.5 min with proofs at 8 threads, all of `Init`):
     modules of Lean's library as a chain.
   - Each session has a timeout of about twice its expected time in `ROOT`, which takes
     precedence over `-o timeout`.
