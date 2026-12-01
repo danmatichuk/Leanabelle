@@ -93,7 +93,12 @@
 *)
 
 (*The values of wires_id and wexprs_id (CIC_Module): the declarations and proofs of a module, as
-  the loader read them, by key. A key is given a value once; giving it another raises.*)
+  the loader read them, by key. A key is given a value once; giving it another raises.
+
+  The declarations are read once, when the structure that their constants are compiled into is
+  made (Code_Runtime.code_reflect); that structure keeps them. Proofs are read by each evaluation
+  of a term that names their key: they are in the table only while that runs (with_wexprs), so
+  that a long chain does not keep all of its proofs.*)
 structure Lean_Blob =
 struct
 
@@ -112,9 +117,16 @@ fun get what tab k =
   | NONE => raise Fail ("Lean_Blob: no " ^ what ^ " for " ^ quote k));
 
 val put_wires = put wires_tab;
-val put_wexprs = put wexprs_tab;
 val wires = get "declarations" wires_tab;
 val wexprs = get "proofs" wexprs_tab;
+
+(*f () with the proofs ps under key k*)
+fun with_wexprs k ps f =
+  let
+    val _ = put wexprs_tab k ps;
+    val res = Exn.result f ();
+    val _ = Synchronized.change wexprs_tab (Symtab.delete_safe k);
+  in Exn.release res end;
 
 end;
 
@@ -641,11 +653,6 @@ fun ml_wire (CDef (c, ps, ty, v, h)) =
 fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr v)
   | ml_proof _ = NONE;
 
-(*the proofs of some candidates, by a key: map tm_of_w (wexprs_id key)*)
-fun proofs_tm key cands =
-  (Lean_Blob.put_wexprs key (map_filter ml_proof cands);
-   \<^Const>\<open>map wexprT tmT for \<^Const>\<open>tm_of_w\<close> \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>);
-
 
 (* a batch *)
 
@@ -852,20 +859,21 @@ fun commit_batches name skip search seconds (batches: cand list list)
         fun range a b seconds =
           let
             val sub = take (b - a) (drop a cands);
-            val t =
-              if skip then \<^Const>\<open>accepted_stmts_w for W ws \<open>int a\<close> \<open>int b\<close>\<close>
+            val eval = Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1);
+            fun run_eval () =
+              if skip then eval \<^Const>\<open>accepted_stmts_w for W ws \<open>int a\<close> \<open>int b\<close>\<close>
               else
                 let
                   val key = run ^ "/" ^ string_of_int (nth idx k) ^ "/" ^ string_of_int a ^ "-" ^
                     string_of_int b ^ "/proofs";
-                  val _ = Lean_Blob.put_wexprs key (map_filter ml_proof sub);
                 in
-                  \<^Const>\<open>accepted_w for W ws \<open>int a\<close> \<open>int b\<close>
-                    \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>
+                  Lean_Blob.with_wexprs key (map_filter ml_proof sub) (fn () =>
+                    eval \<^Const>\<open>accepted_w for W ws \<open>int a\<close> \<open>int b\<close>
+                      \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)
                 end;
             val start = Timing.start ();
           in
-            (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1)) t of
+            (case Exn.result run_eval () of
               Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
             | Exn.Exn exn =>
                 if Exn.is_interrupt exn then Exn.reraise exn
@@ -997,9 +1005,10 @@ fun commit_batches name skip search seconds (batches: cand list list)
         else
           let
             val key = run ^ "/" ^ string_of_int (nth idx k) ^ "/kept/proofs";
-            val _ = Lean_Blob.put_wexprs key (map_filter ml_proof cands);
             val ps = \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>;
-            val okw = eval_prove \<^Const>\<open>ok_entries_w for wprev picked ps\<close>;
+            val okw =
+              Lean_Blob.with_wexprs key (map_filter ml_proof cands) (fn () =>
+                eval_prove \<^Const>\<open>ok_entries_w for wprev picked ps\<close>);
           in @{thm ok_entries_by_w} OF [weq_prev, es_eq, okw] end)
         handle ERROR msg =>
           let
