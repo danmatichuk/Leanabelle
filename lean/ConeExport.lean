@@ -89,11 +89,24 @@ elab_rules : command
     -- the implementations, module by module, as for the chain
     for m in Modules.chain env0 do
       liftTermElabM <| Modules.generate (Modules.moduleConsts env0 m)
-    let env ← getEnv
     let roots ← ids.toList.mapM fun id =>
       match id.raw.isStrLit? with
       | some s => pure (Modules.nameOfString s)
       | none => liftCoreM <| realizeGlobalConstNoOverloadWithInfo id.raw
+    -- and those of the inductive types of the cone outside the chain (a library on top of Init,
+    -- such as Mathlib), module by module in the order of the imports
+    let env1 ← getEnv
+    let cone0 := Modules.stmtCone env1 (roots.foldl (·.insert ·) {}) roots
+    let mut byMod : Std.HashMap Nat (Array Name) := {}
+    for n in cone0 do
+      if let some (.inductInfo _) := env1.find? n then
+        unless env1.contains (ImplGen.implName n) do
+          if let some idx := env1.getModuleIdxFor? n then
+            byMod := byMod.insert idx.toNat ((byMod.getD idx.toNat #[]).push n)
+    for i in [0:env1.header.moduleNames.size] do
+      if let some ns := byMod.get? i then
+        liftTermElabM <| Modules.generate (ns.qsort (fun a b => a.toString < b.toString))
+    let env ← getEnv
     -- an inductive type is written with its constructors and recursor, which are checked too
     -- and a constant with an implementation is written with it (`Impl.c`), as in the chain
     let members := (roots.flatMap fun n =>
