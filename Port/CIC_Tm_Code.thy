@@ -109,7 +109,7 @@ definition xPi :: "cexpr \<Rightarrow> cexpr \<Rightarrow> cexpr" where
      (umerge (cfvl A) (cfvl b)) (max (cmfv A) (cmfv b)) (max (clbr A) (clbr b - 1))) A b"
 
 definition xLet :: "cexpr \<Rightarrow> cexpr \<Rightarrow> cexpr \<Rightarrow> bool \<Rightarrow> cexpr" where
-  "xLet A v b nd = XLet (CInfo ((chash A * 43 + chash v * 29 + chash b * 3 + 19) mod 1000003)
+  "xLet A v b nd = XLet (CInfo ((chash A * 43 + chash v * 29 + chash b * 3 + (if nd then 20 else 19)) mod 1000003)
      (umerge (cfvl A) (umerge (cfvl v) (cfvl b))) (max (cmfv A) (max (cmfv v) (cmfv b)))
      (max (clbr A) (max (clbr v) (clbr b - 1)))) A v b nd"
 
@@ -535,5 +535,107 @@ lemma tspine_code [code]: "tspine t = tspine_from t []"
 
 lemma hash_tm_code [code]: "hash_tm t = chash (ctm t)"
   by (simp add: ctm_def hash_tm.rep_eq)
+
+section \<open>Substitution and abstraction that keep the sharing of their input\<close>
+
+text \<open>
+  \<open>cinst\<close> and \<open>cabs\<close> walk their input as a tree: a shared subterm that they change is rebuilt
+  once for every path to it, so that a body that is small as a graph can become millions of
+  fresh nodes (opening binders in the well-founded recursion machinery, \<open>WellFounded.fix\<close>),
+  which equality then walks as a tree again. In the generated code a call therefore remembers
+  what it made of each compound node that it changes, at each depth: \<open>pmemo T h k c f\<close> is the
+  value that \<open>T\<close> has for the node \<open>c\<close> (by pointer, under its hash \<open>h\<close>) at \<open>k\<close>, or else \<open>f ()\<close>,
+  which is then kept. The table is made for the call (\<open>PTab\<close>) and dropped after it. In the logic
+  \<open>pmemo\<close> is \<open>f ()\<close>.
+\<close>
+datatype ('a, 'v) ptab = PTab
+
+definition pmemo :: "('a, 'v) ptab \<Rightarrow> integer \<Rightarrow> integer \<Rightarrow> 'a \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
+  "pmemo T h k c f = f ()"
+
+code_printing
+  code_module PMemo \<rightharpoonup> (SML) \<open>
+structure PMemo =
+struct
+  (*one-element arrays as mutable cells: the buckets of (hash, depth, node, value), and the
+    number of entries*)
+  type ('a, 'v) tab = {arr: (IntInf.int * IntInf.int * 'a * 'v) list array array, count: int array};
+  fun new () : ('a, 'v) tab = {arr = Array.array (1, Array.array (64, [])), count = Array.array (1, 0)};
+  fun slot n h k = IntInf.toInt (IntInf.mod (h * 31 + k, IntInf.fromInt n));
+  fun memo ({arr, count}: ('a, 'v) tab) (h: IntInf.int) (k: IntInf.int) (c: 'a) (f: unit -> 'v) : 'v =
+    let
+      fun find [] = NONE
+        | find ((h', k', c', v) :: rest) =
+            if h' = h andalso k' = k andalso PolyML.pointerEq (c', c) then SOME v else find rest;
+      val a = Array.sub (arr, 0);
+    in
+      (case find (Array.sub (a, slot (Array.length a) h k)) of
+        SOME v => v
+      | NONE =>
+          let
+            val v = f ();
+            val n = Array.sub (count, 0);
+            val a = Array.sub (arr, 0);
+            val a =
+              if n < 2 * Array.length a then a
+              else
+                let
+                  val m = 4 * Array.length a;
+                  val a' = Array.array (m, []);
+                  val _ = Array.app (List.app (fn e as (h', k', _, _) =>
+                    let val i = slot m h' k' in Array.update (a', i, e :: Array.sub (a', i)) end)) a;
+                in Array.update (arr, 0, a'); a' end;
+            val i = slot (Array.length a) h k;
+          in Array.update (a, i, (h, k, c, v) :: Array.sub (a, i)); Array.update (count, 0, n + 1); v end)
+    end;
+end;
+\<close>
+| type_constructor ptab \<rightharpoonup> (SML) "(_, _) PMemo.tab"
+| constant PTab \<rightharpoonup> (SML) "(PMemo.new ())"
+| constant pmemo \<rightharpoonup> (SML) "PMemo.memo"
+
+fun cinst_m :: "(cexpr, cexpr) ptab \<Rightarrow> cexpr \<Rightarrow> cexpr \<Rightarrow> nat \<Rightarrow> cexpr" where
+  "cinst_m T c a k = (case c of
+      XBVar i \<Rightarrow> (if i < k then XBVar i else if i = k then a else XBVar (i - 1))
+    | XApp ci f x \<Rightarrow> (if ci_lbr ci \<le> k then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xApp (cinst_m T f a k) (cinst_m T x a k)))
+    | XLam ci A b \<Rightarrow> (if ci_lbr ci \<le> k then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xLam (cinst_m T A a k) (cinst_m T b a (Suc k))))
+    | XPi ci A b \<Rightarrow> (if ci_lbr ci \<le> k then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xPi (cinst_m T A a k) (cinst_m T b a (Suc k))))
+    | XLet ci A v b nd \<Rightarrow> (if ci_lbr ci \<le> k then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xLet (cinst_m T A a k) (cinst_m T v a k) (cinst_m T b a (Suc k)) nd))
+    | XProj ci S i e \<Rightarrow> (if ci_lbr ci \<le> k then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xProj S i (cinst_m T e a k)))
+    | _ \<Rightarrow> c)"
+
+lemma cinst_m_eq: "cinst_m T c a k = cinst c a k"
+proof (induction c arbitrary: k)
+qed (subst cinst_m.simps, simp add: pmemo_def)+
+
+lemma cinst_code [code]: "cinst c a k = cinst_m PTab c a k"
+  by (rule cinst_m_eq[symmetric])
+
+fun cabs_m :: "(cexpr, cexpr) ptab \<Rightarrow> cexpr \<Rightarrow> fvarId \<Rightarrow> nat \<Rightarrow> cexpr" where
+  "cabs_m T c x k = (case c of
+      XFVar y \<Rightarrow> (if y = x then XBVar k else c)
+    | XApp ci f a \<Rightarrow> (if x \<notin> list.set (ci_fvl ci) then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xApp (cabs_m T f x k) (cabs_m T a x k)))
+    | XLam ci A b \<Rightarrow> (if x \<notin> list.set (ci_fvl ci) then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xLam (cabs_m T A x k) (cabs_m T b x (Suc k))))
+    | XPi ci A b \<Rightarrow> (if x \<notin> list.set (ci_fvl ci) then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xPi (cabs_m T A x k) (cabs_m T b x (Suc k))))
+    | XLet ci A v b nd \<Rightarrow> (if x \<notin> list.set (ci_fvl ci) then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xLet (cabs_m T A x k) (cabs_m T v x k) (cabs_m T b x (Suc k)) nd))
+    | XProj ci S i e \<Rightarrow> (if x \<notin> list.set (ci_fvl ci) then c else
+        pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xProj S i (cabs_m T e x k)))
+    | _ \<Rightarrow> c)"
+
+lemma cabs_m_eq: "cabs_m T c x k = cabs c x k"
+proof (induction c arbitrary: k)
+qed (subst cabs_m.simps, simp add: pmemo_def)+
+
+lemma cabs_code [code]: "cabs c x k = cabs_m PTab c x k"
+  by (rule cabs_m_eq[symmetric])
 
 end

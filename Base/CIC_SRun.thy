@@ -93,20 +93,30 @@ proof -
     by (simp add: hash_name_def fold_map comp_def integer_of_nat_eq_of_nat of_nat_of_char)
 qed
 
+primrec hash_level :: "level \<Rightarrow> integer" where
+  "hash_level level.Zero = 1"
+| "hash_level (level.Succ l) = (hash_level l * 3 + 2) mod 1000003"
+| "hash_level (level.Max a b) = (hash_level a * 5 + hash_level b * 7 + 3) mod 1000003"
+| "hash_level (level.IMax a b) = (hash_level a * 11 + hash_level b * 13 + 5) mod 1000003"
+| "hash_level (level.Param p) = hash_name p"
+
 text \<open>
   The hash of a whole term. In the generated code every compound node keeps its hash
-  (\<open>CIC_Tm_Code\<close> in \<open>Port\<close>), so that it is not computed again for every lookup.
+  (\<open>CIC_Tm_Code\<close> in \<open>Port\<close>), so that it is not computed again for every lookup. The levels
+  count: requests about the same term at other levels are common, and would otherwise share
+  their hash, and be compared in full on every lookup.
 \<close>
 primrec hash_full :: "expr \<Rightarrow> integer" where
   "hash_full (BVar i) = 1 + integer_of_nat i"
 | "hash_full (FVar x) = 2 + 7 * integer_of_nat x"
-| "hash_full (Sort l) = 3"
-| "hash_full (Const c us) = 5 + hash_name c"
+| "hash_full (Sort l) = (3 + hash_level l * 7) mod 1000003"
+| "hash_full (Const c us) =
+     (5 + hash_name c + fold (\<lambda>u h. (h * 17 + hash_level u) mod 1000003) us 0) mod 1000003"
 | "hash_full (App f a) = (hash_full f * 31 + hash_full a * 17 + 11) mod 1000003"
 | "hash_full (Lam A b) = (hash_full A * 37 + hash_full b * 19 + 13) mod 1000003"
 | "hash_full (ForallE A b) = (hash_full A * 41 + hash_full b * 23 + 17) mod 1000003"
 | "hash_full (LetE A v b nd) =
-     (hash_full A * 43 + hash_full v * 29 + hash_full b * 3 + 19) mod 1000003"
+     (hash_full A * 43 + hash_full v * 29 + hash_full b * 3 + (if nd then 20 else 19)) mod 1000003"
 | "hash_full (Lit l) = (case l of
      literal.Nat n \<Rightarrow> (integer_of_nat n * 13 + 23) mod 1000003
    | literal.String s \<Rightarrow> 27 + fold (\<lambda>ch h. (h * 31 + integer_of_nat (of_char ch)) mod 1000003) s 7)"

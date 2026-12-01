@@ -6,6 +6,10 @@
 
   (the images of the sessions below CIC_Tests are built and kept as needed).
 
+  Each session has a timeout of about twice its time with 8 threads (CIC_Base 0:28, CIC_Model
+  0:08, CIC_Port 0:55, Lean_Init 6:17, CIC_Tests 1:00), so that a step that loops ends the build;
+  the ROOT's options take precedence over -o timeout. Raise one with the expected time.
+
   Needs the AFP entry ZFC_in_HOL.
 *)
 
@@ -14,6 +18,7 @@ session CIC_Base in Base = HOL +
     The type theory, the set-theoretic semantics, and the semantic checker with its soundness
     proof and the setup to run it as generated code on environments read from Lean.
   "
+  options [timeout = 120]
   sessions
     "HOL-Library"
     ZFC_in_HOL
@@ -24,6 +29,7 @@ session CIC_Model in Model = CIC_Base +
   description "
     The model of an environment, built step by step: definitions, structures, axioms.
   "
+  options [timeout = 60]
   theories
     CIC_Struct_Ext
     CIC_Acc
@@ -35,6 +41,7 @@ session CIC_Port in Port = CIC_Model +
     Porting checked Lean declarations to HOL: the base environment, the bridge between values of
     the model and HOL terms, the axioms that hold in the model, and the setup of an export.
   "
+  options [timeout = 180]
   theories
     CIC_Axioms
     CIC_Acc_Port
@@ -48,6 +55,7 @@ session Lean_Init in Modules = CIC_Port +
     once, theorems kept by their statements. Needs the module files in export/mod, written by
     lean/Modules.lean.
   "
+  options [timeout = 900]
   theories
     Lean_Nat
     Lean_Targets
@@ -59,7 +67,7 @@ session Lean_Frontier in Frontier = Lean_Init +
     build -o lean_skip_proofs -o lean_search Lean_Frontier), by its plans: its modules are known
     to check. A step that is complete moves to Lean_Init.
   "
-  options [lean_skip_proofs = false]
+  options [lean_skip_proofs = false, timeout = 600]
   theories
     Lean_Next
 
@@ -71,6 +79,7 @@ session CIC_Tests in Tests = CIC_Port +
   description "
     Exported Lean environments, checked and ported.
   "
+  options [timeout = 180]
   theories
     Test_Cases
     Port_Thm
