@@ -184,17 +184,6 @@ val keep_all = Attrib.setup_config_bool \<^binding>\<open>lean_keep_all\<close> 
 val search_anew =
   Attrib.setup_option_bool (\<^system_option>\<open>lean_search\<close>, \<^here>);
 
-(*The kinds of request whose cache compares keys by their parts only (their terms as objects in
-  memory), without the second stage by their structure (CIC_SRun.smemo_by, SMemo.modes): a
-  comma-separated list of infer, sort, defeq, whnf, nat. Speed only: a miss computes the answer
-  again.*)
-val memo_pointer = Attrib.setup_config_string \<^binding>\<open>lean_memo_pointer\<close> (K "");
-fun set_memo_modes s =
-  let val ks = map Symbol.trim_blanks (space_explode "," s) in
-    List.app (fn (i, k) => Array.update (SMemo.modes, i, if member (op =) ks k then 1 else 0))
-      [(0, "infer"), (1, "sort"), (2, "defeq"), (3, "whnf"), (4, "nat")]
-  end;
-
 (*Where lean_module writes the plan of a module that has none, relative to the theory.*)
 val plan_dir = Attrib.setup_config_string \<^binding>\<open>lean_plan_dir\<close> (K "../plans");
 
@@ -1530,7 +1519,6 @@ fun process name skip search seconds batches st =
 (*plan: the path of the plan, with its lines where the theory declares it (lean_plan)*)
 fun gen_load searching (plan: (string * string list option) option) b path lthy0 =
   let
-    val _ = set_memo_modes (Config.get lthy0 memo_pointer);
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
     val skip = Config.get lthy0 skip_proofs;

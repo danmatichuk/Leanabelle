@@ -626,12 +626,11 @@ result.
     with its name (`lean_module` without `lean_plan`); a search (`lean_search`) is only on
     request. Without proofs, every declaration is taken as a statement. The export writes the
     size of a statement alone too, for that.
-  - The cache of requests compares keys in two stages (`CIC_SRun`, `SMemo.memo_by`): by their
-    parts, with the terms compared as objects in memory, against every key an entry was found
-    with; then by structure, after which the key is added to the entry. `lean_memo_pointer`
-    leaves the second stage out for chosen kinds of request. `Init.WFExtrinsicFix` alone:
-    63.5 s against 79.5 s; the whole chain with proofs, though, 7:53 against 7:02 before (still
-    to be looked into).
+  - Tried and undone (branch `memo-two-stage`): the cache of requests comparing keys in two
+    stages, by their parts with the terms as objects in memory, then by structure. Alone,
+    `Init.WFExtrinsicFix` took 63.5 s against 79.5 s; but the whole chain with proofs took 7:53
+    against 7:02, likely from garbage collection rather than from comparisons, which are not
+    the root cause of the slow declarations.
   - Findings on the way: a reflected constant is still translated by the code generator unless
     its code equations are dropped afterwards (20 s against 0.06 s per evaluation on a 62,000
     node constant); nesting one `let` per shared subterm in an evaluated term is quadratic
