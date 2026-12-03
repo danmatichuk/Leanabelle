@@ -279,15 +279,33 @@ def implIotaEqs (I : Name) : MetaM Unit := do
       let mins := pre.extract (np + 1) (np + 1 + nc)
       forallTelescope (← instantiateForall ci.type ps) fun fs _ => do
         let recAt (t : Expr) := mkAppN (.const rc.name us) (pre.push t)
+        -- a recursive field `f : ∀ ys, I ps` (a function for a type that branches over a type,
+        -- like `WType`): the recursor at it, `fun ys => rec (f ys)`
         let mut ihs := #[]
         for f in fs do
-          if (← inferType f).getAppFn.isConstOf I then ihs := ihs.push (recAt f)
+          let ih? ← forallTelescope (← inferType f) fun ys b => do
+            if b.getAppFn.isConstOf I then
+              return some (← mkLambdaFVars ys (recAt (mkAppN f ys)))
+            else return none
+          if let some ih := ih? then ihs := ihs.push ih
         let lhs := recAt (mkAppN (.const c cus) (ps ++ fs))
         let rhs := mkAppN mins[j]! (fs ++ ihs)
         let type ← mkForallFVars (pre ++ fs) (← mkEq lhs rhs)
         let value ← mkLambdaFVars (pre ++ fs) (← mkEqRefl lhs)
         return (type, value)
     addDecl <| .thmDecl { name := iotaName c, levelParams := rc.levelParams, type, value }
+
+/-- Inductive types that the Isabelle side has in its model as they are, not implemented: only
+    the equations of their recursors are generated (for `Acc` the equation is in `Impl.lean`,
+    which has no Mathlib). `WType` is in `Model/CIC_W.thy`. -/
+def primitives : List Name := [`WType]
+
+/-- The equations of a primitive type, unless they are there. -/
+def primitiveEqs (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let env ← getEnv
+  unless ind.ctors.all fun c => env.contains (iotaName c) do
+    implIotaEqs I
 
 /-! Types with several constructors -/
 
@@ -1817,6 +1835,122 @@ def implIndPred (I : Name) : MetaM Unit := do
       (mkAppN t (#[Q] ++ cases ++ #[mkAppN motive (is.push t), ← sel is false]))
   addDef (implName recName) rc.levelParams rty rval
 
+/-! Families in `Prop` with one constructor whose fields are proofs: they eliminate into every
+    universe, like `Eq` (`Presieve.singleton`, `AddCircle.EndpointIdent`) -/
+
+/-- Is `I` such a family, with indices (without them it is `isPropSingle`)? -/
+def isEqLike (I : Name) : MetaM Bool := do
+  let .inductInfo ind ← getConstInfo I | return false
+  -- `Eq` is there as it is: the implementations here are made from it
+  if I == ``Eq then return false
+  if ind.numIndices == 0 || ind.isRec || ind.ctors.length != 1 || ind.all.length != 1 ||
+      ind.isNested || ind.isUnsafe then return false
+  let some (.recInfo rv) := (← getEnv).find? (mkRecName I) | return false
+  if rv.levelParams.length == ind.levelParams.length then return false
+  let ctor ← getConstInfo ind.ctors.head!
+  forallTelescopeReducing ind.type fun xs r => do
+    if !r.isProp then return false
+    let ps := xs.extract 0 ind.numParams
+    forallTelescope (← instantiateForall ctor.type ps) fun fs _ =>
+      fs.allM fun f => do isProp (← inferType f)
+
+/-- Its implementation. The type and the constructor as for an inductive predicate:
+    `fun ps is => ∀ P, (∀ fs, P idx(fs)) → P is` and `fun ps fs P m => m fs`. The recursor
+    takes the fields from the proof `t` (they are proofs), and from `t` also the equation of the
+    indices `idx(fs)` of the constructor with the given ones `is`, both packed into one value
+    (nested `PSigma`); the minor premise at the fields is carried along it (`Eq.ndrec`). That the
+    constructor at the fields is `t` is proof irrelevance. -/
+def implEqLike (I : Name) : MetaM Unit := do
+  let .inductInfo ind ← getConstInfo I | throwError "not an inductive type: {I}"
+  let np := ind.numParams
+  let ni := ind.numIndices
+  let lvls := ind.levelParams
+  let us := lvls.map mkLevelParam
+  let ctorName := ind.ctors.head!
+  let ctor ← getConstInfo ctorName
+  let .ctorInfo cv := ctor | throwError "not a constructor: {ctorName}"
+  let recName := mkRecName I
+  let names : NameSet := (({} : NameSet).insert I).insert ctorName |>.insert recName
+  let imp := toImpl names
+  let prop := mkSort Level.zero
+  -- the type of predicates on the indices, at given parameters
+  let predTy (ps : Array Expr) : MetaM Expr := do
+    forallTelescopeReducing (← instantiateForall ind.type ps) fun is _ => mkForallFVars is prop
+  -- `∀ fs, P idx(fs)`
+  let minorTy (ps : Array Expr) (P : Expr) : MetaM Expr := do
+    forallTelescope (← instantiateForall ctor.type ps) fun fs res =>
+      mkForallFVars fs (mkAppN P (indices np res))
+  let tyVal ← forallTelescopeReducing ind.type fun xs _ => do
+    let ps := xs.extract 0 np
+    let is := xs.extract np xs.size
+    withLocalDeclD `P (← predTy ps) fun P => do
+      withLocalDeclD `m (← minorTy ps P) fun m => do
+        mkLambdaFVars xs (← mkForallFVars #[P, m] (mkAppN P is))
+  addDef (implName I) lvls ind.type tyVal
+  let cty := imp ctor.type
+  let cval ← forallBoundedTelescope cty (some (np + cv.numFields)) fun xs _ => do
+    let ps := xs.extract 0 np
+    let fs := xs.extract np xs.size
+    withLocalDeclD `P (← predTy ps) fun P => do
+      withLocalDeclD `m (← minorTy ps P) fun m =>
+        mkLambdaFVars (xs ++ #[P, m]) (mkAppN m fs)
+  addDef (implName ctorName) lvls cty cval
+  let rc ← getConstInfo recName
+  let rty := imp rc.type
+  let rval ← forallBoundedTelescope rty (some (np + 2 + ni + 1)) fun xs _ => do
+    let ps := xs.extract 0 np
+    let motive := xs[np]!
+    let minor := xs[np + 1]!
+    -- the indices `xs[np + 2 : np + 2 + ni]` are those of the type of `t`
+    let t := xs[np + 2 + ni]!
+    let Ic := mkAppN (.const (implName I) us) ps
+    let idxTy ← instantiateForall ind.type ps
+    -- the indices packed: their type, and `fun js => pack js`
+    let (packT, packL) ← forallTelescopeReducing idxTy fun js _ => do
+      let n := js.size
+      let mut ty ← inferType js[n - 1]!
+      let mut val := js[n - 1]!
+      for k' in [0:n - 1] do
+        let k := n - 2 - k'
+        let T ← inferType js[k]!
+        let β ← mkLambdaFVars #[js[k]!] ty
+        val ← mkAppOptM ``PSigma.mk #[some T, some β, some js[k]!, some val]
+        ty ← mkAppOptM ``PSigma #[some T, some β]
+      return (ty, ← mkLambdaFVars js val)
+    let pack (vs : Array Expr) : Expr := packL.beta vs
+    let unpack (v : Expr) : MetaM (Array Expr) := do
+      let mut acc := #[]
+      let mut y := v
+      for _ in [0:ni - 1] do
+        acc := acc.push (← mkAppM ``PSigma.fst #[y])
+        y ← mkAppM ``PSigma.snd #[y]
+      return acc.push y
+    -- the fields, from `t`
+    let ctorTy ← instantiateForall ctor.type ps
+    let (projs, idxP) ← forallTelescope ctorTy fun fs res => do
+      let mut projs : Array Expr := #[]
+      for i in [0:fs.size] do
+        let A := (← inferType fs[i]!).replaceFVars (fs.extract 0 i) projs
+        let Pk ← forallTelescopeReducing idxTy fun js _ => mkLambdaFVars js A
+        let k ← mkLambdaFVars fs fs[i]!
+        projs := projs.push (mkAppN t #[Pk, k])
+      return (projs, (indices np res).map (·.replaceFVars fs projs))
+    -- `pack idx(fs) = pack is`, from `t`
+    let Pe ← forallTelescopeReducing idxTy fun js _ => do
+      mkLambdaFVars js (← mkEq (pack idxP) (pack js))
+    let me ← forallTelescope ctorTy fun fs _ => do
+      mkLambdaFVars fs (← mkEqRefl (pack idxP))
+    let e := mkAppN t #[Pe, me]
+    -- `M x := ∀ h : I ps (unpack x), motive (unpack x) h`
+    let M ← withLocalDeclD `x packT fun x => do
+      let ux ← unpack x
+      withLocalDeclD `h (mkAppN Ic ux) fun h => do
+        mkLambdaFVars #[x] (← mkForallFVars #[h] (mkAppN motive (ux.push h)))
+    let m0 ← withLocalDeclD `h (mkAppN Ic idxP) fun h => do
+      mkLambdaFVars #[h] (mkAppN minor projs)
+    mkLambdaFVars xs (mkApp (← mkEqNDRec M m0 e) t)
+  addDef (implName recName) rc.levelParams rty rval
+
 /-! Statements without type classes -/
 
 def numeral : Nat → Expr
@@ -1921,11 +2055,19 @@ def prepare (roots : List Name) : MetaM (List Name) := do
   let c := cone (← getEnv) roots
   for n in c.toList do
     unless (← getEnv).contains (implName n) do
-      if ← isPropStructure n then
+      if primitives.contains n then
+        primitiveEqs n
+      else if ← isPropStructure n then
         implPropStructure n
       else if ← isPropSingle n then
         let env ← getEnv
         try implPropSingle n
+        catch e =>
+          setEnv env
+          logWarning m!"no implementation generated for {n}: {e.toMessageData}"
+      else if ← isEqLike n then
+        let env ← getEnv
+        try implEqLike n
         catch e =>
           setEnv env
           logWarning m!"no implementation generated for {n}: {e.toMessageData}"

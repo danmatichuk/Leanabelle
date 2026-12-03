@@ -101,14 +101,19 @@ elab_rules : command
     let env1 ← getEnv
     let cone0 := Modules.stmtCone env1 (roots.foldl (·.insert ·) {}) roots
     let mut byMod : Std.HashMap Nat (Array Name) := {}
+    -- and last those of the file itself (a test, with types of its own)
+    let mut here : Array Name := #[]
     for n in cone0 do
       if let some (.inductInfo _) := env1.find? n then
         unless env1.contains (ImplGen.implName n) do
           if let some idx := env1.getModuleIdxFor? n then
             byMod := byMod.insert idx.toNat ((byMod.getD idx.toNat #[]).push n)
+          else
+            here := here.push n
     for i in [0:env1.header.moduleNames.size] do
       if let some ns := byMod.get? i then
         liftTermElabM <| Modules.generate (ns.qsort (fun a b => a.toString < b.toString))
+    liftTermElabM <| Modules.generate (here.qsort (fun a b => a.toString < b.toString))
     let env ← getEnv
     -- an inductive type is written with its constructors and recursor, which are checked too
     -- and a constant with an implementation is written with it (`Impl.c`), as in the chain

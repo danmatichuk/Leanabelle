@@ -35,6 +35,7 @@ session CIC_Model in Model = CIC_Base +
     CIC_Acc
     CIC_Quot
     CIC_PEmpty
+    CIC_W
 
 session CIC_Port in Port = CIC_Model +
   description "
@@ -47,6 +48,7 @@ session CIC_Port in Port = CIC_Model +
     CIC_Acc_Port
     CIC_Quot_Port
     CIC_PEmpty_Port
+    CIC_W_Port
     CIC_Module
 
 session Lean_Init in Modules = CIC_Port +

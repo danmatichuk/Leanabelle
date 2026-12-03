@@ -47,13 +47,21 @@ def moduleConsts (env : Environment) (m : Name) : Array Name := Id.run do
 def generate (ns : Array Name) : MetaM Unit := do
   for n in ns do
     unless (← getEnv).contains (ImplGen.implName n) do
-      if ← ImplGen.isPropStructure n then
+      if ImplGen.primitives.contains n then
+        ImplGen.primitiveEqs n
+      else if ← ImplGen.isPropStructure n then
         let env ← getEnv
         try ImplGen.implPropStructure n
         catch _ => setEnv env
       else if ← ImplGen.isPropSingle n then
         let env ← getEnv
         try ImplGen.implPropSingle n
+        catch e =>
+          setEnv env
+          IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"
+      else if ← ImplGen.isEqLike n then
+        let env ← getEnv
+        try ImplGen.implEqLike n
         catch e =>
           setEnv env
           IO.println s!"no implementation for {n}: {← e.toMessageData.toString}"

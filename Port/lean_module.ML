@@ -182,11 +182,16 @@ val decl_seconds = Attrib.setup_config_int \<^binding>\<open>lean_decl_seconds\<
 (*a candidate with no result in that time (a timeout, or an exception of the evaluation) fails the
   module, instead of being left out: for working through the timeouts of a chain in order*)
 val timeout_fails = Attrib.setup_config_bool \<^binding>\<open>lean_timeout_fails\<close> (K false);
-(*declarations known to be too slow for now, by name, separated by commas: with lean_timeout_fails,
-  one of them that has no result is left out, as without it, instead of failing the module*)
+(*declarations known to be slow, by name, separated by commas: they are exceptions to the time
+  limits, which are for catching runaways; each has lean_slow_seconds instead of
+  lean_decl_seconds, in a search and in a certification*)
 val known_slow = Attrib.setup_config_string \<^binding>\<open>lean_known_slow\<close> (K "");
 fun is_known_slow ctxt c =
   member (op =) (map (Symbol.trim_blanks) (space_explode "," (Config.get ctxt known_slow))) c;
+val slow_seconds = Attrib.setup_config_int \<^binding>\<open>lean_slow_seconds\<close> (K 600);
+(*the time a declaration may take*)
+fun decl_limit ctxt c =
+  Config.get ctxt (if is_known_slow ctxt c then slow_seconds else decl_seconds);
 (*the entries of a generation of the table of the checker's requests in an evaluation (Lean_Memo,
   CIC_SRun), 0 for no limit: past it, the older entries are dropped. The tables of the conversions
   have none.*)
@@ -273,6 +278,7 @@ datatype cand =
   | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
   | CQuot of term list   (*the types of Quot, Quot.mk, Quot.lift, Quot.ind, Quot.sound, the equation*)
   | CPEmpty of term * term   (*the types of PEmpty, PEmpty.rec*)
+  | CW of term * term * term * term   (*the types of WType, WType.mk, WType.rec, the equation*)
   | CRule of string * int * string * int * string * string list
       (*as ERule; and all the equations of the constant: it is not unfolded once it has a
         rule, and the equations are proved by unfolding it*)
@@ -289,6 +295,7 @@ fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CAcc _) = "Acc"
   | cand_name (CQuot _) = "Quot"
   | cand_name (CPEmpty _) = "PEmpty"
+  | cand_name (CW _) = "WType"
   | cand_name (CRule (_, _, _, _, E, _)) = "rule:" ^ E
   | cand_name (COps _) = "(operations on natural numbers)"
   | cand_name (CLit D) = "lit:" ^ D;
@@ -301,6 +308,7 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CAcc (a, b, c, d)) = [a, b, c, d]
   | cand_terms (CQuot ts) = ts
   | cand_terms (CPEmpty (a, b)) = [a, b]
+  | cand_terms (CW (a, b, c, d)) = [a, b, c, d]
   | cand_terms (CRule _) = []
   | cand_terms (COps _) = []
   | cand_terms (CLit _) = [];
@@ -311,6 +319,7 @@ fun is_axiom (CAx _) = true
   | is_axiom (CAcc _) = true
   | is_axiom (CQuot _) = true
   | is_axiom (CPEmpty _) = true
+  | is_axiom (CW _) = true
   | is_axiom _ = false;
 
 (*the names that a candidate refers to apart from those in its terms*)
@@ -372,12 +381,14 @@ val acc_names = ["Acc", "Acc.intro", "Acc.rec", "ImplAux.Iota.Acc.intro"];
 val quot_names =
   ["Quot", "Quot.mk", "Quot.lift", "Quot.ind", "Quot.sound", "ImplAux.Iota.Quot.mk"];
 val pempty_names = ["PEmpty", "PEmpty.rec"];
+val w_names = ["WType", "WType.mk", "WType.rec", "ImplAux.Iota.WType.mk"];
 
 (*the names that a candidate declares*)
 fun cand_names (CStruct (c, ctor, _, _, _, _, _)) = [c, ctor]
   | cand_names (CAcc _) = acc_names
   | cand_names (CQuot _) = quot_names
   | cand_names (CPEmpty _) = pempty_names
+  | cand_names (CW _) = w_names
   | cand_names c = [cand_name c];
 
 val natop_prefix = "ImplAux.NatOp.";
@@ -451,12 +462,18 @@ fun candidates (consts: Lean_Exec.const list) =
       (case map (Option.map #ty o Symtab.lookup tab) pempty_names of
         [SOME a, SOME b] => [CPEmpty (a, b)]
       | _ => []);
+    (*WType: the four declarations together (CIC_W_Port); the equation is not checked either*)
+    val w =
+      (case map (Option.map #ty o Symtab.lookup tab) w_names of
+        [SOME a, SOME b, SOME c, SOME d] => [CW (a, b, c, d)]
+      | _ => []);
     val cands0 = map_filter cand consts;
     val skipped =
       (if null acc then [] else [List.last acc_names]) @
-      (if null quot then [] else [List.last quot_names]);
+      (if null quot then [] else [List.last quot_names]) @
+      (if null w then [] else [List.last w_names]);
     val cands =
-      acc @ quot @ pempty @ filter_out (fn c => member (op =) skipped (cand_name c)) cands0;
+      acc @ quot @ pempty @ w @ filter_out (fn c => member (op =) skipped (cand_name c)) cands0;
     val rules =
       maps (fn CThm (name, _, ty, _) =>
           if String.isPrefix iota_prefix name then rule_of name ty else []
@@ -516,6 +533,7 @@ fun cand_term_refs (refs: refs) c =
       | CAcc _ => maps ty_of acc_names
       | CQuot _ => maps ty_of quot_names
       | CPEmpty _ => maps ty_of pempty_names
+      | CW _ => maps ty_of w_names
       | _ => []);
   in Symtab.keys (fold (Symtab.insert_set o unimpl) names Symtab.empty) end;
 
@@ -1040,8 +1058,7 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
           let val msg = "no result in " ^ elapsed start ^ ": " ^ cand_name (nth cands i) ^ why exn in
             log lthy ("  " ^ msg ^
               (if is_known_slow lthy (cand_name (nth cands i)) then " (known to be slow)" else ""));
-            if Config.get lthy timeout_fails andalso not (is_known_slow lthy (cand_name (nth cands i)))
-            then error ("Lean module " ^ name ^ ": " ^ msg) else ();
+            if Config.get lthy timeout_fails then error ("Lean module " ^ name ^ ": " ^ msg) else ();
             false
           end;
         fun range a b seconds =
@@ -1056,7 +1073,7 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
                     let
                       val d = Int.min (length done, b - a - 1);
                       val i = a + d;
-                      val decl = Time.fromSeconds (Config.get lthy decl_seconds);
+                      val decl = Time.fromSeconds (decl_limit lthy (cand_name (nth cands i)));
                       val alone =
                         if b - a = 1 andalso seconds >= decl then no_result start i exn
                         else
@@ -1145,7 +1162,9 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
       fun certify (k, i, a, m) =
         let
           val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ nth flagss k);
-          val limit = Int.max (Config.get lthy3 certify_seconds, Config.get lthy3 decl_seconds * length cands);
+          val limit =
+            Int.max (Config.get lthy3 certify_seconds,
+              fold (fn c => fn n => n + decl_limit lthy3 (cand_name c)) cands 0);
           fun prove t =
             if Config.get lthy3 trust then trust_oracle (Thm.cterm_of lthy3 (HOLogic.mk_Trueprop t))
             else
@@ -1575,6 +1594,10 @@ val pempty_link: model_link =
   {ext = \<^Const>\<open>ext_pempty\<close>, add = \<^Const>\<open>add_pempty\<close>, ok = \<^Const>\<open>pempty_ok\<close>,
    inv_ext = @{thm inv_pempty}, wenv_ext = @{thm veq_pempty}, wires = \<^Const>\<open>pempty_wires\<close>};
 
+val w_link: model_link =
+  {ext = \<^Const>\<open>ext_w\<close>, add = \<^Const>\<open>add_w\<close>, ok = \<^Const>\<open>w_ok\<close>,
+   inv_ext = @{thm inv_w}, wenv_ext = @{thm veq_w}, wires = \<^Const>\<open>w_wires\<close>};
+
 fun commit_model_link ({ext, add, ok = okC, inv_ext, wenv_ext, wires}: model_link) name ts
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
   let
@@ -1663,6 +1686,7 @@ fun process name refs skip search seconds batches st =
       | is_ax [CAcc _] = true
       | is_ax [CQuot _] = true
       | is_ax [CPEmpty _] = true
+      | is_ax [CW _] = true
       | is_ax _ = false;
     fun axiom (ax as (c, _, _)) (st as {chain, count, kept, left, lthy}: state) =
       (case Exn.result (commit_axiom name ax) st of
@@ -1716,6 +1740,7 @@ fun process name refs skip search seconds batches st =
     fun go [] st = st
       | go ([CAcc (a, b, c, d)] :: rest) st = go rest (model_link acc_link "Acc" [a, b, c, d] (flushed st))
       | go ([CPEmpty (a, b)] :: rest) st = go rest (model_link pempty_link "PEmpty" [a, b] (flushed st))
+      | go ([CW (a, b, c, d)] :: rest) st = go rest (model_link w_link "WType" [a, b, c, d] (flushed st))
       | go ([CQuot ts] :: rest) st = go rest (quot ts (flushed st))
       | go ([CAx ax] :: rest) st = go rest (axiom ax (flushed st))
       | go ([COps eqs] :: rest) st = go rest (try_natops name eqs (flushed st))
@@ -1779,7 +1804,16 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     val planned = if search then NONE else Option.map Symtab.make_set plan_lines;
     val cands =
       (case planned of
-        SOME names => filter (Symtab.defined names o cand_name) all_cands
+        (*the fact of a definition (lit:D) with the definition, and the recursor of a type (T.rec,
+          by its implementation) with the type, also by a plan written before these were
+          candidates*)
+        SOME names =>
+          let
+            fun kept n =
+              Symtab.defined names n orelse
+              (String.isSuffix ".rec" n andalso
+                Symtab.defined names (String.substring (n, 0, size n - 4)));
+          in filter (fn CLit d => Symtab.defined names d | c => kept (cand_name c)) all_cands end
       | NONE => all_cands);
 
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
@@ -2034,12 +2068,13 @@ val _ =
         val name =
           String.translate (fn #"." => "_" | c => String.str c)
             (Path.implode (Path.base (#1 (Path.split_ext src_path))));
-        (*without a declared plan: all of the module; a search writes its plan to the plan
-          directory. Trusted (lean_trust): the newest plan of the module there, if any.*)
+        (*without a declared plan: a search writes its plan to the plan directory. Trusted
+          (lean_trust), or without a search: the newest plan of the module there, if any, or
+          all of the module.*)
         val base = Path.implode (Path.base (#1 (Path.split_ext src_path)));
         val master = Resources.master_directory thy;
         val trusted_plan =
-          if not (Config.get lthy trust) then NONE
+          if not (Config.get lthy trust) andalso Config.get lthy search_anew then NONE
           else
             get_first (fn ext =>
               let

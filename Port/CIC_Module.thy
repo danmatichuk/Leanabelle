@@ -1,5 +1,5 @@
 theory CIC_Module
-  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port CIC_PEmpty_Port Code_Senv_Wire Code_Venv CIC_Ctx_Code
+  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port CIC_PEmpty_Port CIC_W_Port Code_Senv_Wire Code_Venv CIC_Ctx_Code
   keywords "lean_plan" "lean_module" :: thy_load
 begin
 
@@ -249,6 +249,18 @@ lemma veq_quot:
   "veq V i E \<Longrightarrow> veq (vexts V i (quot_wires a b c d e f)) (i + 6)
      (ext_quot E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) (tm_of_w e) (tm_of_w f))"
   using veq_exts[of V i E "quot_wires a b c d e f"] by (simp add: quot_wires_def ext_quot_def integer_of_nat_eq_of_nat)
+
+text \<open>The entries that \<open>ext_w\<close> adds.\<close>
+definition w_wires :: "wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wentry list" where
+  "w_wires a b c d =
+     [WThm STR ''WType'' [STR ''u_1'', STR ''u_2''] a, WThm STR ''WType.mk'' [STR ''u_1'', STR ''u_2''] b,
+      WThm STR ''WType.rec'' [STR ''u'', STR ''u_1'', STR ''u_2''] c,
+      WThm STR ''ImplAux.Iota.WType.mk'' [STR ''u'', STR ''u_1'', STR ''u_2''] d]"
+
+lemma veq_w:
+  "veq V i E \<Longrightarrow> veq (vexts V i (w_wires a b c d)) (i + 4)
+     (ext_w E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d))"
+  using veq_exts[of V i E "w_wires a b c d"] by (simp add: w_wires_def ext_w_def integer_of_nat_eq_of_nat)
 
 lemma veq_pempty:
   "veq V i E \<Longrightarrow> veq (vexts V i (pempty_wires a b)) (i + 2) (ext_pempty E (tm_of_w a) (tm_of_w b))"
