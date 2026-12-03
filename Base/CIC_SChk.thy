@@ -1,5 +1,5 @@
 theory CIC_SChk
-  imports CIC_Tm CIC_Level "HOL-Library.AList_Mapping"
+  imports CIC_Tm CIC_Subst CIC_Level "HOL-Library.AList_Mapping"
 begin
 
 text \<open>
@@ -65,12 +65,24 @@ text \<open>
   unfolded (\<open>s_unf\<close>); the constants \<open>c\<close> get an entry without rules for that, so that an
   application of a constructor stays one.
 \<close>
+text \<open>
+  Definitions recorded with their bodies (\<open>s_litdef\<close>): the parameters as fresh variables \<open>xs\<close>
+  with their types \<open>As\<close>, and the body under the \<open>\<lambda>\<close>-binders in terms of the variables. Such a
+  body is a structure built from the parameters (an instance, \<open>\<lambda>x\<^sub>1 \<dots> x\<^sub>n. S.mk as\<close>, whose
+  fields may be structures again), or a projection of a parameter (a projection function). The
+  structures nested in it are checked once, when it is recorded (\<open>s_lit_nodes\<close>); a chain of
+  projections of the definition applied to arguments is then followed through the body without
+  unfolding it and without checking constructor arguments again (\<open>s_res\<close>), once the arguments
+  are checked against the types. What the model has to satisfy for that is \<open>lit_beta_ok\<close> and
+  \<open>lit_node_ok\<close> in \<open>CIC_SChk_Sound\<close>.
+\<close>
 record senv =
   s_const :: "name \<rightharpoonup> name list \<times> tm"
   s_defn :: "name \<rightharpoonup> name list \<times> tm \<times> nat"
   s_struct :: "name \<rightharpoonup> name \<times> nat \<times> nat"
   s_natop :: "name \<rightharpoonup> natfn"
   s_rule :: "name \<rightharpoonup> nat \<times> (name \<times> nat \<times> name) list"
+  s_litdef :: "name \<rightharpoonup> fvarId list \<times> tm list \<times> tm"
 
 text \<open>
   A context: the types of the free variables, and a bound above every variable and every free
@@ -207,6 +219,91 @@ fun s_spine :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm list \<
 | "s_spine k \<Gamma> T (a # as) = (case tview T of
       VPi A B \<Rightarrow> andB (s_check k \<Gamma> a A) (\<lambda>_. s_spine k \<Gamma> (bopen B a) as)
     | _ \<Rightarrow> no)"
+
+text \<open>The arguments have the given types, one by one.\<close>
+fun s_args :: "chk \<Rightarrow> tctx \<Rightarrow> tm list \<Rightarrow> tm list \<Rightarrow> resp option" where
+  "s_args k \<Gamma> [] [] = yes"
+| "s_args k \<Gamma> (a # as) (T # Ts) = andB (s_check k \<Gamma> a T) (\<lambda>_. s_args k \<Gamma> as Ts)"
+| "s_args k \<Gamma> _ _ = no"
+
+text \<open>
+  Definitions whose value is a structure built from its parameters (\<open>s_litdef\<close>): what is recorded
+  for them is found by opening the parameters with fresh variables (\<open>tele\<close>, \<open>lit_data\<close>), and
+  checked then (\<open>s_lit_tele\<close>).
+\<close>
+
+text \<open>
+  The term with up to \<open>f\<close> leading \<open>let\<close>s replaced by their bodies with the bound values in:
+  Lean's structure instances (\<open>{ s with \<dots> }\<close>) put \<open>let\<close>s around the constructor application.
+\<close>
+primrec zeta :: "nat \<Rightarrow> tm \<Rightarrow> tm" where
+  "zeta 0 t = t"
+| "zeta (Suc f) t = (case tview t of VLet A v b nd \<Rightarrow> zeta f (bopen b v) | _ \<Rightarrow> t)"
+
+text \<open>The term with its leading \<open>\<lambda>\<close>-binders opened with the arguments, as far as there are both.\<close>
+fun open_lams :: "tm \<Rightarrow> tm list \<Rightarrow> tm" where
+  "open_lams t [] = t"
+| "open_lams t (a # as) = (case tview t of VLam A b \<Rightarrow> open_lams (bopen b a) as | _ \<Rightarrow> t)"
+
+text \<open>The context and the fresh variables that the first \<open>n\<close> \<open>\<lambda>\<close>-binders are opened with.\<close>
+fun tele :: "tctx \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> tctx \<times> fvarId list" where
+  "tele \<Gamma> 0 t = (\<Gamma>, [])"
+| "tele \<Gamma> (Suc n) t = (case tview t of
+      VLam A b \<Rightarrow>
+        (let x = tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b)) in
+         (case tele (cext x A \<Gamma>) n (bopen b (tFVar x)) of (\<Gamma>', xs) \<Rightarrow> (\<Gamma>', x # xs)))
+    | _ \<Rightarrow> (\<Gamma>, []))"
+
+text \<open>The number of leading \<open>\<lambda>\<close>-binders.\<close>
+primrec elams :: "expr \<Rightarrow> nat" where
+  "elams (BVar i) = 0"
+| "elams (FVar x) = 0"
+| "elams (Sort l) = 0"
+| "elams (Const c us) = 0"
+| "elams (App f a) = 0"
+| "elams (Lam A b) = Suc (elams b)"
+| "elams (ForallE A b) = 0"
+| "elams (LetE A v b nd) = 0"
+| "elams (Lit l) = 0"
+| "elams (Proj S i e) = 0"
+
+lift_definition tlams :: "tm \<Rightarrow> nat" is elams .
+
+text \<open>
+  What is recorded for a definition with the value \<open>v\<close> (\<open>s_litdef\<close>): its \<open>\<lambda>\<close>-binders opened with
+  fresh variables, their types, and the body under them, with the leading \<open>let\<close>s replaced.
+\<close>
+definition lit_data :: "tm \<Rightarrow> (fvarId list \<times> tm list \<times> tm) option" where
+  "lit_data v = (case tele cnil (tlams v) v of (\<Gamma>', xs) \<Rightarrow>
+     Some (xs, map (\<lambda>x. case ctx_ty \<Gamma>' x of Some A \<Rightarrow> A | None \<Rightarrow> tFVar x) xs,
+       zeta 64 (open_lams v (map tFVar xs))))"
+
+text \<open>The head of the result type of a type of a constant.\<close>
+primrec eres_head :: "expr \<Rightarrow> name option" where
+  "eres_head (BVar i) = None"
+| "eres_head (FVar x) = None"
+| "eres_head (Sort l) = None"
+| "eres_head (Const c us) = Some c"
+| "eres_head (App f a) = eres_head f"
+| "eres_head (Lam A b) = None"
+| "eres_head (ForallE A b) = eres_head b"
+| "eres_head (LetE A v b nd) = None"
+| "eres_head (Lit l) = None"
+| "eres_head (Proj S i e) = None"
+
+lift_definition tres_head :: "tm \<Rightarrow> name option" is eres_head .
+
+text \<open>
+  Whether a constant is the constructor of a structure, by the head of its result type: which
+  structures a recorded body is looked into for. Nothing depends on what it says, only on its
+  being the same when a body is recorded and when it is used.
+\<close>
+definition is_ctor :: "senv \<Rightarrow> name \<Rightarrow> bool" where
+  "is_ctor C c = (case s_const C c of
+      Some (ps, cty) \<Rightarrow> (case tres_head cty of
+          Some S \<Rightarrow> (case s_struct C S of Some (c', np, nf) \<Rightarrow> c' = c | None \<Rightarrow> False)
+        | None \<Rightarrow> False)
+    | None \<Rightarrow> False)"
 
 definition s_infer_proj :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_infer_proj C k \<Gamma> S i s =
@@ -471,6 +568,34 @@ definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm
         | None \<Rightarrow> failed)
     | _ \<Rightarrow> failed))"
 
+text \<open>All of them are "yes".\<close>
+fun all_yes :: "resp option list \<Rightarrow> resp option" where
+  "all_yes [] = yes"
+| "all_yes (r # rs) = andB r (\<lambda>_. all_yes rs)"
+
+text \<open>
+  The structures in a body, as far as \<open>s_res\<close> looks into it: through projections, and through
+  the arguments of constructors of structures, at most \<open>f\<close> deep. Each one has a well-typed
+  spine.
+\<close>
+primrec s_lit_nodes :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> resp option" where
+  "s_lit_nodes C k \<Gamma> 0 t = no"
+| "s_lit_nodes C k \<Gamma> (Suc f) t = (case tview t of
+      VProj S i u \<Rightarrow> s_lit_nodes C k \<Gamma> f u
+    | _ \<Rightarrow> (case tspine t of (h, bs) \<Rightarrow> (case tview h of
+        VConst c vs \<Rightarrow>
+          if is_ctor C c then
+            (case s_const C c of
+              Some (ps, cty) \<Rightarrow>
+                if length vs = length ps then
+                  andB (s_spine k \<Gamma> (tInstL ps vs cty) bs) (\<lambda>_. all_yes (map (s_lit_nodes C k \<Gamma> f) bs))
+                else no
+            | None \<Rightarrow> no)
+          else yes
+      | _ \<Rightarrow> yes)))"
+
+definition lit_fuel :: nat where "lit_fuel = 256"
+
 text \<open>A projection out of a constructor application \<open>s\<close>, if its arguments are well-typed.\<close>
 definition s_proj_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> name \<Rightarrow> nat \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_proj_red C k \<Gamma> S i s = (case tspine s of (h, as) \<Rightarrow> (case tview h of
@@ -486,6 +611,53 @@ definition s_proj_red :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow
     | _ \<Rightarrow> failed))"
 
 text \<open>
+  Following a chain of projections \<open>p\<close> (innermost first): in a term (\<open>ROut\<close>), or in the recorded
+  body \<open>u\<close> of a definition applied to arguments (\<open>RIn sb ps us u\<close>: the arguments for the
+  variables \<open>sb\<close>, the levels \<open>us\<close> for its parameters \<open>ps\<close>). A projection is pushed on the chain;
+  a definition applied to arguments that are checked against its parameters' types is entered;
+  in a body, a structure gives the field, and a variable continues with its argument outside. The
+  result is what the chain gives, once it is used up; otherwise nothing is found.
+\<close>
+datatype rjob = ROut tm | RIn "fvarId \<Rightarrow> tm option" "name list" "level list" tm
+
+primrec s_res :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> nat \<Rightarrow> rjob \<Rightarrow> (name \<times> nat) list \<Rightarrow> resp option" where
+  "s_res C k \<Gamma> 0 j p = failed"
+| "s_res C k \<Gamma> (Suc f) j p = (case j of
+      ROut s \<Rightarrow>
+        if p = [] then Some (PTm s) else
+        (case tview s of
+          VProj S i s1 \<Rightarrow> s_res C k \<Gamma> f (ROut s1) ((S, i) # p)
+        | _ \<Rightarrow> (case tspine s of (h, args) \<Rightarrow> (case tview h of
+            VConst D us \<Rightarrow> (case s_litdef C D of
+                Some (xs, As, t) \<Rightarrow> (case s_defn C D of
+                    Some (ps, v, hh) \<Rightarrow>
+                      if length us = length ps \<and> length xs \<le> length args then
+                        (let n = length xs; sb = map_of (zip xs (take n args)) in
+                         andB (s_args k \<Gamma> (take n args) (map (\<lambda>A. tsubst sb (tInstL ps us A)) As))
+                           (\<lambda>_. if length args = n then s_res C k \<Gamma> f (RIn sb ps us t) p
+                             else bindT (k (RWhnf False \<Gamma> (tApps (tsubst sb (tInstL ps us t)) (drop n args))))
+                               (\<lambda>s'. s_res C k \<Gamma> f (ROut s') p)))
+                      else failed
+                  | None \<Rightarrow> failed)
+              | None \<Rightarrow> failed)
+          | _ \<Rightarrow> failed)))
+    | RIn sb ps us u \<Rightarrow>
+        if p = [] then Some (PTm (tsubst sb (tInstL ps us u))) else
+        (case tview u of
+          VProj S i u1 \<Rightarrow> s_res C k \<Gamma> f (RIn sb ps us u1) ((S, i) # p)
+        | VFVar x \<Rightarrow> (case sb x of Some a \<Rightarrow> s_res C k \<Gamma> f (ROut a) p | None \<Rightarrow> failed)
+        | _ \<Rightarrow> (case p of
+            (S, i) # p' \<Rightarrow> (case tspine u of (h, bs) \<Rightarrow> (case tview h of
+                VConst c vs \<Rightarrow> (case s_struct C S of
+                    Some (c', np, nf) \<Rightarrow>
+                      if c = c' \<and> is_ctor C c \<and> length bs = np + nf \<and> i < nf then
+                        s_res C k \<Gamma> f (RIn sb ps us (bs ! (np + i))) p'
+                      else s_res C k \<Gamma> f (ROut (tsubst sb (tInstL ps us u))) p
+                  | None \<Rightarrow> s_res C k \<Gamma> f (ROut (tsubst sb (tInstL ps us u))) p)
+              | _ \<Rightarrow> s_res C k \<Gamma> f (ROut (tsubst sb (tInstL ps us u))) p))
+          | [] \<Rightarrow> failed)))"
+
+text \<open>
   Weak head normal form. If \<open>delta\<close>, definitions are unfolded. A step that cannot be justified
   (an argument that does not check) leaves the term as it is. An operation on literals is
   computed first, and then a rule of the head is tried (\<open>s_rule\<close>), also without \<open>delta\<close>: the
@@ -496,10 +668,26 @@ text \<open>
   literals or a rule is tried on what the head has become (an instance projection that turns
   into \<open>Nat.mod\<close>, say) before that constant is unfolded. Only when nothing else applies is the
   definition at the head of the application unfolded, one step.
+
+  An application whose head is a variable, a sort, or a constant with no operation on literals, no
+  rule and no reduction as a recursor is normal without unfolding definitions, and so are all its
+  partial applications: it is taken as it is (or its head unfolded), without normalising each of
+  its partial applications in turn.
 \<close>
+definition stuck_app :: "senv \<Rightarrow> tm \<Rightarrow> bool" where
+  "stuck_app C e = (case tview (fst (tspine e)) of
+      VConst c us \<Rightarrow> s_natop C c = None \<and> s_rule C c = None \<and>
+        c \<noteq> Name STR ''Nat.rec'' \<and> c \<noteq> Name STR ''Eq.rec''
+    | VFVar x \<Rightarrow> True
+    | VSort u \<Rightarrow> True
+    | _ \<Rightarrow> False)"
+
 definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_whnf C k delta \<Gamma> e = (case tview e of
-      VApp f a \<Rightarrow> Option.bind (s_natop_red C k \<Gamma> f a) (\<lambda>r0.
+      VApp f a \<Rightarrow> if stuck_app C e then
+          (if delta then (case tunfold C e of Some t \<Rightarrow> k (RWhnf delta \<Gamma> t) | None \<Rightarrow> Some (PTm e))
+           else Some (PTm e))
+        else Option.bind (s_natop_red C k \<Gamma> f a) (\<lambda>r0.
         (case r0 of
           PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
         | _ \<Rightarrow> Option.bind (s_rule_app C k \<Gamma> e) (\<lambda>r1.
@@ -519,9 +707,12 @@ definition s_whnf :: "senv \<Rightarrow> chk \<Rightarrow> bool \<Rightarrow> tc
                   (case tunfold C e of Some t \<Rightarrow> k (RWhnf delta \<Gamma> t) | None \<Rightarrow> Some (PTm e))
                 else Some (PTm e)))))))))
     | VLet A v b nd \<Rightarrow> k (RWhnf delta \<Gamma> (bopen b v))
-    | VProj S i s \<Rightarrow> bindT (k (RWhnf True \<Gamma> s)) (\<lambda>s'.
-        Option.bind (s_proj_red C k \<Gamma> S i s') (\<lambda>r.
-          (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tProj S i s')))))
+    | VProj S i s \<Rightarrow> Option.bind (s_res C k \<Gamma> lit_fuel (ROut s) [(S, i)]) (\<lambda>r0.
+        (case r0 of
+          PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t)
+        | _ \<Rightarrow> bindT (k (RWhnf True \<Gamma> s)) (\<lambda>s'.
+            Option.bind (s_proj_red C k \<Gamma> S i s') (\<lambda>r.
+              (case r of PTm t \<Rightarrow> k (RWhnf delta \<Gamma> t) | _ \<Rightarrow> Some (PTm (tProj S i s')))))))
     | VConst c us \<Rightarrow>
         (if delta then
            (case s_unf C c of
@@ -773,6 +964,25 @@ next
     by (cases "tview T") (auto intro!: partial_function_mono Cons)
 qed
 
+lemma s_args_mono [partial_function_mono]: "mono_option (\<lambda>k. s_args k \<Gamma> as Ts)"
+proof (induction as arbitrary: Ts)
+  case Nil
+  show ?case by (cases Ts) (simp_all add: partial_function_mono)
+next
+  case (Cons a as)
+  show ?case by (cases Ts) (auto intro!: partial_function_mono Cons)
+qed
+
+lemma s_res_mono [partial_function_mono]: "mono_option (\<lambda>k. s_res C k \<Gamma> f j p)"
+proof (induction f arbitrary: j p)
+  case 0
+  show ?case unfolding s_res.simps by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+next
+  case (Suc f)
+  note Suc.IH[partial_function_mono]
+  show ?case unfolding s_res.simps by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
+qed
+
 lemma s_infer_proj_mono [partial_function_mono]: "mono_option (\<lambda>k. s_infer_proj C k \<Gamma> S i s)"
   unfolding s_infer_proj_def by (tactic \<open>Partial_Function.mono_tac \<^context> 1\<close>)
 
@@ -884,5 +1094,13 @@ definition s_value_ok :: "senv \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> b
   "s_value_ok C v ty \<equiv> (case schk C (RInfer cnil v) of
       Some (PTm T) \<Rightarrow> T = ty \<or> schk C (RDefeq cnil T ty) = yes
     | _ \<Rightarrow> False)"
+
+text \<open>
+  A value, for recording it with its body (\<open>s_litdef\<close>): the structures nested in the body under
+  its \<open>\<lambda>\<close>-binders have well-typed spines, in the context of the variables for the binders.
+\<close>
+definition s_lit_ok :: "senv \<Rightarrow> tm \<Rightarrow> bool" where
+  "s_lit_ok C v \<equiv> (case tele cnil (tlams v) v of (\<Gamma>', xs) \<Rightarrow>
+     s_lit_nodes C (schk C) \<Gamma>' lit_fuel (zeta 64 (open_lams v (map tFVar xs))) = yes)"
 
 end

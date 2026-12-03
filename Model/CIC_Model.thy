@@ -496,6 +496,17 @@ definition natops_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
         (\<forall>m n. aapp (aapp (m_const M c []) (m_lit M (literal.Nat m))) (m_lit M (literal.Nat n)) =
            m_lit M (literal.Nat (nat_op opn m n))))"
 
+text \<open>What is recorded for definitions with their bodies.\<close>
+definition lits_ok :: "model \<Rightarrow> senv \<Rightarrow> bool" where
+  "lits_ok M C \<equiv>
+     (\<forall>D xs As t. s_litdef C D = Some (xs, As, t) \<longrightarrow>
+        distinct xs \<and> length As = length xs \<and>
+        (\<forall>ps v h \<sigma> \<rho>. s_defn C D = Some (ps, v, h) \<longrightarrow>
+           (\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M \<sigma> \<rho> (As ! j))) \<longrightarrow>
+           foldl aapp (sem M \<sigma> \<rho> v) (map \<rho> xs) = sem M \<sigma> \<rho> t) \<and>
+        (\<forall>\<sigma> \<rho> u. (\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M \<sigma> \<rho> (As ! j))) \<longrightarrow>
+           u \<in> lit_reach C t \<longrightarrow> node_ok C M \<sigma> \<rho> u))"
+
 lemma natops_ok_agree:
   assumes no: "natops_ok M C" and "s_natop C' = s_natop C" and "m_lit M' = m_lit M"
     and x: "\<And>x. s_const C x \<noteq> None \<Longrightarrow> m_const M' x = m_const M x \<and> s_const C' x \<noteq> None"
@@ -517,7 +528,7 @@ qed
 
 theorem smodel_base:
   assumes bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and pr: "projs_ok M C"
-    and no: "natops_ok M C"
+    and no: "natops_ok M C" and lo: "lits_ok M C"
   shows "smodel M C"
 proof
   fix w u A a b
@@ -608,6 +619,23 @@ next
     and p: "\<And>i. i < nf \<Longrightarrow> m_proj M S i v = m_proj M S i w"
   from pr[unfolded projs_ok_def, THEN conjunct2, THEN conjunct2, rule_format, OF a p]
   show "v = w" .
+next
+  fix D xs As t
+  assume "s_litdef C D = Some (xs, As, t)"
+  with lo show "distinct xs \<and> length As = length xs" unfolding lits_ok_def by blast
+next
+  fix D xs As t ps v h \<rho> \<sigma>
+  assume a: "s_litdef C D = Some (xs, As, t)" "s_defn C D = Some (ps, v, h)"
+    and r: "\<And>j. j < length xs \<Longrightarrow> \<rho> (xs ! j) \<in> elts (sem M \<sigma> \<rho> (As ! j))"
+  from lo a r show "foldl aapp (sem M \<sigma> \<rho> v) (map \<rho> xs) = sem M \<sigma> \<rho> t"
+    unfolding lits_ok_def by blast
+next
+  fix D xs As t \<rho> \<sigma> tn
+  assume a: "s_litdef C D = Some (xs, As, t)"
+    and r: "\<And>j. j < length xs \<Longrightarrow> \<rho> (xs ! j) \<in> elts (sem M \<sigma> \<rho> (As ! j))"
+    and u: "tn \<in> lit_reach C t"
+  from lo a r u show "node_ok C M \<sigma> \<rho> tn"
+    unfolding lits_ok_def by blast
 qed
 
 end

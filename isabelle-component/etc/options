@@ -5,5 +5,8 @@ section "Lean modules"
 option lean_skip_proofs : bool = false for build
   -- "load Lean modules without checking proofs: theorems by their statements, on an oracle"
 
+option lean_trust : bool = false for build
+  -- "load Lean modules without checking them at all: their plans (or all declarations), on an oracle"
+
 option lean_search : bool = false for build
   -- "search the Lean modules loaded with a plan again, and write the plans anew"

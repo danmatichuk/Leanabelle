@@ -1,5 +1,5 @@
 theory CIC_Module
-  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port CIC_PEmpty_Port Code_Senv_Wire
+  imports CIC_Axioms CIC_Wire CIC_Acc_Port CIC_Quot_Port CIC_PEmpty_Port Code_Senv_Wire Code_Venv CIC_Ctx_Code
   keywords "lean_plan" "lean_module" :: thy_load
 begin
 
@@ -41,7 +41,101 @@ definition accepted_stmts_w :: "wenv \<Rightarrow> wentry list \<Rightarrow> int
 
 lemmas [code] = senv_of_wenv_Senv
 
+text \<open>
+  The checks of a run on a compiled environment with versions (\<open>Code_Venv\<close>): every entry in the
+  view up to it (\<open>ok_seq\<close>), and for the search, which of the entries from \<open>a\<close> up to \<open>b\<close> check,
+  each in the view up to it.
+\<close>
+definition ok_seq_w :: "venv \<Rightarrow> integer \<Rightarrow> wentry list \<Rightarrow> wexpr list \<Rightarrow> bool" where
+  "ok_seq_w V i ws ps = ok_seq V i (map entry_of_w ws) (map tm_of_w ps)"
+
+definition ok_seq_stmts_w :: "venv \<Rightarrow> integer \<Rightarrow> wentry list \<Rightarrow> bool" where
+  "ok_seq_stmts_w V i ws = ok_seq_stmts V i (map entry_of_w ws)"
+
+lemma ok_seq_by_w: "ok_seq_w V i ws ps \<Longrightarrow> ok_seq V i (map entry_of_w ws) (map tm_of_w ps)"
+  by (simp add: ok_seq_w_def)
+
+lemma ok_seq_stmts_by_w: "ok_seq_stmts_w V i ws \<Longrightarrow> ok_seq_stmts V i (map entry_of_w ws)"
+  by (simp add: ok_seq_stmts_w_def)
+
+definition accepted_seq_w :: "venv \<Rightarrow> integer \<Rightarrow> wentry list \<Rightarrow> integer \<Rightarrow> integer \<Rightarrow> wexpr list \<Rightarrow> bool list" where
+  "accepted_seq_w V i ws a b ps = (let a' = nat_of_integer a; b' = nat_of_integer b in
+     accepted_seq V (i + a) (map entry_of_w (take (b' - a') (drop a' ws))) (map tm_of_w ps))"
+
+definition accepted_seq_stmts_w :: "venv \<Rightarrow> integer \<Rightarrow> wentry list \<Rightarrow> integer \<Rightarrow> integer \<Rightarrow> bool list" where
+  "accepted_seq_stmts_w V i ws a b = (let a' = nat_of_integer a; b' = nat_of_integer b in
+     accepted_seq_stmts V (i + a) (map entry_of_w (take (b' - a') (drop a' ws))))"
+
+text \<open>
+  Progress of a search. \<open>pmark\<close> is the identity; in code it also records the answer for each
+  candidate as it is found, for the thread that runs the evaluation (\<open>Lean_Progress\<close>). If an
+  evaluation is stopped (its time is up), the search knows which candidates it has answered
+  and which one it was at: the others are not checked again, and that one is tried on its own
+  (\<open>lean_module.ML\<close>).
+\<close>
+ML \<open>
+structure Lean_Progress =
+struct
+  val var : bool list Unsynchronized.ref Thread_Data.var = Thread_Data.var ();
+  fun mark b = (case Thread_Data.get var of SOME r => r := b :: ! r | NONE => ());
+  (*the result of f (), and the answers recorded while it ran, in order*)
+  fun recording f =
+    let val r = Unsynchronized.ref [] in
+      (Thread_Data.setmp var (SOME r) (Exn.result f) (), rev (! r))
+    end;
+end;
+\<close>
+
+definition pmark :: "bool \<Rightarrow> bool" where "pmark b = b"
+
+code_printing
+  constant pmark \<rightharpoonup> (SML) "(fn b => (Lean'_Progress.mark b; b))"
+
+lemma accepted_mark [code]:
+  "accepted C [] ps = []"
+  "accepted C (EItem i # es) ps =
+     (if pmark (ok_item C i) then True # accepted (ext_item C i) es ps else False # accepted C es ps)"
+  "accepted C (EThm d # es) (p # ps) =
+     (if pmark (ok_thm C d p) then True # accepted (ext_ax C d) es ps else False # accepted C es ps)"
+  "accepted C (EThm d # es) [] = (if pmark False then [] else False # accepted C es [])"
+  "accepted C (ERule R n c np E # es) ps =
+     (if pmark (s_const C E \<noteq> None) then True # accepted (ext_rule C R n c np E) es ps
+      else False # accepted C es ps)"
+  by (auto simp: pmark_def split: option.splits)
+
+lemma accepted_stmts_mark [code]:
+  "accepted_stmts C [] = []"
+  "accepted_stmts C (EItem i # es) =
+     (if pmark (ok_item C i) then True # accepted_stmts (ext_item C i) es
+      else False # accepted_stmts C es)"
+  "accepted_stmts C (EThm d # es) =
+     (if pmark (ok_ax C d \<and> s_prop_ok C (snd (snd d))) then True # accepted_stmts (ext_ax C d) es
+      else False # accepted_stmts C es)"
+  "accepted_stmts C (ERule R n c np E # es) =
+     (if pmark (s_const C E \<noteq> None) then True # accepted_stmts (ext_rule C R n c np E) es
+      else False # accepted_stmts C es)"
+  by (auto simp: pmark_def split: option.splits)
+
+lemma accepted_seq_mark [code]:
+  "accepted_seq V i [] ps = []"
+  "accepted_seq V i (EItem it # es) ps = pmark (ok_item (senv_upto V i) it) # accepted_seq V (i + 1) es ps"
+  "accepted_seq V i (EThm d # es) (p # ps) = pmark (ok_thm (senv_upto V i) d p) # accepted_seq V (i + 1) es ps"
+  "accepted_seq V i (EThm d # es) [] = pmark False # accepted_seq V (i + 1) es []"
+  "accepted_seq V i (ERule R n c np E # es) ps =
+     pmark (s_const (senv_upto V i) E \<noteq> None) # accepted_seq V (i + 1) es ps"
+  by (simp_all add: pmark_def)
+
+lemma accepted_seq_stmts_mark [code]:
+  "accepted_seq_stmts V i [] = []"
+  "accepted_seq_stmts V i (EItem it # es) = pmark (ok_item (senv_upto V i) it) # accepted_seq_stmts V (i + 1) es"
+  "accepted_seq_stmts V i (EThm d # es) =
+     pmark (ok_ax (senv_upto V i) d \<and> s_prop_ok (senv_upto V i) (snd (snd d))) # accepted_seq_stmts V (i + 1) es"
+  "accepted_seq_stmts V i (ERule R n c np E # es) =
+     pmark (s_const (senv_upto V i) E \<noteq> None) # accepted_seq_stmts V (i + 1) es"
+  by (simp_all add: pmark_def)
+
 code_reflect Lean_Checker functions ok_entries_w ok_stmts_w accepted_w accepted_stmts_w
+  ok_seq_w ok_seq_stmts_w accepted_seq_w accepted_seq_stmts_w
 
 text \<open>
   Evaluations call these through \<open>Lean_Checker\<close>. Without their code equations the code
@@ -49,7 +143,8 @@ text \<open>
 \<close>
 setup \<open>fold Code.declare_unimplemented_global
   [\<^const_name>\<open>ok_entries_w\<close>, \<^const_name>\<open>ok_stmts_w\<close>, \<^const_name>\<open>accepted_w\<close>,
-   \<^const_name>\<open>accepted_stmts_w\<close>]\<close>
+   \<^const_name>\<open>accepted_stmts_w\<close>, \<^const_name>\<open>ok_seq_w\<close>, \<^const_name>\<open>ok_seq_stmts_w\<close>,
+   \<^const_name>\<open>accepted_seq_w\<close>, \<^const_name>\<open>accepted_seq_stmts_w\<close>]\<close>
 
 text \<open>
   The declarations of a module, and the proofs, as the loader read them: by a key, without a
@@ -116,7 +211,7 @@ lemma wenv_acc:
    wenv_ok (foldl wenv_ext W (acc_wires a b c d)) \<and>
    ext_acc E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) =
      senv_of_wenv (foldl wenv_ext W (acc_wires a b c d))"
-  using wenv_exts[of W E "acc_wires a b c d"] by (simp add: acc_wires_def ext_acc_def)
+  using wenv_exts[of W E "acc_wires a b c d"] by (simp add: acc_wires_def ext_acc_def integer_of_nat_eq_of_nat)
 
 text \<open>The entries that \<open>ext_quot\<close> adds, for a compiled base.\<close>
 definition quot_wires :: "wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wexpr \<Rightarrow> wentry list" where
@@ -131,7 +226,7 @@ lemma wenv_quot:
    wenv_ok (foldl wenv_ext W (quot_wires a b c d e f)) \<and>
    ext_quot E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) (tm_of_w e) (tm_of_w f) =
      senv_of_wenv (foldl wenv_ext W (quot_wires a b c d e f))"
-  using wenv_exts[of W E "quot_wires a b c d e f"] by (simp add: quot_wires_def ext_quot_def)
+  using wenv_exts[of W E "quot_wires a b c d e f"] by (simp add: quot_wires_def ext_quot_def integer_of_nat_eq_of_nat)
 
 text \<open>The entries that \<open>ext_pempty\<close> adds.\<close>
 definition pempty_wires :: "wexpr \<Rightarrow> wexpr \<Rightarrow> wentry list" where
@@ -142,7 +237,22 @@ lemma wenv_pempty:
   "wenv_ok W \<Longrightarrow> E = senv_of_wenv W \<Longrightarrow>
    wenv_ok (foldl wenv_ext W (pempty_wires a b)) \<and>
    ext_pempty E (tm_of_w a) (tm_of_w b) = senv_of_wenv (foldl wenv_ext W (pempty_wires a b))"
-  using wenv_exts[of W E "pempty_wires a b"] by (simp add: pempty_wires_def ext_pempty_def)
+  using wenv_exts[of W E "pempty_wires a b"] by (simp add: pempty_wires_def ext_pempty_def integer_of_nat_eq_of_nat)
+
+text \<open>The same for a compiled environment with versions.\<close>
+lemma veq_acc:
+  "veq V i E \<Longrightarrow> veq (vexts V i (acc_wires a b c d)) (i + 4)
+     (ext_acc E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d))"
+  using veq_exts[of V i E "acc_wires a b c d"] by (simp add: acc_wires_def ext_acc_def integer_of_nat_eq_of_nat)
+
+lemma veq_quot:
+  "veq V i E \<Longrightarrow> veq (vexts V i (quot_wires a b c d e f)) (i + 6)
+     (ext_quot E (tm_of_w a) (tm_of_w b) (tm_of_w c) (tm_of_w d) (tm_of_w e) (tm_of_w f))"
+  using veq_exts[of V i E "quot_wires a b c d e f"] by (simp add: quot_wires_def ext_quot_def integer_of_nat_eq_of_nat)
+
+lemma veq_pempty:
+  "veq V i E \<Longrightarrow> veq (vexts V i (pempty_wires a b)) (i + 2) (ext_pempty E (tm_of_w a) (tm_of_w b))"
+  using veq_exts[of V i E "pempty_wires a b"] by (simp add: pempty_wires_def ext_pempty_def integer_of_nat_eq_of_nat)
 
 text \<open>
   For finding out why a declaration is not accepted (\<open>Lean_Module.diagnose\<close>): the path to a

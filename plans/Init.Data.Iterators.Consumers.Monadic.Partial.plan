@@ -1,0 +1,16 @@
+Std.IterM.Partial
+Std.IterM.Partial.rec
+Std.IterM.Partial._sizeOf_1
+Std.IterM.Partial._sizeOf_inst
+Std.IterM.Partial.casesOn
+Std.IterM.Partial.ctorIdx
+Std.IterM.Partial.it
+Std.IterM.Partial.mk._flat_ctor
+Std.IterM.Partial.noConfusionType
+Std.IterM.Partial.noConfusion
+Std.IterM.Partial.mk.noConfusion
+Std.IterM.Partial.mk.inj
+Std.IterM.Partial.mk.injEq
+Std.IterM.Partial.mk.sizeOf_spec
+Std.IterM.Partial.recOn
+Std.IterM.allowNontermination

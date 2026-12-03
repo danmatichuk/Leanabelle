@@ -35,7 +35,8 @@ type_synonym ddecl = "name \<times> name list \<times> tm \<times> tm \<times> n
 definition ext1 :: "senv \<Rightarrow> ddecl \<Rightarrow> senv" where
   "ext1 C d = (case d of (c, ps, ty, v, h) \<Rightarrow>
      C\<lparr>s_const := (s_const C)(c \<mapsto> (ps, ty)),
-       s_defn := (case h of Some n \<Rightarrow> (s_defn C)(c \<mapsto> (ps, v, n)) | None \<Rightarrow> s_defn C)\<rparr>)"
+       s_defn := (case h of Some n \<Rightarrow> (s_defn C)(c \<mapsto> (ps, v, n)) | None \<Rightarrow> s_defn C),
+       s_litdef := (s_litdef C)(c := None)\<rparr>)"
 
 definition add1 :: "model \<Rightarrow> ddecl \<Rightarrow> model" where
   "add1 M d = (case d of (c, ps, ty, v, h) \<Rightarrow>
@@ -71,12 +72,201 @@ definition closed_env :: "senv \<Rightarrow> bool" where
         s_const C S \<noteq> None \<and>
         (\<forall>ps cty. s_const C ctor = Some (ps, cty) \<longrightarrow> tele_closed C (Rep_tm cty) (np + nf)))"
 
+text \<open>
+  What is recorded for definitions with their bodies (\<open>s_litdef\<close>) is for declared definitions,
+  and the body and the types of the parameters mention only declared constants.
+\<close>
+definition lits_closed :: "senv \<Rightarrow> bool" where
+  "lits_closed C \<equiv>
+     (\<forall>D xs As t. s_litdef C D = Some (xs, As, t) \<longrightarrow>
+        s_defn C D \<noteq> None \<and>
+        (\<forall>u \<in> list.set (t # As). \<forall>x \<in> list.set (tconsts u). s_const C x \<noteq> None))"
+
 definition inv :: "model \<Rightarrow> senv \<Rightarrow> bool" where
   "inv M C \<equiv> base_vals M \<and> base_env C \<and> defs_ok M C \<and> closed_env C \<and> structs_ok M C \<and>
-     natops_ok M C"
+     natops_ok M C \<and> lits_closed C \<and> lits_ok M C"
 
 lemma inv_smodel: "inv M C \<Longrightarrow> smodel M C"
   unfolding inv_def by (blast intro: smodel_base structs_projs)
+
+lemma lits_closed_mono:
+  assumes "lits_closed C" "s_litdef C' = s_litdef C"
+    "\<And>x. s_defn C x \<noteq> None \<Longrightarrow> s_defn C' x \<noteq> None"
+    "\<And>x. s_const C x \<noteq> None \<Longrightarrow> s_const C' x \<noteq> None"
+  shows "lits_closed C'"
+  using assms unfolding lits_closed_def by (metis (no_types, lifting))
+
+lemma mkApps_consts: "econsts (mkApps h bs) = econsts h @ concat (map econsts bs)"
+  by (induction bs arbitrary: h) simp_all
+
+lemma tconsts_tApps: "list.set (tconsts (tApps h bs)) = list.set (tconsts h) \<union> (\<Union>b \<in> list.set bs. list.set (tconsts b))"
+  by transfer (auto simp: mkApps_consts)
+
+lemma tconsts_tProj: "tconsts (tProj S i u) = tconsts u"
+  by transfer simp
+
+lemma tconsts_tConst: "tconsts (tConst c vs) = [c]"
+  by transfer simp
+
+text \<open>The parts of a recorded body mention only constants of the body.\<close>
+lemma reach_consts: "u \<in> lit_reach C t \<Longrightarrow> list.set (tconsts u) \<subseteq> list.set (tconsts t)"
+proof (induction rule: lit_reach.induct)
+  case (proj u S i u1)
+  with tview_eqs(9)[OF proj.hyps(2)] show ?case by (simp add: tconsts_tProj)
+next
+  case (arg u h bs c vs b)
+  from tspine_eq[OF arg.hyps(2)] arg.hyps(5) arg.IH show ?case by (auto simp: tconsts_tApps)
+qed simp
+
+lemma reach_head:
+  "u \<in> lit_reach C t \<Longrightarrow> tspine u = (h, bs) \<Longrightarrow> tview h = VConst c vs \<Longrightarrow> c \<in> list.set (tconsts t)"
+  using reach_consts[of u C t] tspine_eq[of u h bs] tview_eqs(3)[of h c vs]
+  by (auto simp: tconsts_tApps tconsts_tConst)
+
+lemma reach_mono:
+  assumes "u \<in> lit_reach C t" and "\<And>c. c \<in> list.set (tconsts t) \<Longrightarrow> is_ctor C c \<Longrightarrow> is_ctor C' c"
+  shows "u \<in> lit_reach C' t"
+  using assms(1)
+proof (induction rule: lit_reach.induct)
+  case root
+  show ?case by (rule lit_reach.root)
+next
+  case (proj u S i u1)
+  from lit_reach.proj[OF proj.IH proj.hyps(2)] show ?case .
+next
+  case (arg u h bs c vs b)
+  from assms(2)[OF reach_head[OF arg.hyps(1,2,3)] arg.hyps(4)]
+  have "is_ctor C' c" .
+  from lit_reach.arg[OF arg.IH arg.hyps(2,3) this arg.hyps(5)] show ?case .
+qed
+
+lemma is_ctor_cong:
+  assumes "s_const C' = s_const C" "s_struct C' = s_struct C"
+  shows "is_ctor C' = is_ctor C"
+proof
+  fix c show "is_ctor C' c = is_ctor C c" unfolding is_ctor_def assms ..
+qed
+
+lemma lit_reach_cong: "is_ctor C' = is_ctor C \<Longrightarrow> lit_reach C' = lit_reach C"
+proof (intro HOL.ext set_eqI iffI)
+  fix t u assume ic: "is_ctor C' = is_ctor C"
+  show "u \<in> lit_reach C' t \<Longrightarrow> u \<in> lit_reach C t" by (erule reach_mono) (simp add: ic)
+  show "u \<in> lit_reach C t \<Longrightarrow> u \<in> lit_reach C' t" by (erule reach_mono) (simp add: ic)
+qed
+
+lemma node_ok_cong:
+  assumes "is_ctor C' = is_ctor C" "s_struct C' = s_struct C"
+  shows "node_ok C' = node_ok C"
+proof (intro HOL.ext)
+  fix M \<sigma> \<rho> u show "node_ok C' M \<sigma> \<rho> u = node_ok C M \<sigma> \<rho> u" unfolding node_ok_def assms ..
+qed
+
+text \<open>What is recorded carries over to a model that agrees on what is declared.\<close>
+lemma lits_ok_agree:
+  assumes lo: "lits_ok M C" and lc: "lits_closed C" and cl: "closed_env C"
+    and pr: "m_proj M' = m_proj M" and lit: "m_lit M' = m_lit M"
+    and mc: "\<And>x. s_const C x \<noteq> None \<Longrightarrow> m_const M' x = m_const M x"
+    and sl: "s_litdef C' = s_litdef C"
+    and sd: "\<And>x. s_defn C x \<noteq> None \<Longrightarrow> s_defn C' x = s_defn C x"
+    and st: "\<And>S c np nf. s_struct C' S = Some (c, np, nf) \<Longrightarrow> s_const C c \<noteq> None \<Longrightarrow>
+      s_struct C S = Some (c, np, nf)"
+    and sc: "\<And>x. s_const C x \<noteq> None \<Longrightarrow> s_const C' x = s_const C x"
+    and st2: "\<And>S y. s_struct C S = Some y \<Longrightarrow> s_struct C' S = Some y"
+  shows "lits_ok M' C'"
+proof -
+  have same: "sem M' \<sigma> \<rho> t = sem M \<sigma> \<rho> t"
+    if "\<And>x. x \<in> list.set (tconsts t) \<Longrightarrow> s_const C x \<noteq> None" for \<sigma> \<rho> t
+    by (rule sem_cong1) (use that mc pr lit in auto)
+  have ic: "is_ctor C' c = is_ctor C c" if dc: "s_const C c \<noteq> None" for c
+  proof
+    assume "is_ctor C' c"
+    then obtain ps cty S np nf where ct: "s_const C' c = Some (ps, cty)" and rh: "tres_head cty = Some S"
+      and s': "s_struct C' S = Some (c, np, nf)"
+      by (auto simp: is_ctor_def split: option.splits)
+    from st[OF s' dc] sc[OF dc] ct rh show "is_ctor C c"
+      unfolding is_ctor_def by (cases "s_const C c") auto
+  next
+    assume "is_ctor C c"
+    then obtain ps cty S np nf where ct: "s_const C c = Some (ps, cty)" and rh: "tres_head cty = Some S"
+      and s0: "s_struct C S = Some (c, np, nf)"
+      by (auto simp: is_ctor_def split: option.splits)
+    from st2[OF s0] sc[OF dc] ct rh show "is_ctor C' c" by (simp add: is_ctor_def)
+  qed
+  show ?thesis
+    unfolding lits_ok_def
+  proof (intro allI impI)
+    fix D xs As t
+    assume l': "s_litdef C' D = Some (xs, As, t)"
+    with sl have l: "s_litdef C D = Some (xs, As, t)" by simp
+    from lo l have d0: "distinct xs" "length As = length xs" unfolding lits_ok_def by blast+
+    from lc l have dD: "s_defn C D \<noteq> None"
+      and ct: "\<And>u x. u \<in> list.set (t # As) \<Longrightarrow> x \<in> list.set (tconsts u) \<Longrightarrow> s_const C x \<noteq> None"
+      unfolding lits_closed_def by blast+
+    have cT: "\<And>x. x \<in> list.set (tconsts t) \<Longrightarrow> s_const C x \<noteq> None" using ct[of t] by auto
+    have icT: "is_ctor C' c = is_ctor C c" if "c \<in> list.set (tconsts t)" for c
+      using ic cT[OF that] by blast
+    have reach: "lit_reach C' t = lit_reach C t"
+      using reach_mono[of _ C t C'] reach_mono[of _ C' t C] icT by blast
+    have sA: "sem M' \<sigma> \<rho> (As ! j) = sem M \<sigma> \<rho> (As ! j)" if "j < length xs" for \<sigma> \<rho> j
+    proof (rule same)
+      fix x assume "x \<in> list.set (tconsts (As ! j))"
+      moreover from that \<open>length As = length xs\<close> have "As ! j \<in> list.set (t # As)" by simp
+      ultimately show "s_const C x \<noteq> None" by (rule ct[rotated])
+    qed
+    have F1: "\<forall>ps v h \<sigma> \<rho>. s_defn C' D = Some (ps, v, h) \<longrightarrow>
+        (\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M' \<sigma> \<rho> (As ! j))) \<longrightarrow>
+        foldl aapp (sem M' \<sigma> \<rho> v) (map \<rho> xs) = sem M' \<sigma> \<rho> t"
+    proof (intro allI impI)
+      fix ps v h \<sigma> \<rho>
+      assume d': "s_defn C' D = Some (ps, v, h)"
+        and r: "\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M' \<sigma> \<rho> (As ! j))"
+      from d' sd[OF dD] have d: "s_defn C D = Some (ps, v, h)" by simp
+      from cl d have cv: "\<And>x. x \<in> list.set (tconsts v) \<Longrightarrow> s_const C x \<noteq> None"
+        unfolding closed_env_def by blast
+      from r sA have r0: "\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M \<sigma> \<rho> (As ! j))" by simp
+      from lo l d r0 have "foldl aapp (sem M \<sigma> \<rho> v) (map \<rho> xs) = sem M \<sigma> \<rho> t"
+        unfolding lits_ok_def by blast
+      then show "foldl aapp (sem M' \<sigma> \<rho> v) (map \<rho> xs) = sem M' \<sigma> \<rho> t"
+        using same[OF cv] same[OF cT] by simp
+    qed
+    have F2: "\<forall>\<sigma> \<rho> u. (\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M' \<sigma> \<rho> (As ! j))) \<longrightarrow>
+        u \<in> lit_reach C' t \<longrightarrow> node_ok C' M' \<sigma> \<rho> u"
+    proof (intro allI impI)
+      fix \<sigma> \<rho> u
+      assume r: "\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M' \<sigma> \<rho> (As ! j))"
+        and u': "u \<in> lit_reach C' t"
+      from u' reach have u: "u \<in> lit_reach C t" by simp
+      from r sA have r0: "\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M \<sigma> \<rho> (As ! j))" by simp
+      from lo l r0 u have n: "node_ok C M \<sigma> \<rho> u" unfolding lits_ok_def by blast
+      have cu: "\<And>x. x \<in> list.set (tconsts u) \<Longrightarrow> s_const C x \<noteq> None"
+        using reach_consts[OF u] cT by blast
+      show "node_ok C' M' \<sigma> \<rho> u"
+        unfolding node_ok_def
+      proof (intro allI impI)
+        fix h bs c vs S np nf i
+        assume sp: "tspine u = (h, bs)" and h: "tview h = VConst c vs" and ic': "is_ctor C' c"
+          and s': "s_struct C' S = Some (c, np, nf)" and las: "length bs = np + nf" and i: "i < nf"
+        from reach_head[OF u sp h] have ct': "c \<in> list.set (tconsts t)" .
+        with icT ic' have icc: "is_ctor C c" by simp
+        from st[OF s' cT[OF ct']] have s0: "s_struct C S = Some (c, np, nf)" .
+        from n sp h icc s0 las i
+        have e: "m_proj M S i (sem M \<sigma> \<rho> u) = sem M \<sigma> \<rho> (bs ! (np + i))" by (simp add: node_ok_def)
+        have "bs ! (np + i) \<in> list.set bs" using las i by simp
+        from lit_reach.arg[OF u sp h icc this] have "bs ! (np + i) \<in> lit_reach C t" .
+        then have cb: "\<And>x. x \<in> list.set (tconsts (bs ! (np + i))) \<Longrightarrow> s_const C x \<noteq> None"
+          using reach_consts cT by blast
+        from e same[OF cu] same[OF cb] pr
+        show "m_proj M' S i (sem M' \<sigma> \<rho> u) = sem M' \<sigma> \<rho> (bs ! (np + i))" by simp
+      qed
+    qed
+    from d0 F1 F2 show "distinct xs \<and> length As = length xs \<and>
+        (\<forall>ps v h \<sigma> \<rho>. s_defn C' D = Some (ps, v, h) \<longrightarrow>
+           (\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M' \<sigma> \<rho> (As ! j))) \<longrightarrow>
+           foldl aapp (sem M' \<sigma> \<rho> v) (map \<rho> xs) = sem M' \<sigma> \<rho> t) \<and>
+        (\<forall>\<sigma> \<rho> u. (\<forall>j < length xs. \<rho> (xs ! j) \<in> elts (sem M' \<sigma> \<rho> (As ! j))) \<longrightarrow>
+           u \<in> lit_reach C' t \<longrightarrow> node_ok C' M' \<sigma> \<rho> u)" by blast
+  qed
+qed
 
 text \<open>Models that agree on the constants of a telescope agree on it.\<close>
 lemma tele_agree:
@@ -339,7 +529,25 @@ proof -
   have no': "natops_ok ?M ?C"
     by (rule natops_ok_agree[OF no])
       (use new in \<open>auto simp: add1_def ext1_def split: option.splits\<close>)
-  from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
+  from inv have lc: "lits_closed C" and lo: "lits_ok M C" by (simp_all add: inv_def)
+  have dnc: "x \<noteq> c" if "s_defn C x \<noteq> None" for x
+    using that cl new unfolding closed_env_def by fastforce
+  have "s_litdef C c = None"
+  proof (rule ccontr)
+    assume "s_litdef C c \<noteq> None"
+    with lc have "s_defn C c \<noteq> None" unfolding lits_closed_def by fastforce
+    with dnc show False by blast
+  qed
+  then have sl: "s_litdef ?C = s_litdef C" by (auto simp: ext1_def)
+  have lc': "lits_closed ?C"
+    by (rule lits_closed_mono[OF lc sl]) (use dnc sd dm in \<open>auto simp: ext1_def\<close>)
+  have lo': "lits_ok ?M ?C"
+  proof (rule lits_ok_agree[OF lo lc cl _ _ _ sl])
+    fix x assume "s_const C x \<noteq> None"
+    with new have "x \<noteq> c" by auto
+    then show "m_const ?M x = m_const M x" by (rule mc)
+  qed (use dnc sd new in \<open>auto simp: add1_def ext1_def\<close>)
+  from bv' be' d' cl' so' no' lc' lo' show ?thesis by (simp add: inv_def)
 qed
 
 section \<open>Adding a list of declarations\<close>

@@ -1,0 +1,8 @@
+_private.Init.Data.Int.Bitwise.Basic.0.Int.not.match_1
+Int.not
+Int.instComplement
+Int.shiftRight.match_1
+Int.shiftLeft
+Int.instHShiftLeftNat
+Int.shiftRight
+Int.instHShiftRightNat

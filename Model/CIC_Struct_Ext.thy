@@ -613,24 +613,111 @@ proof -
   qed
   have no': "natops_ok ?M ?C"
     by (rule natops_ok_agree[OF no]) (use newS newc in \<open>auto simp: add_struct_def ext_struct_def\<close>)
-  from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
+  from inv have lc: "lits_closed C" and lo: "lits_ok M C" by (simp_all add: inv_def)
+  have nsS: "s_struct C S = None"
+    using cl newS unfolding closed_env_def by (cases "s_struct C S") fastforce+
+  have lc': "lits_closed ?C"
+    by (rule lits_closed_mono[OF lc]) (use dm sd in \<open>auto simp: ext_struct_def\<close>)
+  have lo': "lits_ok ?M ?C"
+    by (rule lits_ok_agree[OF lo lc cl mpl(1) mpl(2) mc])
+      (use newc newS nsS in \<open>auto simp: ext_struct_def sd split: if_splits\<close>)
+  from bv' be' d' cl' so' no' lc' lo' show ?thesis by (simp add: inv_def)
+qed
+
+section \<open>Definitions that are structures built from their parameters\<close>
+
+text \<open>
+  Recording what \<open>lit_data\<close> finds for a definition (\<open>s_litdef\<close>), once the constructor
+  application under its parameters is checked (\<open>s_lit_ok\<close>), with the constants it mentions
+  declared.
+\<close>
+definition lit_entry :: "senv \<Rightarrow> name \<Rightarrow> (fvarId list \<times> tm list \<times> tm) option" where
+  "lit_entry C D = (case s_defn C D of Some (ps, v, h) \<Rightarrow> lit_data v | None \<Rightarrow> None)"
+
+definition ext_lit :: "senv \<Rightarrow> name \<Rightarrow> senv" where
+  "ext_lit C D = C\<lparr>s_litdef := (s_litdef C)(D := lit_entry C D)\<rparr>"
+
+definition ok_lit :: "senv \<Rightarrow> name \<Rightarrow> bool" where
+  "ok_lit C D = (case s_defn C D of
+      Some (ps, v, h) \<Rightarrow> (case lit_data v of
+          Some (xs, As, t) \<Rightarrow>
+            list_all (\<lambda>u. list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts u)) (t # As) \<and> s_lit_ok C v
+        | None \<Rightarrow> False)
+    | None \<Rightarrow> False)"
+
+theorem inv_lit:
+  assumes inv: "inv M C" and ok: "ok_lit C D"
+  shows "inv M (ext_lit C D)"
+proof -
+  let ?C = "ext_lit C D"
+  from inv have bv: "base_vals M" and be: "base_env C" and d: "defs_ok M C" and cl: "closed_env C"
+    and so: "structs_ok M C" and no: "natops_ok M C" and lc: "lits_closed C" and lo: "lits_ok M C"
+    by (simp_all add: inv_def)
+  from inv have sm: "smodel M C" by (rule inv_smodel)
+  from ok obtain ps v h xs As t where df: "s_defn C D = Some (ps, v, h)"
+    and ld: "lit_data v = Some (xs, As, t)"
+    and ct: "\<forall>u \<in> list.set (t # As). \<forall>x \<in> list.set (tconsts u). s_const C x \<noteq> None"
+    and lok: "s_lit_ok C v"
+    by (auto simp: ok_lit_def list_all_iff split: option.splits)
+  have le: "lit_entry C D = Some (xs, As, t)" by (simp add: lit_entry_def df ld)
+  have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
+    "s_natop ?C = s_natop C" "s_rule ?C = s_rule C"
+    by (simp_all add: ext_lit_def)
+  have sl: "s_litdef ?C = (s_litdef C)(D := Some (xs, As, t))"
+    by (simp add: ext_lit_def le)
+  have ic: "is_ctor ?C = is_ctor C" by (rule is_ctor_cong) (simp_all add: sc)
+  have reach: "lit_reach ?C = lit_reach C" by (rule lit_reach_cong[OF ic])
+  have nok: "node_ok ?C = node_ok C" by (rule node_ok_cong[OF ic sc(3)])
+  from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
+  moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
+  moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
+  moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
+  moreover from no have "natops_ok M ?C" by (simp add: natops_ok_def sc)
+  moreover from lc df ct have "lits_closed ?C" by (auto simp: lits_closed_def sc sl)
+  moreover have "lits_ok M ?C"
+    unfolding lits_ok_def sc sl reach nok
+  proof (intro allI impI)
+    fix D' xs' As' t'
+    assume a: "((s_litdef C)(D := Some (xs, As, t))) D' = Some (xs', As', t')"
+    show "distinct xs' \<and> length As' = length xs' \<and>
+      (\<forall>ps v h \<sigma> \<rho>. s_defn C D' = Some (ps, v, h) \<longrightarrow>
+         (\<forall>j < length xs'. \<rho> (xs' ! j) \<in> elts (sem M \<sigma> \<rho> (As' ! j))) \<longrightarrow>
+         foldl aapp (sem M \<sigma> \<rho> v) (map \<rho> xs') = sem M \<sigma> \<rho> t') \<and>
+      (\<forall>\<sigma> \<rho> u. (\<forall>j < length xs'. \<rho> (xs' ! j) \<in> elts (sem M \<sigma> \<rho> (As' ! j))) \<longrightarrow>
+         u \<in> lit_reach C t' \<longrightarrow> node_ok C M \<sigma> \<rho> u)"
+    proof (cases "D' = D")
+      case True
+      with a have eq: "xs' = xs" "As' = As" "t' = t" by simp_all
+      show ?thesis
+        unfolding eq True
+        using smodel.s_lit_ok_sound[OF sm lok ld] df by auto
+    next
+      case False
+      with a have "s_litdef C D' = Some (xs', As', t')" by simp
+      with lo show ?thesis unfolding lits_ok_def by blast
+    qed
+  qed
+  ultimately show ?thesis using bv by (simp add: inv_def)
 qed
 
 section \<open>Lists of definitions and structures\<close>
 
-datatype item = Def ddecl | Struct sdecl
+datatype item = Def ddecl | Struct sdecl | LitDef name
 
 primrec ext_item :: "senv \<Rightarrow> item \<Rightarrow> senv" where
   "ext_item C (Def d) = ext1 C d"
 | "ext_item C (Struct d) = ext_struct C d"
+| "ext_item C (LitDef D) = ext_lit C D"
 
 primrec add_item :: "model \<Rightarrow> item \<Rightarrow> model" where
   "add_item M (Def d) = add1 M d"
 | "add_item M (Struct d) = add_struct M d"
+| "add_item M (LitDef D) = M"
 
 primrec ok_item :: "senv \<Rightarrow> item \<Rightarrow> bool" where
   "ok_item C (Def d) = ok1 C d"
 | "ok_item C (Struct d) = ok_struct C d"
+| "ok_item C (LitDef D) = ok_lit C D"
 
 primrec ok_items :: "senv \<Rightarrow> item list \<Rightarrow> bool" where
   "ok_items C [] = True"
@@ -649,6 +736,9 @@ proof (induction "is" arbitrary: M C)
     case (Struct d)
     obtain S ctor ps tyS cty np nf where d: "d = (S, ctor, ps, tyS, cty, np, nf)" by (cases d)
     from Cons.prems inv_struct[of M C S ctor ps tyS cty np nf] show ?thesis by (simp add: Struct d)
+  next
+    case (LitDef D)
+    from Cons.prems inv_lit[of M C D] show ?thesis by (simp add: LitDef)
   qed
   with Cons show ?case by simp
 qed simp
@@ -803,7 +893,12 @@ proof -
   qed (simp_all add: add_val_def ext_ax_def)
   have no': "natops_ok ?M ?C"
     by (rule natops_ok_agree[OF no]) (use new in \<open>auto simp: add_val_def ext_ax_def\<close>)
-  from bv' be' d' cl' so' no' show ?thesis by (simp add: inv_def)
+  from inv have lc: "lits_closed C" and lo: "lits_ok M C" by (simp_all add: inv_def)
+  have lc': "lits_closed ?C"
+    by (rule lits_closed_mono[OF lc]) (use dm sd in \<open>auto simp: ext_ax_def\<close>)
+  have lo': "lits_ok ?M ?C"
+    by (rule lits_ok_agree[OF lo lc cl _ _ mc]) (use new in \<open>auto simp: add_val_def ext_ax_def\<close>)
+  from bv' be' d' cl' so' no' lc' lo' show ?thesis by (simp add: inv_def)
 
 
 qed
@@ -842,13 +937,17 @@ proof -
     and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
   have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
+    "s_litdef ?C = s_litdef C"
     by (simp_all add: ext_natop_def)
+  have icg: "is_ctor ?C = is_ctor C" by (rule is_ctor_cong) (simp_all add: sc)
+  from inv have "lits_closed ?C" "lits_ok M ?C"
+    by (simp_all add: inv_def lits_closed_def lits_ok_def sc lit_reach_cong[OF icg] node_ok_cong[OF icg sc(3)])
   from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
   moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
   moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
   moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
   moreover from no dc op have "natops_ok M ?C" by (auto simp: natops_ok_def ext_natop_def)
-  ultimately show ?thesis using bv by (simp add: inv_def)
+  ultimately show ?thesis using bv \<open>lits_closed ?C\<close> \<open>lits_ok M ?C\<close> by (simp add: inv_def)
 qed
 
 text \<open>
@@ -864,13 +963,17 @@ proof -
     and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
   have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
+    "s_litdef ?C = s_litdef C"
     by (simp_all add: ext_natop_def)
+  have icg: "is_ctor ?C = is_ctor C" by (rule is_ctor_cong) (simp_all add: sc)
+  from inv have "lits_closed ?C" "lits_ok M ?C"
+    by (simp_all add: inv_def lits_closed_def lits_ok_def sc lit_reach_cong[OF icg] node_ok_cong[OF icg sc(3)])
   from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
   moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
   moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
   moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
   moreover from no have "natops_ok M ?C" by (auto simp: natops_ok_def ext_natop_def)
-  ultimately show ?thesis using bv by (simp add: inv_def)
+  ultimately show ?thesis using bv \<open>lits_closed ?C\<close> \<open>lits_ok M ?C\<close> by (simp add: inv_def)
 qed
 
 section \<open>Rules by equations\<close>
@@ -894,14 +997,17 @@ proof -
     and so: "structs_ok M C" and no: "natops_ok M C"
     by (simp_all add: inv_def)
   have sc: "s_const ?C = s_const C" "s_defn ?C = s_defn C" "s_struct ?C = s_struct C"
-    "s_natop ?C = s_natop C"
+    "s_natop ?C = s_natop C" "s_litdef ?C = s_litdef C"
     by (simp_all add: ext_rule_def)
+  have icg: "is_ctor ?C = is_ctor C" by (rule is_ctor_cong) (simp_all add: sc)
+  from inv have "lits_closed ?C" "lits_ok M ?C"
+    by (simp_all add: inv_def lits_closed_def lits_ok_def sc lit_reach_cong[OF icg] node_ok_cong[OF icg sc(3)])
   from be have "base_env ?C" by (simp add: base_env_def has_type_def sc)
   moreover from d have "defs_ok M ?C" by (simp add: defs_ok_def sc)
   moreover from cl have "closed_env ?C" by (simp add: closed_env_def sc)
   moreover from so have "structs_ok M ?C" by (simp add: structs_ok_def sc)
   moreover from no have "natops_ok M ?C" by (simp add: natops_ok_def sc)
-  ultimately show ?thesis using bv by (simp add: inv_def)
+  ultimately show ?thesis using bv \<open>lits_closed ?C\<close> \<open>lits_ok M ?C\<close> by (simp add: inv_def)
 qed
 
 end

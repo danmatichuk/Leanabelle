@@ -15,7 +15,7 @@ definition senv_of :: "cenv \<Rightarrow> senv" where
   "senv_of C = \<lparr>
      s_const = (\<lambda>c. map_option (\<lambda>(ps, \<tau>). (ps, the_tm \<tau>)) (c_const C c)),
      s_defn = (\<lambda>c. map_option (\<lambda>(ps, v, h). (ps, the_tm v, h)) (c_defn C c)),
-     s_struct = c_struct C, s_natop = Map.empty, s_rule = Map.empty\<rparr>"
+     s_struct = c_struct C, s_natop = Map.empty, s_rule = Map.empty, s_litdef = Map.empty\<rparr>"
 
 subsection \<open>Caching\<close>
 
@@ -34,48 +34,139 @@ definition smemo :: "('k, 'v) smemo_tab \<Rightarrow> integer \<Rightarrow> ('k 
 definition new_stab :: "unit \<Rightarrow> (req, resp option) smemo_tab" where
   "new_stab u = SMemo_Tab"
 
+text \<open>
+  The size of the tables in code. A table keeps its entries in two generations: new entries go
+  into the young one; when that is full, the old one is dropped and the young one becomes the old
+  one. Only the tables of the checker's requests (\<open>new_stab\<close>) have a limit (\<open>Lean_Memo.limit\<close>
+  entries, 0 for none): their number of entries depends on the work, while the tables of the
+  conversions (\<open>SMemo_Tab\<close>, \<open>CIC_Wire\<close>, \<open>Code_Senv_Wire\<close>) are as large as their input,
+  and keep the sharing of the terms they convert. An entry found in the old one is put into the
+  young one again. So what was used recently stays, and a table holds at most twice the limit.
+  What is dropped is computed again when it is asked for: \<open>smemo t h f k\<close> is \<open>f k\<close> whatever the
+  table holds. \<open>Lean_Memo\<close> is outside the generated code, so that every program that is
+  generated reads the same limit; it also keeps the largest size a table reached and how many
+  generations were dropped, since the last reset.
+\<close>
+ML \<open>
+structure Lean_Memo =
+struct
+  val limit = Unsynchronized.ref 0;
+  (*how often a request has to be asked before its answer is stored (lean_memo_after; 0: always)*)
+  val after = Unsynchronized.ref 0;
+  (*how deep below a stored answer the answers that were not found again are taken out, once it is
+    stored (lean_memo_evict; negative: never)*)
+  val evict = Unsynchronized.ref ~1;
+  val max_entries = Unsynchronized.ref 0;
+  val max_contexts = Unsynchronized.ref 0;
+  val dropped = Unsynchronized.ref 0;
+  (*for finding out where the memory of an evaluation goes (lean_memo_measure): each time a
+    table reaches a multiple of 100,000 entries, the live heap after a full collection, with the
+    kind of the table and its entries. How the live heap grows with the entries of one kind gives
+    the size of its entries (measuring the tables themselves, with PolyML.objSize, takes too much
+    memory).*)
+  val measure = Unsynchronized.ref false;
+  (*per kind: the largest table, the entries inserted in all of them, and the tables made*)
+  val counts = Synchronized.var "Lean_Memo.counts" (Symtab.empty: (int * int * int) Symtab.table);
+  fun bump kind f =
+    if ! measure then
+      Synchronized.change counts (fn t =>
+        Symtab.update (kind, f (the_default (0, 0, 0) (Symtab.lookup t kind))) t)
+    else ();
+  fun observe kind n (_: unit -> 'b list) =
+    bump kind (fn (m, tot, k) => (Int.max (m, n), tot + 1, k));
+  fun made kind = bump kind (fn (m, tot, k) => (m, tot, k + 1));
+  (*the contexts that requests are looked up in: how many lookups, the distinct contexts (by
+    hash), and their variables in all*)
+  val ctxs = Synchronized.var "Lean_Memo.ctxs" (0, Inttab.empty: unit Inttab.table, 0);
+  fun seen_ctx (f: unit -> IntInf.int * IntInf.int) =
+    if ! measure then
+      let val (h, n) = f () in
+        Synchronized.change ctxs (fn (k, hs, vars) =>
+          (k + 1, Inttab.update (IntInf.toInt h, ()) hs, vars + IntInf.toInt n))
+      end
+    else ();
+  fun sample_buckets (_: 'e list array) : 'e list = [];
+  fun report () =
+    (let val (k, hs, vars) = Synchronized.value ctxs in
+      if k = 0 then [] else
+        ["request lookups: " ^ string_of_int k ^ ", in " ^ string_of_int (Inttab.fold (K (fn n => n + 1)) hs 0) ^
+         " distinct contexts (by hash), " ^ Real.fmt (StringCvt.FIX (SOME 1)) (real vars / real k) ^
+         " variables per context on average"]
+     end) @
+    Symtab.fold (fn (kind, (m, tot, k)) => cons (kind ^ ": " ^ string_of_int k ^ " tables, largest " ^
+      string_of_int m ^ " entries, " ^ string_of_int tot ^ " entries in all")) (Synchronized.value counts) [];
+  fun reset () = (max_entries := 0; max_contexts := 0; dropped := 0; Synchronized.change counts (K Symtab.empty); Synchronized.change ctxs (K (0, Inttab.empty, 0)));
+end;
+\<close>
+
 code_printing
   code_module SMemo \<rightharpoonup> (SML) \<open>
 structure SMemo =
 struct
-  (*one-element arrays as mutable cells: the buckets, and the number of entries*)
-  type ('k, 'v) tab = {arr: (IntInf.int * 'k * 'v) list array array, count: int array};
-  fun new () : ('k, 'v) tab =
+  (*a generation: the buckets, and the number of entries (one-element arrays as mutable cells)*)
+  type ('k, 'v) gen = {arr: (IntInf.int * 'k * 'v) list array array, count: int array};
+  type ('k, 'v) tab = {young: ('k, 'v) gen array, old: ('k, 'v) gen option array, limit: int,
+    kind: string};
+  fun new_gen () : ('k, 'v) gen =
     {arr = Array.array (1, Array.array (64, [])), count = Array.array (1, 0)};
+  fun new_with limit kind : ('k, 'v) tab =
+    (Lean_Memo.made kind;
+    {young = Array.array (1, new_gen ()), old = Array.array (1, NONE), limit = limit, kind = kind});
+  (*a table without a limit: the conversions, whose tables are as large as their input*)
+  fun new () : ('k, 'v) tab = new_with 0 "conversion";
+  (*the table of the checker's requests (new_stab), with the limit of Lean_Memo*)
+  fun new_limited () : ('k, 'v) tab = new_with (! Lean_Memo.limit) "requests";
   fun slot n h = IntInf.toInt (IntInf.mod (h, IntInf.fromInt n));
   val max_buckets = 2097152;
-  fun grow ({arr, ...}: ('k, 'v) tab) =
+  fun grow ({arr, ...}: ('k, 'v) gen) =
     let
       val old = Array.sub (arr, 0);
       val n = 4 * Array.length old;
       val a = Array.array (n, []);
       fun put (e as (h, _, _)) = let val i = slot n h in Array.update (a, i, e :: Array.sub (a, i)) end;
     in Array.app (List.app put) old; Array.update (arr, 0, a) end;
-  fun memo (tab as {arr, count}: (''k, 'v) tab) (h: IntInf.int) (f: ''k -> 'v) (k: ''k) : 'v =
+  fun find_gen ({arr, ...}: (''k, 'v) gen) h k =
     let
       fun find [] = NONE
         | find ((h', k', v) :: rest) = if h' = h andalso k' = k then SOME v else find rest;
-      fun bucket () = let val a = Array.sub (arr, 0) in (a, slot (Array.length a) h) end;
-    in
-      (case find (let val (a, i) = bucket () in Array.sub (a, i) end) of
-        SOME v => v
-      | NONE =>
-          let
-            val v = f k;
-            val c = Array.sub (count, 0);
-            val l = Array.length (Array.sub (arr, 0));
-            (*no more buckets than hashes spread over (they are below about a million), and
-               within the arrays that Poly/ML allows*)
-            val _ = if c >= 2 * l andalso l < max_buckets then grow tab else ();
-            val (a, i) = bucket ();
-            val _ = Array.update (a, i, (h, k, v) :: Array.sub (a, i));
-            val _ = Array.update (count, 0, c + 1);
-          in v end)
-    end;
+      val a = Array.sub (arr, 0);
+    in find (Array.sub (a, slot (Array.length a) h)) end;
+  (*into the young generation; if that is full, it becomes the old one first*)
+  fun insert (tab as {young, old, limit, kind}: (''k, 'v) tab) h k v =
+    let
+      val g0 = Array.sub (young, 0);
+      val g =
+        if limit > 0 andalso Array.sub (#count g0, 0) >= limit then
+          let val g' = new_gen () in
+            Array.update (old, 0, SOME g0); Array.update (young, 0, g');
+            Lean_Memo.dropped := ! Lean_Memo.dropped + 1; g'
+          end
+        else g0;
+      val {arr, count} = g;
+      val c = Array.sub (count, 0);
+      val l = Array.length (Array.sub (arr, 0));
+      (*no more buckets than hashes spread over (they are below about a million), and
+         within the arrays that Poly/ML allows*)
+      val _ = if c >= 2 * l andalso l < max_buckets then grow g else ();
+      val a = Array.sub (arr, 0);
+      val i = slot (Array.length a) h;
+      val _ = Array.update (a, i, (h, k, v) :: Array.sub (a, i));
+      val _ = Array.update (count, 0, c + 1);
+      val _ = if c + 1 > ! Lean_Memo.max_entries then Lean_Memo.max_entries := c + 1 else ();
+      val _ = Lean_Memo.observe kind (c + 1) (fn () => Lean_Memo.sample_buckets (Array.sub (#arr g, 0)));
+    in () end;
+  fun memo (tab as {young, old, ...}: (''k, 'v) tab) (h: IntInf.int) (f: ''k -> 'v) (k: ''k) : 'v =
+    (case find_gen (Array.sub (young, 0)) h k of
+      SOME v => v
+    | NONE =>
+        (case (case Array.sub (old, 0) of SOME g => find_gen g h k | NONE => NONE) of
+          SOME v => (insert tab h k v; v)
+        | NONE => let val v = f k in insert tab h k v; v end));
 end;
 \<close>
 | type_constructor smemo_tab \<rightharpoonup> (SML) "(_, _) SMemo.tab"
 | constant SMemo_Tab \<rightharpoonup> (SML) "(SMemo.new ())"
+| constant new_stab \<rightharpoonup> (SML) "SMemo.new'_limited"
 | constant smemo \<rightharpoonup> (SML) "SMemo.memo"
 
 text \<open>Hashes; any function will do. Unlike \<open>hash_expr\<close>, literals are told apart by their value.\<close>

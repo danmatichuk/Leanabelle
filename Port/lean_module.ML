@@ -51,9 +51,9 @@
     holds in the model (CIC_Axioms).
 
     A declaration that does not check is left out, and so is then whatever depends on it; that
-    is how what the model does not support is passed over, and why modules can be skipped. A
-    batch whose search fails or takes too long is searched in halves, down to single
-    declarations.
+    is how what the model does not support is passed over, and why modules can be skipped. The
+    search of a batch records each answer as it is found; if it takes too long or fails, the
+    candidate it was at is tried on its own, and the search goes on after it.
 
     Without proofs (lean_skip_proofs): only what can be referred to from outside the module is
     taken, that is the declarations with public names and what their statements and bodies
@@ -65,11 +65,13 @@
     module can be loaded with its proofs on top); otherwise the plan is <plan>.skip.
 
     Options, set in the theory that loads (declare [[...]]): lean_batch_size (nodes of a
-    batch), lean_max_size (nodes of a declaration; a larger one is left out), lean_batch_seconds (the time for the search of a batch), lean_min_seconds (the
-    least time for a part of a split batch), lean_skip_proofs, lean_module_log (a file for
+    batch), lean_max_size (nodes of a declaration; a larger one is left out), lean_batch_seconds (the time for the search of a batch), lean_decl_seconds (the
+    time for a candidate on its own, where the search of its batch stopped), lean_skip_proofs, lean_module_log (a file for
     progress), lean_plan_batch_size (nodes of a batch by a plan).
     lean_skip_proofs is also a system option, which gives the default: the repository is an
-    Isabelle component for that (isabelle components -u <dir>).
+    Isabelle component for that (isabelle components -u <dir>). So is lean_trust: nothing is
+    checked, the modules are taken by their newest plans on an oracle, to get a chain up to a
+    module quickly and work on that module checked (lean_trust = false) on top of it.
 
     load_plan b path plan: the same with a plan, a file that lists the declarations to keep.
     If the file is there, the search is skipped: only the listed declarations are compiled, and
@@ -137,7 +139,7 @@ sig
   val batch_size: int Config.T
   val max_size: int Config.T
   val batch_seconds: int Config.T
-  val min_seconds: int Config.T
+  val decl_seconds: int Config.T
   val skip_proofs: bool Config.T
   val load: binding -> string -> local_theory -> local_theory
   val load_plan: binding -> string -> string -> local_theory -> local_theory
@@ -148,7 +150,8 @@ end;
 structure Lean_Module: LEAN_MODULE =
 struct
 
-(*wenv, weq: the compiled base of the environment, and "wenv_ok wenv \<and> env = senv_of_wenv wenv"*)
+(*wenv, weq: the compiled base of the environment, with versions (Code_Venv), and
+  "veq wenv i env": env is its view up to i, which is after all of it*)
 type chain = {env: term, model: term, inv: thm, wenv: term, weq: thm};
 
 structure Data = Generic_Data
@@ -164,7 +167,7 @@ fun current ctxt =
     SOME c => c
   | NONE =>
       {env = \<^Const>\<open>base_senv\<close>, model = \<^Const>\<open>base_model\<close>, inv = @{thm inv_base},
-       wenv = \<^Const>\<open>base_wenv\<close>, weq = @{thm base_wenv}});
+       wenv = \<^Const>\<open>base_venv\<close>, weq = @{thm base_venv_7}});
 
 (*the size of a batch, in distinct subterms of its declarations (the export counts them, with
   sharing), and the time one evaluation of it may take*)
@@ -173,11 +176,34 @@ val batch_size = Attrib.setup_config_int \<^binding>\<open>lean_batch_size\<clos
   so far is below 20,000)*)
 val max_size = Attrib.setup_config_int \<^binding>\<open>lean_max_size\<close> (K 1000000);
 val batch_seconds = Attrib.setup_config_int \<^binding>\<open>lean_batch_seconds\<close> (K 12);
-(*the least time for a part of a batch that is searched in halves: each half gets half the
-  time, but not less than this*)
-val min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_min_seconds\<close> (K 2);
-(*the time that the certification of a batch may take: past it, the module ends with the batch
-  named (the slowest batches of the chain take about 20 s)*)
+(*the time for a candidate of a search on its own: the one that an evaluation of its batch was
+  at when the time of the batch was up*)
+val decl_seconds = Attrib.setup_config_int \<^binding>\<open>lean_decl_seconds\<close> (K 30);
+(*a candidate with no result in that time (a timeout, or an exception of the evaluation) fails the
+  module, instead of being left out: for working through the timeouts of a chain in order*)
+val timeout_fails = Attrib.setup_config_bool \<^binding>\<open>lean_timeout_fails\<close> (K false);
+(*declarations known to be too slow for now, by name, separated by commas: with lean_timeout_fails,
+  one of them that has no result is left out, as without it, instead of failing the module*)
+val known_slow = Attrib.setup_config_string \<^binding>\<open>lean_known_slow\<close> (K "");
+fun is_known_slow ctxt c =
+  member (op =) (map (Symbol.trim_blanks) (space_explode "," (Config.get ctxt known_slow))) c;
+(*the entries of a generation of the table of the checker's requests in an evaluation (Lean_Memo,
+  CIC_SRun), 0 for no limit: past it, the older entries are dropped. The tables of the conversions
+  have none.*)
+val memo_max = Attrib.setup_config_int \<^binding>\<open>lean_memo_max\<close> (K 0);
+(*how many times a request has to be asked before its answer is stored in the table of the
+  checker's requests (Lean_Memo.after): 0 stores every answer; with n, an answer is stored once its
+  request was asked n times before, so that requests asked only once (most of them) take no room*)
+val memo_after = Attrib.setup_config_int \<^binding>\<open>lean_memo_after\<close> (K 0);
+(*once the answer of a request is stored, the answers stored while it was computed that were not
+  found again are taken out, from this many levels below it on (Lean_Memo.evict); negative: never.
+  Most answers are only ever asked for by the one request whose answer is then stored.*)
+val memo_evict = Attrib.setup_config_int \<^binding>\<open>lean_memo_evict\<close> (K ~1);
+(*measure the memo tables of each module (Lean_Memo.observe), for finding out where the memory
+  of the evaluations goes; slow, for diagnosis only*)
+val memo_measure = Attrib.setup_config_bool \<^binding>\<open>lean_memo_measure\<close> (K false);
+(*the time that the certification of a batch may take at least; a batch may also take
+  lean_decl_seconds for each of its declarations. Past it, the module ends with the batch named.*)
 val certify_seconds = Attrib.setup_config_int \<^binding>\<open>lean_certify_seconds\<close> (K 120);
 (*theorems by their statements only, on the word of an oracle*)
 (*the default is the system option of the same name (etc/options), for a whole build:
@@ -187,12 +213,28 @@ val skip_proofs =
 val (_, skip_oracle) =
   Context.>>> (Context.map_theory_result
     (Thm.add_oracle (\<^binding>\<open>lean_skip_proofs\<close>, fn ct: cterm => ct)));
+(*Trust the modules: nothing is checked, neither the declarations nor what they depend on. A
+  module is taken by its plan (lean_plan, or the newest plan of the module in lean_plan_dir, so
+  that the environment is the one a checked load had), or whole if it has none; theorems by
+  their statements, as without proofs, and every link's facts on the word of an oracle. For
+  getting a chain up to a module quickly, to work on that module checked on top of it (declare
+  [[lean_trust = false]] there). The default is the system option of the same name, for a whole
+  build: isabelle build -o lean_trust ...*)
+val trust =
+  Attrib.setup_option_bool (\<^system_option>\<open>lean_trust\<close>, \<^here>);
+val (_, trust_oracle) =
+  Context.>>> (Context.map_theory_result
+    (Thm.add_oracle (\<^binding>\<open>lean_trust\<close>, fn ct: cterm => ct)));
 (*a file to which progress is written, one line per evaluation; none if empty*)
 val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<close> (K "");
 
 (*Without proofs: keep every declaration, also internal ones that nothing public refers to
   (for the dependencies of a cone, lean/ConeExport.lean).*)
 val keep_all = Attrib.setup_config_bool \<^binding>\<open>lean_keep_all\<close> (K false);
+
+(*Record the definitions that are structures built from their parameters (CLit, ext_lit), each
+  checked once, so that projections of them need not unfold them.*)
+val litdefs = Attrib.setup_config_bool \<^binding>\<open>lean_litdefs\<close> (K true);
 
 (*Search also where there is a plan, and write it anew (the default is the system option of the
   same name, for a whole build: isabelle build -c -o lean_search Lean_Init).*)
@@ -224,8 +266,10 @@ datatype cand =
   | CRule of string * int * string * int * string * string list
       (*as ERule; and all the equations of the constant: it is not unfolded once it has a
         rule, and the equations are proved by unfolding it*)
-  | COps of string list;   (*the point at which operations on numbers are recorded, with the
+  | COps of string list   (*the point at which operations on numbers are recorded, with the
                              equations that are there*)
+  | CLit of string;   (*recording a definition that is a structure built from its parameters
+                        (s_litdef, ext_lit), checked once*)
 
 fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CStruct (c, _, _, _, _, _, _)) = c
@@ -236,7 +280,8 @@ fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CQuot _) = "Quot"
   | cand_name (CPEmpty _) = "PEmpty"
   | cand_name (CRule (_, _, _, _, E, _)) = "rule:" ^ E
-  | cand_name (COps _) = "(operations on natural numbers)";
+  | cand_name (COps _) = "(operations on natural numbers)"
+  | cand_name (CLit D) = "lit:" ^ D;
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
@@ -247,7 +292,8 @@ fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CQuot ts) = ts
   | cand_terms (CPEmpty (a, b)) = [a, b]
   | cand_terms (CRule _) = []
-  | cand_terms (COps _) = [];
+  | cand_terms (COps _) = []
+  | cand_terms (CLit _) = [];
 
 (*what is a link of its own*)
 fun is_axiom (CAx _) = true
@@ -259,6 +305,7 @@ fun is_axiom (CAx _) = true
 
 (*the names that a candidate refers to apart from those in its terms*)
 fun cand_extra (CRule (R, _, c, _, E, Es)) = [R, c, E] @ Es
+  | cand_extra (CLit D) = [D]
   | cand_extra _ = [];
 
 val iota_prefix = "ImplAux.Iota.";
@@ -406,8 +453,26 @@ fun candidates (consts: Lean_Exec.const list) =
         | _ => []) cands0;
     fun siblings R =
       map_filter (fn CRule (R', _, _, _, E, _) => if R' = R then SOME E else NONE | _ => NONE) rules;
+    (*definitions recorded with their bodies (CLit): those whose value, under its lambdas and
+      lets, is a projection, as projection functions are, or the application of a constant: a
+      constructor of a structure, as instances are, or another instance or definition, which a
+      chain of projections is followed into (s_res)*)
+    fun body \<^Const_>\<open>Lam for _ b\<close> = body b
+      | body \<^Const_>\<open>LetE for _ _ b _\<close> = body b
+      | body t = t;
+    fun head \<^Const_>\<open>App for f _\<close> = head f
+      | head \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> = try HOLogic.dest_literal l
+      | head _ = NONE;
+    fun recorded v =
+      (case body v of
+        \<^Const_>\<open>Proj for _ _ _\<close> => true
+      | t => is_some (head t));
+    val lits =
+      map_filter (fn CDef (name, _, _, v, SOME _) => if recorded v then SOME (CLit name) else NONE
+        | _ => NONE) cands;
   in
-    cands @ map (fn CRule (R, n, c, np, E, _) => CRule (R, n, c, np, E, siblings R) | x => x) rules
+    cands @ lits @
+      map (fn CRule (R, n, c, np, E, _) => CRule (R, n, c, np, E, siblings R) | x => x) rules
   end;
 
 
@@ -550,6 +615,7 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
   | entry_tm (CRule (R, n, c, np, E, _)) =
       \<^Const>\<open>ERule for \<open>Lean_Exec.mk_name R\<close> \<open>nat n\<close> \<open>Lean_Exec.mk_name c\<close> \<open>nat np\<close>
         \<open>Lean_Exec.mk_name E\<close>\<close>
+  | entry_tm (CLit D) = \<^Const>\<open>EItem for \<^Const>\<open>LitDef for \<open>Lean_Exec.mk_name D\<close>\<close>\<close>
   | entry_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 fun proof_tm (CThm (_, _, _, v)) = SOME (tm v)
@@ -602,6 +668,7 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
   | wire_tm (CRule (R, n, c, np, E, _)) =
       \<^Const>\<open>WRule for \<open>lit_of_name R\<close> \<open>int n\<close> \<open>lit_of_name c\<close> \<open>int np\<close> \<open>lit_of_name E\<close>\<close>
+  | wire_tm (CLit D) = \<^Const>\<open>WLitDef for \<open>lit_of_name D\<close>\<close>
   | wire_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 (*the same as ML values (Lean_Wire), for the table of Lean_Blob: case by case as wexpr and
@@ -680,6 +747,7 @@ fun ml_wire (CDef (c, ps, ty, v, h)) =
   | ml_wire (CThm (c, ps, ty, _)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
   | ml_wire (CStmt (c, ps, ty)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
   | ml_wire (CRule (R, n, c, np, E, _)) = Lean_Wire.WRule (ml_name R, n, ml_name c, np, ml_name E)
+  | ml_wire (CLit D) = Lean_Wire.WLitDef (ml_name D)
   | ml_wire c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
 fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr v)
@@ -727,21 +795,34 @@ fun statements refs keep_all cands =
       else
         fold (fn d => (case Symtab.lookup tab d of SOME c' => visit c' | NONE => I))
           (cand_refs refs c) (Symtab.insert_set (cand_name c) seen);
-    val seen = fold (fn c => if internal (cand_name c) then I else visit c) cands' Symtab.empty;
+    fun root (CLit _) = false
+      | root c = not (internal (cand_name c));
+    val seen = fold (fn c => if root c then visit c else I) cands' Symtab.empty;
   in if keep_all then cands' else filter (Symtab.defined seen o cand_name) cands' end;
 
 fun elapsed start = Time.toString (#elapsed (Timing.result start)) ^ "s";
 
 (* compiled environments *)
 
-val wenvT = \<^typ>\<open>wenv\<close>;
-fun wexts W ws = \<^Const>\<open>foldl wenvT wentryT for \<^Const>\<open>wenv_ext\<close> W ws\<close>;
+val wenvT = \<^typ>\<open>venv\<close>;
+fun wexts i W ws = \<^Const>\<open>vexts for W i ws\<close>;
+(*the number of the next entry of the base in "veq V i E"*)
+fun veq_id weq =
+  (case HOLogic.dest_Trueprop (Thm.concl_of weq) of
+    \<^Const_>\<open>veq for _ i _\<close> => i
+  | t => raise TERM ("veq_id", [t]));
+(*the number of the next entry as a numeral*)
+fun norm_veq ctxt =
+  Conv.fconv_rule (HOLogic.Trueprop_conv (Conv.fun_conv (Conv.arg_conv (Simplifier.rewrite ctxt))));
 
+(*trusted (lean_trust): without the checks of a definition (Global_Theory.add_def_unchecked)*)
 fun add_defs thy0 ds thy =
-  let val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) ds) thy in
+  let
+    val thy1 = Sign.add_consts (map (fn (b, T, _) => (b, T, NoSyn)) ds) thy;
+    val add = if Config.get_global thy trust then Global_Theory.add_def_unchecked else Global_Theory.add_def;
+  in
     thy1 |> fold_map (fn (b, T, rhs) =>
-      Global_Theory.add_def
-        (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) ds
+      add (Thm.def_binding b, Logic.mk_equals (Const (Sign.full_name thy0 b, T), rhs))) ds
   end;
 
 (*constants that are compiled once into the ML structure sname; the main ones are given, the
@@ -758,22 +839,44 @@ fun compile sname main ds thy =
       |> fold Code.declare_unimplemented_global cs;
   in (eqs, thy2) end;
 
-(*the code equations of environments, from "wenv_ok W \<and> E = senv_of_wenv W"*)
-fun env_code weqs =
-  Code.declare_eqns_global
-    (map (fn th => ((th RS @{thm conjunct2}) RS @{thm senv_code}, true)) weqs);
+(*Trusted (lean_trust), the constants of the links are not compiled one module at a time: they are
+  defined, with their definitions as code equations, and wait here; whatever evaluates on the
+  environment first compiles all that wait, into one structure (flush), as compile would have.*)
+structure Pending_Compile = Theory_Data
+(
+  type T = string list;   (*full names, the latest first*)
+  val empty = [];
+  val merge = Library.merge (op =);
+);
 
-fun weq_parts weq = [weq RS @{thm conjunct1}, weq RS @{thm conjunct2}];
+fun defer ds thy =
+  let
+    val thy0 = thy;
+    val (eqs, thy1) = add_defs thy0 ds thy;
+    val cs = map (fn (b, _, _) => Sign.full_name thy0 b) ds;
+  in
+    (eqs, thy1
+      |> Code.declare_default_eqns_global (map (rpair true) eqs)
+      |> Pending_Compile.map (fn ps => rev cs @ ps))
+  end;
+
+fun flush thy =
+  (case Pending_Compile.get thy of
+    [] => thy
+  | ps =>
+      thy
+      |> Code_Runtime.code_reflect [] (rev ps) ("Lean_Module_Flush_" ^ serial_string ()) NONE
+      |> fold Code.declare_unimplemented_global ps
+      |> Pending_Compile.put []);
+
+(*the code equations of environments, from "veq V i E"*)
+fun env_code weqs =
+  Code.declare_eqns_global (map (fn th => (th RS @{thm veq_code}, true)) weqs);
 
 (*the next base in a chain of them: from the fact weq of the base before, for the entries ws,
   with the definitions of the new base, of the entries and of the new environment, which are
   folded in this order (a later one is stated with the constants of the earlier ones)*)
 fun fold_defs ctxt defs th = fold (fn d => Local_Defs.fold ctxt [d]) defs th;
-
-fun wstep ctxt weq ws defs =
-  fold_defs ctxt defs
-    (infer_instantiate ctxt [(("ws", 0), Thm.cterm_of ctxt ws)]
-      (@{thm wenv_exts} OF weq_parts weq));
 
 (*a link whose environment is not made of entries of a batch: its base wrhs is compiled, and
   rule (an instance of a fact like wenv_exts) with the definitions gives the fact for it*)
@@ -784,7 +887,7 @@ fun wlink sname b wrhs rule defs lthy =
     val (eqs, lthy1) =
       lthy |> Local_Theory.background_theory_result (compile sname [b] [(b, wenvT, wrhs)]) ||> reinit;
     val weq' =
-      fold_defs lthy1 (map (Thm.transfer' lthy1) (eqs @ defs)) (Thm.transfer' lthy1 rule);
+      norm_veq lthy1 (fold_defs lthy1 (map (Thm.transfer' lthy1) (eqs @ defs)) (Thm.transfer' lthy1 rule));
     val lthy2 = lthy1 |> Local_Theory.background_theory (env_code [weq']) |> reinit;
   in (wenv', Thm.transfer' lthy2 weq', lthy2) end;
 
@@ -810,110 +913,106 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
     val senvT = \<^typ>\<open>senv\<close>;
     val modelT = \<^typ>\<open>model\<close>;
     val add_defs = add_defs thy0;
+    val i0 = veq_id weq;
+    fun int_of t = snd (HOLogic.dest_number t);
+    fun nat_t k = HOLogic.mk_number natT k;
+    fun int_t k = HOLogic.mk_number intT k;
+    fun at a = \<^Const>\<open>plus intT for i0 \<^Const>\<open>integer_of_nat for \<open>nat_t a\<close>\<close>\<close>;
+    fun slice W a m =
+      \<^Const>\<open>take wentryT for \<open>nat_t m\<close> \<^Const>\<open>drop wentryT for \<open>nat_t a\<close> W\<close>\<close>;
     fun entries_of w = \<^Const>\<open>map wentryT entryT for \<^Const>\<open>entry_of_w\<close> w\<close>;
-    fun extend E es = \<^Const>\<open>foldl senvT entryT for \<^Const>\<open>ext_entry\<close> E es\<close>;
-
-    (*1. all candidates, compiled; the environments in which everything is taken to check*)
-    val start1 = Timing.start ();
-    val wires = map (fn i => const i "cwire" wiresT) idx;
-    (*the declarations by their keys: their values are in the table of Lean_Blob*)
+    fun eval_prove ctxt t =
+      Goal.prove ctxt [] [] (HOLogic.mk_Trueprop t) (fn {context = ctxt', ...} => Lean_Port.eval_tac ctxt' 1);
+    fun simp_eq ctxt t u =
+      Goal.prove ctxt [] [] (HOLogic.mk_Trueprop (HOLogic.mk_eq (t, u)))
+        (fn {context = ctxt', ...} => simp_tac ctxt' 1);
     val run = name ^ "/" ^ serial_string ();   (*keys unique per run: a run may be repeated*)
-    fun wkey i = run ^ "/" ^ string_of_int i ^ "/wires";
-    val wire_defs =
-      map2 (fn i => fn cands =>
-        (Lean_Blob.put_wires (wkey i) (map ml_wire cands);
-         (Binding.name (nm i "cwire"), wiresT, \<^Const>\<open>wires_id for \<open>HOLogic.mk_literal (wkey i)\<close>\<close>)))
-        idx batches;
-    val cands_cs = map (fn i => const i "cands" entriesT) idx;
-    val cenvs = map (fn i => const i "cenv" senvT) idx;
-    val envs_before = env :: cenvs;   (*the environment before the k-th batch*)
-    (*and its compiled base*)
-    val cwenvs = map (fn i => const i "cwenv" wenvT) idx;
-    val wenvs_before = wenv :: cwenvs;
-    val cwenv_defs =
-      map (fn (k, i) =>
-        (Binding.name (nm i "cwenv"), wenvT, wexts (nth wenvs_before k) (nth wires k)))
-        (map_index I idx);
-    val cand_defs =
-      maps (fn (k, i) =>
-        [(Binding.name (nm i "cands"), entriesT, entries_of (nth wires k)),
-         (Binding.name (nm i "cenv"), senvT, extend (nth envs_before k) (nth cands_cs k))])
-        (map_index I idx);
     fun chop_groups _ [] = []
       | chop_groups m xs = take m xs :: chop_groups m (drop m xs);
-    fun phase1 thy =
+
+    (*1. the first pass: all candidates of the run, numbered from i0, in one environment with
+      versions, compiled; every candidate is checked in the view up to it*)
+    val start1 = Timing.start ();
+    val allc = flat batches;
+    val offsets = fst (fold_map (fn b => fn a => (a, a + length b)) batches 0);
+    fun define_base tag wires_rhs lthy =
       let
-        val (weqs, thy1) =
-          compile ("Lean_Module_" ^ name ^ "_" ^ string_of_int count)
-            (map (fn i => Binding.name (nm i "cwire")) idx @ map #1 cwenv_defs)
-            (wire_defs @ cwenv_defs) thy;
-        val (ceqs, thy2) = add_defs cand_defs thy1;
-        (*code for the candidate entries; the environments get theirs below*)
-        val thy3 =
-          Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 2 ceqs)) thy2;
-      in ((drop (length wire_defs) weqs, chop_groups 2 ceqs), thy3) end;
-    (*by a plan there is no search: nothing of this is needed, and the wires are compiled with
-      the links below*)
-    val lthy1 =
-      if not search then lthy
-      else
-        let
-          val ((cwenv_eqs, cand_eqs), lthy1a) =
-            lthy |> Local_Theory.background_theory_result phase1 ||> reinit;
-          (*the candidate environments are the ones of their bases*)
-          val cweqs =
-            rev (#2 (fold (fn (k, (wdef, defs)) => fn (prev, acc) =>
-              let
-                val th =
-                  wstep lthy1a prev (nth wires k) (map (Thm.transfer' lthy1a) (wdef :: defs));
-              in (th, th :: acc) end)
-              (map_index I (cwenv_eqs ~~ cand_eqs)) (Thm.transfer' lthy1a weq, [])));
-        in lthy1a |> Local_Theory.background_theory (env_code cweqs) |> reinit end;
+        val wb = Binding.name (nm count (tag ^ "wires"));
+        val vb = Binding.name (nm count (tag ^ "venv"));
+        val W = const count (tag ^ "wires") wiresT;
+        val V = const count (tag ^ "venv") wenvT;
+        val defs = [(wb, wiresT, wires_rhs), (vb, wenvT, wexts i0 wenv W)];
+        val sname = "Lean_Module_" ^ name ^ "_" ^ string_of_int count ^ tag;
+        fun go thy =
+          if Config.get_global thy trust then defer defs thy else compile sname [wb, vb] defs thy;
+        val (eqs, lthy1) = lthy |> Local_Theory.background_theory_result go ||> reinit;
+      in ((W, V, Thm.transfer' lthy1 (nth eqs 1)), lthy1) end;
+    val wkey = run ^ "/wires";
+    val _ = Lean_Blob.put_wires wkey (map ml_wire allc);
+    val ((W1, V1, vdef1), lthy1) =
+      define_base "r" \<^Const>\<open>wires_id for \<open>HOLogic.mk_literal wkey\<close>\<close> lthy;
     val _ =
       log lthy (string_of_int n ^ " batches from " ^ cand_name (hd (hd batches)) ^
         ": compiled (" ^ elapsed start1 ^ ")");
 
-    (*2. which candidates check, in those environments*)
+    (*2. which candidates check, each in the view up to it*)
     val start2 = Timing.start ();
-    val nat = HOLogic.mk_number natT;
     fun find (k, cands) =
       let
-        val W = nth wenvs_before k;
-        val ws = nth wires k;
-        (*the candidates from a up to b, by the checker compiled once (Lean_Checker)*)
-        fun range a b seconds =
+        val off = nth offsets k;
+        fun eval_range a b seconds =
           let
             val sub = take (b - a) (drop a cands);
             val eval = Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy1);
             fun run_eval () =
-              if skip then eval \<^Const>\<open>accepted_stmts_w for W ws \<open>int a\<close> \<open>int b\<close>\<close>
+              if skip then
+                eval \<^Const>\<open>accepted_seq_stmts_w for V1 i0 W1 \<open>int (off + a)\<close> \<open>int (off + b)\<close>\<close>
               else
-                let
-                  val key = run ^ "/" ^ string_of_int (nth idx k) ^ "/" ^ string_of_int a ^ "-" ^
-                    string_of_int b ^ "/proofs";
+                let val key = run ^ "/" ^ string_of_int k ^ "/" ^ string_of_int a ^ "-" ^ string_of_int b ^ "/proofs"
                 in
                   Lean_Blob.with_wexprs key (map_filter ml_proof sub) (fn () =>
-                    eval \<^Const>\<open>accepted_w for W ws \<open>int a\<close> \<open>int b\<close>
+                    eval \<^Const>\<open>accepted_seq_w for V1 i0 W1 \<open>int (off + a)\<close> \<open>int (off + b)\<close>
                       \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)
                 end;
-            val start = Timing.start ();
-          in
-            (case Exn.result run_eval () of
-              Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
-            | Exn.Exn exn =>
-                if Exn.is_interrupt exn then Exn.reraise exn
-                else if b - a = 1 then
-                  (log lthy ("  no result in " ^ elapsed start ^ ": " ^ cand_name (hd sub) ^
-                    (if (case exn of Timeout.TIMEOUT _ => true | _ => false) then ""
-                     else
-                       let val m = Runtime.exn_message exn
-                       in " (" ^ String.extract (m, Int.max (0, size m - 700), NONE) ^ ")" end)); [false])
-                else
-                  let
-                    val m = (a + b) div 2;
-                    val seconds' = Time.max (Time.fromSeconds (Config.get lthy min_seconds), Time.scale 0.5 seconds);
-                  in range a m seconds' @ range m b seconds' end)
+          in Lean_Progress.recording run_eval end;
+        fun why exn =
+          if (case exn of Timeout.TIMEOUT _ => true | _ => false) then ""
+          else
+            let val m = Runtime.exn_message exn
+            in " (" ^ String.extract (m, Int.max (0, size m - 700), NONE) ^ ")" end;
+        fun no_result start i exn =
+          let val msg = "no result in " ^ elapsed start ^ ": " ^ cand_name (nth cands i) ^ why exn in
+            log lthy ("  " ^ msg ^
+              (if is_known_slow lthy (cand_name (nth cands i)) then " (known to be slow)" else ""));
+            if Config.get lthy timeout_fails andalso not (is_known_slow lthy (cand_name (nth cands i)))
+            then error ("Lean module " ^ name ^ ": " ^ msg) else ();
+            false
           end;
+        fun range a b seconds =
+          if a >= b then []
+          else
+            let val start = Timing.start () in
+              (case eval_range a b seconds of
+                (Exn.Res res, _) => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
+              | (Exn.Exn exn, done) =>
+                  if Exn.is_interrupt exn then Exn.reraise exn
+                  else
+                    let
+                      val d = Int.min (length done, b - a - 1);
+                      val i = a + d;
+                      val decl = Time.fromSeconds (Config.get lthy decl_seconds);
+                      val alone =
+                        if b - a = 1 andalso seconds >= decl then no_result start i exn
+                        else
+                          let val start' = Timing.start () in
+                            (case eval_range i (i + 1) decl of
+                              (Exn.Res res, _) => (case HOLogic.dest_list res of [\<^Const_>\<open>True\<close>] => true | _ => false)
+                            | (Exn.Exn exn', _) =>
+                                if Exn.is_interrupt exn' then Exn.reraise exn'
+                                else no_result start' i exn')
+                          end;
+                    in take d done @ [alone] @ range (i + 1) b seconds end)
+            end;
       in range 0 (length cands) seconds end;
     val found =
       if search then Par_List.map find (map_index I batches)
@@ -934,161 +1033,149 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
     val no = flat (map2 (fn cands => fn fl =>
       map_filter (fn (c, ok) => if ok then NONE else SOME (cand_name c)) (cands ~~ fl))
       batches flagss);
-    val keep =
-      filter (fn (_, _, fl) => exists I fl)
-        (map2 (fn (k, i) => fn fl => (k, i, fl)) (map_index I idx) flagss);
 
-    (*the entries that are kept, and the environments and models with them*)
+    (*the environment of what is kept: the one of the first pass, or one of the kept wires*)
     val start3 = Timing.start ();
-    fun chain_consts E M W [] = []
-      | chain_consts E M W ((k, i, fl) :: rest) =
-          let
-            val es = const i "entries" entriesT;
-            val E' = const i "env" senvT;
-            val M' = const i "model" modelT;
-            val W' = const i "wenv" wenvT;
-            val picked =
-              if forall I fl then nth wires k
-              else
-                \<^Const>\<open>pick wentryT for
-                  \<open>HOLogic.mk_list HOLogic.boolT
-                    (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) fl)\<close> \<open>nth wires k\<close>\<close>;
-            val defs =
-              [(Binding.name (nm i "entries"), entriesT, entries_of picked),
-               (Binding.name (nm i "env"), senvT, extend E es),
-               (Binding.name (nm i "model"), modelT,
-                \<^Const>\<open>foldl modelT entryT for \<^Const>\<open>add_entry\<close> M es\<close>)];
-            val wdef = (Binding.name (nm i "wenv"), wenvT, wexts W picked);
-          in
-            {k = k, fl = fl, prev = E, es = es, env = E', model = M', defs = defs, wenv = W',
-             wdef = wdef, picked = picked, wprev = W} ::
-            chain_consts E' M' W' rest
-          end;
-    val links = chain_consts env model wenv keep;
-    fun phase3 thy =
-      if not search then
-        let
-          (*the wires and the bases of the links, compiled together; then the entries*)
-          val (weqs, thy1) =
-            compile ("Lean_Module_" ^ name ^ "_" ^ string_of_int count)
-              (map (fn i => Binding.name (nm i "cwire")) idx @ map (#1 o #wdef) links)
-              (wire_defs @ map #wdef links) thy;
-          val (eqs, thy2) = add_defs (maps #defs links) thy1;
-          val thy3 =
-            Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 3 eqs)) thy2;
-        in ((eqs, drop (length wire_defs) weqs), thy3) end
+    val ((W, V, vdef), lthy2) =
+      if forall (forall I) flagss then ((W1, V1, vdef1), lthy1)
       else
-      let
-        val (eqs, thy1) = add_defs (maps #defs links) thy;
-        (*code for the entries; the environments get theirs below*)
-        val thy2 =
-          Code.declare_default_eqns_global (map (rpair true o hd) (chop_groups 3 eqs)) thy1;
-        val (weqs, thy3) =
-          if null links then ([], thy2)
-          else
-            compile ("Lean_Module_" ^ name ^ "_" ^ string_of_int count ^ "k")
-              (map (#1 o #wdef) links) (map #wdef links) thy2;
-      in ((eqs, weqs), thy3) end;
-    val ((eqs, wenv_eqs), lthy2a) =
-      lthy1 |> Local_Theory.background_theory_result phase3 ||> reinit;
-    val link_defs = chop_groups 3 (map (Thm.transfer' lthy2a) eqs);
-    (*the environments of the links are the ones of their bases*)
-    val weqs =
-      rev (#2 (fold (fn ((link, wdef), [entries_def, env_def, _]) => fn (prev, acc) =>
-          let
-            val th =
-              wstep lthy2a prev (#picked link)
-                [Thm.transfer' lthy2a wdef, entries_def, env_def];
-          in (th, th :: acc) end
-        | _ => raise Match)
-        ((links ~~ wenv_eqs) ~~ link_defs) (Thm.transfer' lthy2a weq, [])));
-    val lthy2 = lthy2a |> Local_Theory.background_theory (env_code weqs) |> reinit;
-    val link_defs = map (map (Thm.transfer' lthy2)) link_defs;
-
-    (*4. the entries check, given the proofs; without proofs: they check apart from the
-      proofs, and the oracle has it that there are proofs*)
-    (*the bases before the links, with their facts*)
-    val weqs_before = take (length links) (map (Thm.transfer' lthy2) (weq :: weqs));
-    fun certify ({k, fl, prev, es, picked, wprev, ...}, (weq_prev, [entries_def, _, _])) =
-      let
-        val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ fl);
-        val limit = Config.get lthy2 certify_seconds;
-        fun eval_prove t =
-          Timeout.apply (Time.fromSeconds limit) (fn () =>
-            Goal.prove lthy2 [] [] (HOLogic.mk_Trueprop t)
-              (fn {context = ctxt, ...} => Lean_Port.eval_tac ctxt 1)) ()
-          handle Timeout.TIMEOUT _ =>
-            raise Slow ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
-              " did not check within " ^ string_of_int limit ^ " s (lean_certify_seconds)");
-        (*by the checker compiled once (Lean_Checker), on the compiled base and entries*)
-        val es_eq = entries_def RS @{thm meta_eq_to_obj_eq};
-      in
-        (if skip then
-          let
-            val okw = eval_prove \<^Const>\<open>ok_stmts_w for wprev picked\<close>;
-            val _ = @{thm ok_stmts_by_w} OF [weq_prev, es_eq, okw];
-            val ex =
-              skip_oracle (Thm.cterm_of lthy2 (HOLogic.mk_Trueprop
-                (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
-                  \<^Const>\<open>ok_entries for prev es \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>))));
-          in ex end
-        else
-          let
-            val key = run ^ "/" ^ string_of_int (nth idx k) ^ "/kept/proofs";
-            val ps = \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>;
-            val okw =
-              Lean_Blob.with_wexprs key (map_filter ml_proof cands) (fn () =>
-                eval_prove \<^Const>\<open>ok_entries_w for wprev picked ps\<close>);
-          in @{thm ok_entries_by_w} OF [weq_prev, es_eq, okw] end)
-        handle ERROR msg =>
-          let
-            (*which of them do not check there*)
-            val t =
-              if skip then \<^Const>\<open>accepted_stmts for prev es\<close>
-              else \<^Const>\<open>accepted for prev es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>;
-            val flags =
-              (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy2)) t of
-                Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
-              | Exn.Exn exn =>
-                  if Exn.is_interrupt exn then Exn.reraise exn else map (K false) cands);
-            val bad = map_filter (fn (c, ok) => if ok then NONE else SOME (cand_name c)) (cands ~~ flags);
-          in
-            if null bad then
-              error ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
-                " does not check with what was kept before it\n" ^ msg)
-            else raise Recheck bad
-          end
-      end;
-    val start4 = Timing.start ();
-    val oks =
-      let
-        val res = Par_List.map (Exn.result certify) (links ~~ (weqs_before ~~ link_defs));
-        val _ =
-          (case get_first (fn Exn.Exn (Slow msg) => SOME msg | _ => NONE) res of
-            SOME msg => error msg
-          | NONE => ());
-        val bad = maps (fn Exn.Exn (Recheck bad) => bad | _ => []) res;
-      in if null bad then map Exn.release res else raise Recheck bad end;
-
-    (*5. the model is valid*)
-    val inv' =
-      fold2 (fn ok => fn [_, env_def, model_def] => fn inv =>
-        Local_Defs.fold lthy2 [env_def, model_def]
-          ((if skip then @{thm inv_entries_ex} else @{thm inv_entries}) OF [inv, ok]))
-        oks link_defs inv;
-    val chain' =
-      (case try List.last links of
-        SOME {env, model, wenv, ...} =>
-          {env = env, model = model, inv = inv', wenv = wenv,
-           weq = Thm.transfer' lthy2 (List.last weqs)}
-      | NONE => {env = env, model = model, inv = inv, wenv = wenv, weq = weq});
-    val n_kept = length (filter I (flat flagss));
-    val _ =
-      log lthy ("  " ^ string_of_int n_kept ^ " of " ^ string_of_int (length (flat batches)) ^
-        " kept, certified (" ^ elapsed start3 ^ ", of which evaluations " ^ elapsed start4 ^ ")" ^
-        (if null no then "" else "\n  left out: " ^ commas no));
+        define_base "k"
+          \<^Const>\<open>pick wentryT for
+            \<open>HOLogic.mk_list HOLogic.boolT
+              (map (fn true => \<^Const>\<open>True\<close> | false => \<^Const>\<open>False\<close>) (flat flagss))\<close> W1\<close> lthy1;
+    val ms = map (length o filter I) flagss;
+    val koffs = fst (fold_map (fn m => fn a => (a, a + m)) ms 0);
+    val total = fold (curry op +) ms 0;
+    val links =
+      filter (fn (_, _, _, m) => m > 0)
+        (map2 (fn (k, i) => fn (a, m) => (k, i, a, m)) (map_index I idx) (koffs ~~ ms));
   in
-    {chain = chain', count = count + n, kept = kept + n_kept, left = rev no @ left, lthy = lthy2}
+    if null links then
+      (log lthy ("  0 of " ^ string_of_int (length allc) ^ " kept" ^
+         (if null no then "" else "\n  left out: " ^ commas no));
+       {chain = {env = env, model = model, inv = inv, wenv = wenv, weq = weq},
+        count = count + n, kept = kept, left = rev no @ left, lthy = lthy2})
+    else
+    let
+      (*the entries of the links, their models, and the environment after the run*)
+      val i_end = int_t (int_of i0 + total);
+      fun model_rhs prevM i = \<^Const>\<open>foldl modelT entryT for \<^Const>\<open>add_entry\<close> prevM \<open>const i "entries" entriesT\<close>\<close>;
+      val defs =
+        #1 (fold_map (fn (_, i, a, m) => fn prevM =>
+          ([(Binding.name (nm i "entries"), entriesT, entries_of (slice W a m)),
+            (Binding.name (nm i "model"), modelT, model_rhs prevM i)], const i "model" modelT)) links model)
+        |> flat;
+      val env_b = Binding.name (nm count "env");
+      val env' = const count "env" senvT;
+      val defs = defs @ [(env_b, senvT, \<^Const>\<open>senv_upto for V i_end\<close>)];
+      val (eqs, lthy3) =
+        lthy2 |> Local_Theory.background_theory_result (fn thy =>
+          add_defs defs thy) ||> reinit;
+      val eqs = map (Thm.transfer' lthy3) eqs;
+      val env_def = List.last eqs;
+      val link_defs = chop_groups 2 (take (length eqs - 1) eqs);
+      val vdef = Thm.transfer' lthy3 vdef;
+      val weq3 = Thm.transfer' lthy3 weq;
+
+      (*4. each link checks, every entry in the view up to it; without proofs, apart from the
+        proofs, and the oracle has it that there are proofs*)
+      val ok_base = weq3 RS @{thm veq_def[THEN iffD1]};
+      val venv_ok = ok_base RS @{thm conjunct1};
+      val ids_ok = (ok_base RS @{thm conjunct2}) RS @{thm conjunct1};
+      fun certify (k, i, a, m) =
+        let
+          val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ nth flagss k);
+          val limit = Int.max (Config.get lthy3 certify_seconds, Config.get lthy3 decl_seconds * length cands);
+          fun prove t =
+            if Config.get lthy3 trust then trust_oracle (Thm.cterm_of lthy3 (HOLogic.mk_Trueprop t))
+            else
+              (Timeout.apply (Time.fromSeconds limit) (fn () => eval_prove lthy3 t) ()
+               handle Timeout.TIMEOUT _ =>
+                raise Slow ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
+                  " did not check within " ^ string_of_int limit ^ " s (lean_certify_seconds)"));
+          val es = entries_of (slice W a m);
+        in
+          (if skip then
+            let
+              val okw = prove \<^Const>\<open>ok_seq_stmts_w for V \<open>at a\<close> \<open>slice W a m\<close>\<close>;
+              val _ = @{thm ok_seq_stmts_by_w} OF [okw];
+            in
+              skip_oracle (Thm.cterm_of lthy3 (HOLogic.mk_Trueprop
+                (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
+                  \<^Const>\<open>ok_seq for V \<open>at a\<close> es \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>))))
+            end
+          else
+            let
+              val key = run ^ "/" ^ string_of_int i ^ "/kept/proofs";
+              val ps = \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>;
+              val okw =
+                Lean_Blob.with_wexprs key (map_filter ml_proof cands) (fn () =>
+                  prove \<^Const>\<open>ok_seq_w for V \<open>at a\<close> \<open>slice W a m\<close> ps\<close>);
+            in (@{thm ok_seq_by_w} OF [okw]) RS @{thm ok_seq_ex_I} end)
+          handle ERROR msg =>
+            let
+              (*which of them do not check there*)
+              val t =
+                if skip then \<^Const>\<open>accepted_seq_stmts_w for V i0 W \<open>int a\<close> \<open>int (a + m)\<close>\<close>
+                else \<^Const>\<open>accepted_seq for V \<open>at a\<close> es \<open>HOLogic.mk_list tmT (map_filter proof_tm cands)\<close>\<close>;
+              val flags =
+                (case Exn.result (Timeout.apply seconds (Code_Evaluation.dynamic_value_strict lthy3)) t of
+                  Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
+                | Exn.Exn exn =>
+                    if Exn.is_interrupt exn then Exn.reraise exn else map (K false) cands);
+              val bad = map_filter (fn (c, ok) => if ok then NONE else SOME (cand_name c)) (cands ~~ flags);
+            in
+              if null bad then
+                error ("Lean_Module: the batch from " ^ cand_name (hd (nth batches k)) ^
+                  " does not check in the views of the run\n" ^ msg)
+              else raise Recheck bad
+            end
+        end;
+      val start4 = Timing.start ();
+      val oks =
+        let
+          val res = Par_List.map (Exn.result certify) links;
+          val _ =
+            (case get_first (fn Exn.Exn (Slow msg) => SOME msg | _ => NONE) res of
+              SOME msg => error msg
+            | NONE => ());
+          val bad = maps (fn Exn.Exn (Recheck bad) => bad | _ => []) res;
+        in if null bad then map Exn.release res else raise Recheck bad end;
+
+      (*5. the model is valid, link by link, in the views of the run*)
+      val inv0 = infer_instantiate lthy3 [(("ws", 0), Thm.cterm_of lthy3 W)]
+        (@{thm veq_start} OF [weq3, Thm.transfer' lthy3 inv]);
+      val len_ok = eval_prove lthy3 (HOLogic.mk_eq ((Const (\<^const_name>\<open>size\<close>, wiresT --> natT) $ W), nat_t total));
+      fun step ((k, i, a, m), (ok, [entries_def, model_def])) invk =
+        let
+          val am = eval_prove lthy3 \<^Const>\<open>less_eq natT for \<^Const>\<open>plus natT for \<open>nat_t a\<close> \<open>nat_t m\<close>\<close>
+            \<open>Const (\<^const_name>\<open>size\<close>, wiresT --> natT) $ W\<close>\<close>;
+          val ok' = Local_Defs.unfold lthy3 [vdef] ok;
+          val th = @{thm inv_seq_ex} OF [venv_ok, ids_ok, am, invk, ok'];
+          val th = Local_Defs.fold lthy3 [entries_def, model_def] th;
+          val sum = simp_eq lthy3 \<^Const>\<open>plus natT for \<open>nat_t a\<close> \<open>nat_t m\<close>\<close> (nat_t (a + m));
+        in Local_Defs.unfold lthy3 [sum] th end;
+      val inv_raw =
+        fold2 (fn link => fn (ok, ld) => fn invk => step (link, (ok, ld)) invk)
+          links (oks ~~ link_defs) (Local_Defs.unfold lthy3 [vdef] inv0);
+      val i_eq = simp_eq lthy3 (at total) i_end;
+      val inv' =
+        inv_raw |> Local_Defs.unfold lthy3 [i_eq] |> Local_Defs.fold lthy3 [vdef] |> Local_Defs.fold lthy3 [env_def];
+      val weq' =
+        (@{thm veq_vexts_all} OF [weq3, len_ok RS @{thm sym}])
+        |> Local_Defs.unfold lthy3 [i_eq] |> Local_Defs.fold lthy3 [vdef] |> Local_Defs.fold lthy3 [env_def];
+      val lthy4 = lthy3 |> Local_Theory.background_theory (env_code [weq']) |> reinit;
+      val model' = const (#2 (List.last links)) "model" modelT;
+      val n_kept = total;
+      val _ =
+        log lthy ("  " ^ string_of_int n_kept ^ " of " ^ string_of_int (length allc) ^
+          " kept, certified (" ^ elapsed start3 ^ ", of which evaluations " ^ elapsed start4 ^ ")" ^
+          (if null no then "" else "\n  left out: " ^ commas no));
+    in
+      {chain = {env = env', model = model', inv = Thm.transfer' lthy4 inv', wenv = V,
+        weq = Thm.transfer' lthy4 weq'},
+       count = count + n, kept = kept + n_kept, left = rev no @ left, lthy = lthy4}
+    end
   end;
 
 (*an axiom, as the next link of the chain; NONE if it cannot be justified here*)
@@ -1196,9 +1283,9 @@ fun commit_axiom name (c, ps, ty) ({chain = {env, model, inv, wenv, weq}, count,
       infer_instantiate lthy1
         [(("c", 0), Thm.cterm_of lthy1 (lit_of_name c)), (("ps", 0), Thm.cterm_of lthy1 (lits ps)),
          (("ty", 0), Thm.cterm_of lthy1 (wexpr ty))]
-        (@{thm wenv_ax} OF weq_parts (Thm.transfer' lthy1 weq));
+        (@{thm veq_ax} OF [Thm.transfer' lthy1 weq]);
     val (wenv', weq', lthy2) =
-      wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv")) \<^Const>\<open>wenv_ext for wenv w\<close>
+      wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv")) \<^Const>\<open>vext for wenv \<open>veq_id weq\<close> w\<close>
         rule (take 2 eqs) lthy1;
   in
     {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
@@ -1340,11 +1427,11 @@ fun commit_natops name eqs (st0 as {chain = {env = env0, inv = inv0, ...}, count
         val rule =
           infer_instantiate lthy'
             [(("cn", 0), Thm.cterm_of lthy' (lit_of_name c)), (("opn", 0), Thm.cterm_of lthy' wfn)]
-            (@{thm wenv_natop_sound} OF weq_parts (Thm.transfer' lthy' weq));
+            (@{thm veq_natop} OF [Thm.transfer' lthy' weq]);
         val wname = name ^ "_" ^ string_of_int count ^ "_wenv";
         val (wenv', weq', lthy'') =
           wlink ("Lean_Module_" ^ wname) (Binding.name wname)
-            \<^Const>\<open>wenv_natop for wenv \<open>lit_of_name c\<close> wfn\<close>
+            \<^Const>\<open>vnatop for wenv \<open>veq_id weq\<close> \<open>lit_of_name c\<close> wfn\<close>
               (Local_Defs.unfold lthy' @{thms natfn_of_w.simps} rule) [eq] lthy';
       in
         {chain = {env = env', model = model, inv = Thm.transfer' lthy'' inv', wenv = wenv', weq = weq'},
@@ -1407,11 +1494,11 @@ type model_link =
 
 val acc_link: model_link =
   {ext = \<^Const>\<open>ext_acc\<close>, add = \<^Const>\<open>add_acc\<close>, ok = \<^Const>\<open>acc_ok\<close>,
-   inv_ext = @{thm inv_acc}, wenv_ext = @{thm wenv_acc}, wires = \<^Const>\<open>acc_wires\<close>};
+   inv_ext = @{thm inv_acc}, wenv_ext = @{thm veq_acc}, wires = \<^Const>\<open>acc_wires\<close>};
 
 val pempty_link: model_link =
   {ext = \<^Const>\<open>ext_pempty\<close>, add = \<^Const>\<open>add_pempty\<close>, ok = \<^Const>\<open>pempty_ok\<close>,
-   inv_ext = @{thm inv_pempty}, wenv_ext = @{thm wenv_pempty}, wires = \<^Const>\<open>pempty_wires\<close>};
+   inv_ext = @{thm inv_pempty}, wenv_ext = @{thm veq_pempty}, wires = \<^Const>\<open>pempty_wires\<close>};
 
 fun commit_model_link ({ext, add, ok = okC, inv_ext, wenv_ext, wires}: model_link) name ts
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) =
@@ -1444,10 +1531,10 @@ fun commit_model_link ({ext, add, ok = okC, inv_ext, wenv_ext, wires}: model_lin
     val rule =
       infer_instantiate lthy1
         (map2 (fn x => fn w => ((x, 0), Thm.cterm_of lthy1 w)) (take (length wargs) ["a", "b", "c", "d"]) wargs)
-        (wenv_ext OF weq_parts (Thm.transfer' lthy1 weq));
+        (wenv_ext OF [Thm.transfer' lthy1 weq]);
     val (wenv', weq', lthy2) =
       wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv"))
-        (wexts wenv (list_comb (wires, wargs))) rule [hd eqs] lthy1;
+        (wexts (veq_id weq) wenv (list_comb (wires, wargs))) rule [hd eqs] lthy1;
   in
     {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
      count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
@@ -1484,10 +1571,10 @@ fun commit_quot name ts ({chain = {env, model, inv, wenv, weq}, count, kept, lef
     val rule =
       infer_instantiate lthy1
         (map2 (fn x => fn w => ((x, 0), Thm.cterm_of lthy1 w)) ["a", "b", "c", "d", "e", "f"] wargs)
-        (@{thm wenv_quot} OF weq_parts (Thm.transfer' lthy1 weq));
+        (@{thm veq_quot} OF [Thm.transfer' lthy1 weq]);
     val (wenv', weq', lthy2) =
       wlink ("Lean_Module_" ^ nm "w") (Binding.name (nm "wenv"))
-        (wexts wenv (list_comb (\<^Const>\<open>quot_wires\<close>, wargs))) rule [hd eqs] lthy1;
+        (wexts (veq_id weq) wenv (list_comb (\<^Const>\<open>quot_wires\<close>, wargs))) rule [hd eqs] lthy1;
   in
     {chain = {env = env', model = model', inv = Thm.transfer' lthy2 inv', wenv = wenv', weq = weq'},
      count = count + 1, kept = kept + 1, left = left, lthy = lthy2}: state
@@ -1547,12 +1634,16 @@ fun process name refs skip search seconds batches st =
                commit_rechecked (excluded @ bad) run st)
           | Exn.Exn exn => Exn.reraise exn)
       end;
+    (*these evaluate on the environment: what waits to be compiled is compiled first*)
+    fun flushed ({chain, count, kept, left, lthy}: state) =
+      {chain = chain, count = count, kept = kept, left = left,
+       lthy = lthy |> Local_Theory.background_theory flush |> reinit}: state;
     fun go [] st = st
-      | go ([CAcc (a, b, c, d)] :: rest) st = go rest (model_link acc_link "Acc" [a, b, c, d] st)
-      | go ([CPEmpty (a, b)] :: rest) st = go rest (model_link pempty_link "PEmpty" [a, b] st)
-      | go ([CQuot ts] :: rest) st = go rest (quot ts st)
-      | go ([CAx ax] :: rest) st = go rest (axiom ax st)
-      | go ([COps eqs] :: rest) st = go rest (try_natops name eqs st)
+      | go ([CAcc (a, b, c, d)] :: rest) st = go rest (model_link acc_link "Acc" [a, b, c, d] (flushed st))
+      | go ([CPEmpty (a, b)] :: rest) st = go rest (model_link pempty_link "PEmpty" [a, b] (flushed st))
+      | go ([CQuot ts] :: rest) st = go rest (quot ts (flushed st))
+      | go ([CAx ax] :: rest) st = go rest (axiom ax (flushed st))
+      | go ([COps eqs] :: rest) st = go rest (try_natops name eqs (flushed st))
       | go bs st =
           let val (run, rest) = chop_prefix (not o is_ax) bs
           in go rest (commit_rechecked [] run st) end;
@@ -1566,7 +1657,13 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
   let
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
-    val skip = Config.get lthy0 skip_proofs;
+    (*trusted: without proofs and without a search, nothing evaluated (lean_trust)*)
+    val trusted = Config.get lthy0 trust;
+    (*checked: what trusted modules left to be compiled is compiled first (Pending_Compile)*)
+    val lthy0 =
+      if trusted orelse null (Pending_Compile.get (Proof_Context.theory_of lthy0)) then lthy0
+      else lthy0 |> Local_Theory.background_theory flush |> reinit;
+    val skip = Config.get lthy0 skip_proofs orelse trusted;
     (*with a plan that is there: only what it lists, and no search; without proofs, the plan
       of the full mode if there is one, and one of its own otherwise*)
     val full_path = Option.map (fn (p, _) => Path.append master (Path.explode p)) plan;
@@ -1583,6 +1680,7 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     val refs = refs_of consts;
     val all_cands =
       candidates consts
+      |> not (Config.get lthy0 litdefs) ? filter_out (fn CLit _ => true | _ => false)
       (*without proofs: everything as statements, as a module of the chain is checked in full; in
         a search, what is not needed may be left out (lean_keep_all keeps it, for a cone)*)
       |> skip ? (if by_full_plan orelse not (searching orelse Config.get lthy0 search_anew)
@@ -1601,6 +1699,7 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
       declaration of the plan, or of the module if there is none, has to check. Without proofs the
       plan of the full mode is not searched anew: it is not this mode's*)
     val search =
+      not trusted andalso
       (searching orelse Config.get lthy0 search_anew) andalso not (skip andalso by_full_plan);
     val planned = if search then NONE else Option.map Symtab.make_set plan_lines;
     val cands =
@@ -1654,6 +1753,12 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
         string_of_int (length bs) ^ " batches" ^
         (if null too_large then "" else "\n  too large: " ^ commas too_large));
     val seconds = Time.fromSeconds (Config.get lthy0 batch_seconds);
+    val _ =
+      (Lean_Memo.limit := Config.get lthy0 memo_max;
+       Lean_Memo.after := Config.get lthy0 memo_after;
+       Lean_Memo.evict := Config.get lthy0 memo_evict;
+       Lean_Memo.measure := Config.get lthy0 memo_measure;
+       Lean_Memo.reset ());
     val start = Timing.start ();
     val {chain, kept, left, lthy, count, ...} =
       process name refs skip search seconds bs
@@ -1683,7 +1788,8 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
           end
       | _ => ());
     val summary =
-      "Lean module " ^ quote name ^ (if skip then ", without proofs" else "") ^ ": " ^
+      "Lean module " ^ quote name ^
+        (if trusted then ", trusted" else if skip then ", without proofs" else "") ^ ": " ^
         string_of_int kept ^ " declarations in " ^
         string_of_int count ^ " links, " ^
         (if search then string_of_int (length left) ^ " left out"
@@ -1692,6 +1798,11 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
          else "all of them") ^
         " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
+    val _ =
+      log lthy0 ("  memo tables: at most " ^ string_of_int (! Lean_Memo.max_entries) ^
+        " entries" ^ (if ! Lean_Memo.max_contexts > 0 then " in " ^ string_of_int (! Lean_Memo.max_contexts) ^
+          " contexts" else "") ^ ", " ^ string_of_int (! Lean_Memo.dropped) ^ " generations dropped" ^
+        implode (map (fn l => "\n    " ^ l) (Lean_Memo.report ())));
     val _ =
       writeln (summary ^
         (if null left then ""
@@ -1837,12 +1948,25 @@ val _ =
         val name =
           String.translate (fn #"." => "_" | c => String.str c)
             (Path.implode (Path.base (#1 (Path.split_ext src_path))));
-        (*without a declared plan: all of the module; a search writes its plan to the plan directory*)
+        (*without a declared plan: all of the module; a search writes its plan to the plan
+          directory. Trusted (lean_trust): the newest plan of the module there, if any.*)
+        val base = Path.implode (Path.base (#1 (Path.split_ext src_path)));
+        val master = Resources.master_directory thy;
+        val trusted_plan =
+          if not (Config.get lthy trust) then NONE
+          else
+            get_first (fn ext =>
+              let
+                val p = Path.append (Path.explode (Config.get lthy plan_dir)) (Path.basic (base ^ ext));
+                val full = Path.append master p;
+              in if File.exists full then SOME (Path.implode p, SOME (File.read_lines full)) else NONE end)
+            [".plan.skip.new", ".plan.skip", ".plan.new", ".plan"];
         val plan =
           (case Pending_Plan.get thy of
             SOME (p, lines) => SOME (p, SOME lines)
           | NONE =>
-              if Config.get lthy search_anew then
+              if is_some trusted_plan then trusted_plan
+              else if Config.get lthy search_anew then
                 SOME (Path.implode (Path.append (Path.explode (Config.get lthy plan_dir))
                   (Path.basic (Path.implode (Path.base (#1 (Path.split_ext src_path))) ^ ".plan"))),
                   NONE)

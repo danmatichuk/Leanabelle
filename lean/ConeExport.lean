@@ -51,7 +51,10 @@ partial def stmtCone (env : Environment) (checked : NameSet) (roots : List Name)
 partial def coneWithEqs (env : Environment) (roots : List Name) : List Name × NameSet := Id.run do
   let checked := roots.foldl (·.insert ·) ({} : NameSet)
   let eqs := natOpEqs.foldl (init := []) fun acc (_, es) => acc ++ es
-  let mut names := roots ++ eqs
+  -- the constants that the model of the checker has as a group (Lean_Module: acc_names,
+  -- quot_names, pempty_names) are taken only when all of the group is there
+  let groups := [``Quot.ind, ``Quot.sound, ``Acc.rec, ``PEmpty.rec]
+  let mut names := roots ++ eqs ++ groups
   let mut reach := stmtCone env checked names
   let mut changed := true
   while changed do

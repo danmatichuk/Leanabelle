@@ -1,0 +1,16 @@
+Std.Iter.Total
+Std.Iter.Total.rec
+Std.Iter.Total._sizeOf_1
+Std.Iter.Total._sizeOf_inst
+Std.Iter.Total.casesOn
+Std.Iter.Total.ctorIdx
+Std.Iter.Total.it
+Std.Iter.Total.mk._flat_ctor
+Std.Iter.Total.noConfusionType
+Std.Iter.Total.noConfusion
+Std.Iter.Total.mk.noConfusion
+Std.Iter.Total.mk.inj
+Std.Iter.Total.mk.injEq
+Std.Iter.Total.mk.sizeOf_spec
+Std.Iter.Total.recOn
+Std.Iter.ensureTermination

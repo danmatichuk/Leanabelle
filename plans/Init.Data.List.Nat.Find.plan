@@ -1,0 +1,16 @@
+_private.Init.Data.List.Nat.Find.0.List.find?_eq_some_iff_getElem._proof_1
+List.find?_eq_some_iff_getElem._proof_2
+_private.Init.Data.List.Nat.Find.0.List.find?_eq_some_iff_getElem._simp_1_1
+_private.Init.Data.List.Nat.Find.0.List.find?_eq_some_iff_getElem._simp_1_2
+_private.Init.Data.List.Nat.Find.0.List.find?_eq_some_iff_getElem._simp_1_3
+_private.Init.Data.List.Nat.Find.0.List.find?_eq_some_iff_getElem._proof_1_4
+List.find?_eq_some_iff_getElem
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._simp_1_1
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._simp_1_2
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._simp_1_3
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._simp_1_4
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._simp_1_5
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._simp_1_6
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some.match_1_7
+_private.Init.Data.List.Nat.Find.0.List.findIdx?_eq_some_le_of_findIdx?_eq_some._proof_1_9
+List.findIdx?_eq_some_le_of_findIdx?_eq_some

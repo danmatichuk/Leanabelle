@@ -18,7 +18,7 @@ definition base_senv :: senv where
        ((Name STR ''Eq''), ([(Name STR ''u_1'')], the_tm eq_ty)), ((Name STR ''Eq.refl''), ([(Name STR ''u_1'')], the_tm eqrefl_ty)),
        ((Name STR ''Eq.rec''), ([(Name STR ''u''), (Name STR ''u_1'')], the_tm eqrec_ty))],
      s_defn = Map.empty, s_struct = Map.empty, s_natop = Map.empty,
-     s_rule = Map.empty\<rparr>"
+     s_rule = Map.empty, s_litdef = Map.empty\<rparr>"
 
 definition base_model :: model where
   "base_model = \<lparr>
@@ -54,6 +54,10 @@ proof (intro conjI)
     by (simp add: structs_ok_def base_model_def base_senv_def)
   show "natops_ok base_model base_senv"
     by (simp add: natops_ok_def base_senv_def)
+  show "lits_closed base_senv"
+    by (simp add: lits_closed_def base_senv_def)
+  show "lits_ok base_model base_senv"
+    by (simp add: lits_ok_def base_senv_def)
 qed
 
 theorem inv_port:

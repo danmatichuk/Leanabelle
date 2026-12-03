@@ -34,7 +34,7 @@ fun natfn_of_w :: "wnatfn \<Rightarrow> natfn" where
 
 datatype wenv = WEnv
   (w_const: "(String.literal list \<times> wexpr) wtab")
-  (w_defn: "(String.literal list \<times> wexpr \<times> integer) wtab")
+  (w_defn: "(String.literal list \<times> wexpr \<times> integer \<times> bool) wtab")
   (w_struct: "(String.literal \<times> integer \<times> integer) wtab")
   (w_natop: "wnatfn wtab")
   (w_rule: "(integer \<times> (String.literal \<times> integer \<times> String.literal) list) wtab")
@@ -48,23 +48,38 @@ definition wrule_of ::
   "wrule_of x = (case x of (k, rs) \<Rightarrow>
      (nat_of_integer k, map (\<lambda>(c, np, E). (Name c, nat_of_integer np, Name E)) rs))"
 
+text \<open>
+  A definition, and whether it is recorded as a structure built from its parameters
+  (\<open>s_litdef\<close>): what is recorded is computed from it when it is looked up.
+\<close>
+definition defn_of_w :: "String.literal list \<times> wexpr \<times> integer \<times> bool \<Rightarrow> name list \<times> tm \<times> nat" where
+  "defn_of_w x = (case x of (ps, v, k, b) \<Rightarrow> (map Name ps, tm_of_w v, nat_of_integer k))"
+
+definition litdef_of_w ::
+  "String.literal list \<times> wexpr \<times> integer \<times> bool \<Rightarrow> (fvarId list \<times> tm list \<times> tm) option" where
+  "litdef_of_w x = (case x of (ps, v, k, b) \<Rightarrow> if b then lit_data (tm_of_w v) else None)"
+
 text \<open>The environment that it stands for.\<close>
 definition senv_of_wenv :: "wenv \<Rightarrow> senv" where
   "senv_of_wenv W = \<lparr>
      s_const = (\<lambda>x. map_option (\<lambda>(ps, ty). (map Name ps, tm_of_w ty))
        (rbt_lookup (w_const W) (name_lit x))),
-     s_defn = (\<lambda>x. map_option (\<lambda>(ps, v, k). (map Name ps, tm_of_w v, nat_of_integer k))
-       (rbt_lookup (w_defn W) (name_lit x))),
+     s_defn = (\<lambda>x. map_option defn_of_w (rbt_lookup (w_defn W) (name_lit x))),
      s_struct = (\<lambda>x. map_option (\<lambda>(ctor, np, nf). (Name ctor, nat_of_integer np, nat_of_integer nf))
        (rbt_lookup (w_struct W) (name_lit x))),
      s_natop = (\<lambda>x. map_option natfn_of_w (rbt_lookup (w_natop W) (name_lit x))),
-     s_rule = (\<lambda>x. map_option wrule_of (rbt_lookup (w_rule W) (name_lit x)))\<rparr>"
+     s_rule = (\<lambda>x. map_option wrule_of (rbt_lookup (w_rule W) (name_lit x))),
+     s_litdef = (\<lambda>x. Option.bind (rbt_lookup (w_defn W) (name_lit x)) litdef_of_w)\<rparr>"
 
 text \<open>Extending it by an entry, as \<open>ext_entry\<close> does with the entry that it stands for.\<close>
 fun wenv_ext :: "wenv \<Rightarrow> wentry \<Rightarrow> wenv" where
   "wenv_ext (WEnv c d s n r) (WDef cn ps ty v h) =
      WEnv (rbt_insert cn (ps, ty) c)
-       (case h of Some k \<Rightarrow> rbt_insert cn (ps, v, k) d | None \<Rightarrow> d) s n r"
+       (case h of
+          Some k \<Rightarrow> rbt_insert cn (ps, v, k, False) d
+        | None \<Rightarrow> (case rbt_lookup d cn of
+            Some (ps', v', k', b) \<Rightarrow> rbt_insert cn (ps', v', k', False) d
+          | None \<Rightarrow> d)) s n r"
 | "wenv_ext (WEnv c d s n r) (WStruct S ctor ps tyS cty np nf) =
      WEnv (rbt_insert ctor (ps, cty) (rbt_insert S (ps, tyS) c)) d
        (rbt_insert S (ctor, np, nf) s) n r"
@@ -74,6 +89,10 @@ fun wenv_ext :: "wenv \<Rightarrow> wentry \<Rightarrow> wenv" where
             Some (k', rs) \<Rightarrow> if nat_of_integer k' = nat_of_integer k then rs else [] | None \<Rightarrow> []);
           old = (case rbt_lookup r cn of Some x \<Rightarrow> x | None \<Rightarrow> (0, []))
       in WEnv c d s n (rbt_insert R (k, (cn, np, E) # rs) (rbt_insert cn old r)))"
+| "wenv_ext (WEnv c d s n r) (WLitDef D) =
+     (case rbt_lookup d D of
+        Some (ps, v, k, b) \<Rightarrow> WEnv c (rbt_insert D (ps, v, k, True) d) s n r
+      | None \<Rightarrow> WEnv c d s n r)"
 
 fun wenv_natop :: "wenv \<Rightarrow> String.literal \<Rightarrow> wnatfn \<Rightarrow> wenv" where
   "wenv_natop (WEnv c d s n r) cn opn = WEnv c d s (rbt_insert cn opn n) r"
@@ -96,7 +115,7 @@ proof (cases W)
     case (WDef cn ps ty v h)
     with WEnv ok show ?thesis
       by (auto simp: senv_of_wenv_def ext1_def rbt_lookup_rbt_insert fun_eq_iff name_eq_lit
-          split: option.splits)
+          defn_of_w_def litdef_of_w_def split: option.splits)
   next
     case (WStruct S ctor ps tyS cty np nf)
     with WEnv ok show ?thesis
@@ -110,6 +129,11 @@ proof (cases W)
     with WEnv ok show ?thesis
       by (auto simp: senv_of_wenv_def ext_rule_def rbt_lookup_rbt_insert fun_eq_iff name_eq_lit
           Let_def wrule_of_def split: option.splits)
+  next
+    case (WLitDef D)
+    with WEnv ok show ?thesis
+      by (auto simp: senv_of_wenv_def ext_lit_def lit_entry_def rbt_lookup_rbt_insert fun_eq_iff
+          name_eq_lit defn_of_w_def litdef_of_w_def split: option.splits)
   qed
 qed
 
@@ -144,12 +168,25 @@ lemma wenv_natop_sound:
 
 section \<open>The representation in code\<close>
 
+text \<open>
+  A constant of the base is converted from its wire form when it is looked up. The checker looks
+  up the type of a constant whenever it infers one, and the value of a definition whenever it
+  unfolds it, many times for the same constant; so the conversions are cached, by name, in two
+  tables of the environment (\<open>smemo\<close>, \<open>CIC_SRun\<close>). The tables are made where the environment is
+  (\<open>senv_of_wenv\<close>), which is in every evaluation of the checker, and are not kept beyond it.
+\<close>
+type_synonym 'v conv_tab = "(String.literal, 'v option) smemo_tab"
+
+type_synonym litdef = "fvarId list \<times> tm list \<times> tm"
+
 definition Senv ::
-  "wenv \<Rightarrow> (String.literal, name list \<times> tm) mapping \<Rightarrow>
+  "wenv \<Rightarrow> (name list \<times> tm) conv_tab \<Rightarrow> (name list \<times> tm \<times> nat) conv_tab \<Rightarrow> litdef conv_tab \<Rightarrow>
+   (String.literal, name list \<times> tm) mapping \<Rightarrow>
    (String.literal, name list \<times> tm \<times> nat) mapping \<Rightarrow>
    (String.literal, name \<times> nat \<times> nat) mapping \<Rightarrow> (String.literal, natfn) mapping \<Rightarrow>
-   (String.literal, nat \<times> (name \<times> nat \<times> name) list) mapping \<Rightarrow> 'z \<Rightarrow> 'z senv_scheme" where
-  "Senv W c d s n r z = \<lparr>
+   (String.literal, nat \<times> (name \<times> nat \<times> name) list) mapping \<Rightarrow>
+   (String.literal, litdef option) mapping \<Rightarrow> 'z \<Rightarrow> 'z senv_scheme" where
+  "Senv W Kc Kd Kl c d s n r l z = \<lparr>
      s_const = (\<lambda>x. case Mapping.lookup c (name_lit x) of
         Some v \<Rightarrow> Some v | None \<Rightarrow> s_const (senv_of_wenv W) x),
      s_defn = (\<lambda>x. case Mapping.lookup d (name_lit x) of
@@ -159,36 +196,45 @@ definition Senv ::
      s_natop = (\<lambda>x. case Mapping.lookup n (name_lit x) of
         Some v \<Rightarrow> Some v | None \<Rightarrow> s_natop (senv_of_wenv W) x),
      s_rule = (\<lambda>x. case Mapping.lookup r (name_lit x) of
-        Some v \<Rightarrow> Some v | None \<Rightarrow> s_rule (senv_of_wenv W) x), \<dots> = z\<rparr>"
+        Some v \<Rightarrow> Some v | None \<Rightarrow> s_rule (senv_of_wenv W) x),
+     s_litdef = (\<lambda>x. case Mapping.lookup l (name_lit x) of
+        Some v \<Rightarrow> v | None \<Rightarrow> s_litdef (senv_of_wenv W) x), \<dots> = z\<rparr>"
 
 code_datatype Senv
 
 lemma Senv_sel [code]:
-  "s_const (Senv W c d s n r z) x = (case Mapping.lookup c (name_lit x) of
+  "s_const (Senv W Kc Kd Kl c d s n r l z) x = (case Mapping.lookup c (name_lit x) of
      Some v \<Rightarrow> Some v
-   | None \<Rightarrow> map_option (\<lambda>(ps, ty). (map Name ps, tm_of_w ty)) (rbt_lookup (w_const W) (name_lit x)))"
-  "s_defn (Senv W c d s n r z) x = (case Mapping.lookup d (name_lit x) of
+   | None \<Rightarrow> smemo Kc (hash_wlit (name_lit x))
+       (\<lambda>l. map_option (\<lambda>(ps, ty). (map Name ps, tm_of_w ty)) (rbt_lookup (w_const W) l))
+       (name_lit x))"
+  "s_defn (Senv W Kc Kd Kl c d s n r l z) x = (case Mapping.lookup d (name_lit x) of
      Some v \<Rightarrow> Some v
-   | None \<Rightarrow> map_option (\<lambda>(ps, v, k). (map Name ps, tm_of_w v, nat_of_integer k))
-       (rbt_lookup (w_defn W) (name_lit x)))"
-  "s_struct (Senv W c d s n r z) x = (case Mapping.lookup s (name_lit x) of
+   | None \<Rightarrow> smemo Kd (hash_wlit (name_lit x))
+       (\<lambda>lt. map_option defn_of_w (rbt_lookup (w_defn W) lt))
+       (name_lit x))"
+  "s_struct (Senv W Kc Kd Kl c d s n r l z) x = (case Mapping.lookup s (name_lit x) of
      Some v \<Rightarrow> Some v
    | None \<Rightarrow> map_option (\<lambda>(ctor, np, nf). (Name ctor, nat_of_integer np, nat_of_integer nf))
        (rbt_lookup (w_struct W) (name_lit x)))"
-  "s_natop (Senv W c d s n r z) x = (case Mapping.lookup n (name_lit x) of
+  "s_natop (Senv W Kc Kd Kl c d s n r l z) x = (case Mapping.lookup n (name_lit x) of
      Some v \<Rightarrow> Some v | None \<Rightarrow> map_option natfn_of_w (rbt_lookup (w_natop W) (name_lit x)))"
-  "s_rule (Senv W c d s n r z) x = (case Mapping.lookup r (name_lit x) of
+  "s_rule (Senv W Kc Kd Kl c d s n r l z) x = (case Mapping.lookup r (name_lit x) of
      Some v \<Rightarrow> Some v | None \<Rightarrow> map_option wrule_of (rbt_lookup (w_rule W) (name_lit x)))"
-  by (auto simp: Senv_def senv_of_wenv_def split: option.splits)
+  "s_litdef (Senv W Kc Kd Kl c d s n r l z) x = (case Mapping.lookup l (name_lit x) of
+     Some v \<Rightarrow> v
+   | None \<Rightarrow> smemo Kl (hash_wlit (name_lit x))
+       (\<lambda>lt. Option.bind (rbt_lookup (w_defn W) lt) litdef_of_w) (name_lit x))"
+  by (auto simp: Senv_def senv_of_wenv_def smemo_def split: option.splits)
 
 lemma senv_of_wenv_Senv:
-  "senv_of_wenv W = Senv W Mapping.empty Mapping.empty Mapping.empty Mapping.empty Mapping.empty ()"
+  "senv_of_wenv W = Senv W SMemo_Tab SMemo_Tab SMemo_Tab Mapping.empty Mapping.empty Mapping.empty Mapping.empty Mapping.empty Mapping.empty ()"
   by (simp add: Senv_def)
 
 text \<open>The code equation of an environment with a compiled base.\<close>
 lemma senv_code:
   "E = senv_of_wenv W \<Longrightarrow>
-   E = Senv W Mapping.empty Mapping.empty Mapping.empty Mapping.empty Mapping.empty ()"
+   E = Senv W SMemo_Tab SMemo_Tab SMemo_Tab Mapping.empty Mapping.empty Mapping.empty Mapping.empty Mapping.empty Mapping.empty ()"
   by (simp add: senv_of_wenv_Senv)
 
 lemma upd_lookup:
@@ -198,34 +244,40 @@ lemma upd_lookup:
   by (rule HOL.ext) (simp add: lookup_update' name_eq_iff)
 
 lemma ext1_Senv [code]:
-  "ext1 (Senv W c d s n r z) dd = (case dd of (cn, ps, ty, v, h) \<Rightarrow>
-     Senv W (Mapping.update (name_lit cn) (ps, ty) c)
-       (case h of Some k \<Rightarrow> Mapping.update (name_lit cn) (ps, v, k) d | None \<Rightarrow> d) s n r z)"
-  by (auto simp: ext1_def Senv_def upd_lookup split: prod.splits option.splits)
+  "ext1 (Senv W Kc Kd Kl c d s n r l z) dd = (case dd of (cn, ps, ty, v, h) \<Rightarrow>
+     Senv W Kc Kd Kl (Mapping.update (name_lit cn) (ps, ty) c)
+       (case h of Some k \<Rightarrow> Mapping.update (name_lit cn) (ps, v, k) d | None \<Rightarrow> d) s n r
+       (Mapping.update (name_lit cn) None l) z)"
+  by (auto simp: ext1_def Senv_def upd_lookup lookup_update' name_eq_iff fun_eq_iff split: prod.splits option.splits)
 
 lemma ext_struct_Senv [code]:
-  "ext_struct (Senv W c d s n r z) dd = (case dd of (S, ctor, ps, tyS, cty, np, nf) \<Rightarrow>
-     Senv W (Mapping.update (name_lit ctor) (ps, cty) (Mapping.update (name_lit S) (ps, tyS) c)) d
-       (Mapping.update (name_lit S) (ctor, np, nf) s) n r z)"
+  "ext_struct (Senv W Kc Kd Kl c d s n r l z) dd = (case dd of (S, ctor, ps, tyS, cty, np, nf) \<Rightarrow>
+     Senv W Kc Kd Kl (Mapping.update (name_lit ctor) (ps, cty) (Mapping.update (name_lit S) (ps, tyS) c)) d
+       (Mapping.update (name_lit S) (ctor, np, nf) s) n r l z)"
   by (auto simp: ext_struct_def Senv_def upd_lookup split: prod.splits)
 
 lemma ext_ax_Senv [code]:
-  "ext_ax (Senv W c d s n r z) dd = (case dd of (cn, ps, ty) \<Rightarrow>
-     Senv W (Mapping.update (name_lit cn) (ps, ty) c) d s n r z)"
+  "ext_ax (Senv W Kc Kd Kl c d s n r l z) dd = (case dd of (cn, ps, ty) \<Rightarrow>
+     Senv W Kc Kd Kl (Mapping.update (name_lit cn) (ps, ty) c) d s n r l z)"
   by (auto simp: ext_ax_def Senv_def upd_lookup split: prod.splits)
 
 lemma ext_natop_Senv [code]:
-  "ext_natop (Senv W c d s n r z) cn opn = Senv W c d s (Mapping.update (name_lit cn) opn n) r z"
+  "ext_natop (Senv W Kc Kd Kl c d s n r l z) cn opn = Senv W Kc Kd Kl c d s (Mapping.update (name_lit cn) opn n) r l z"
   by (simp add: ext_natop_def Senv_def upd_lookup)
 
 lemma ext_rule_Senv [code]:
-  "ext_rule (Senv W c d s n r z) R k cn np E =
-     (let C = Senv W c d s n r z;
+  "ext_rule (Senv W Kc Kd Kl c d s n r l z) R k cn np E =
+     (let C = Senv W Kc Kd Kl c d s n r l z;
           rs = (case s_rule C R of Some (k', rs) \<Rightarrow> if k' = k then rs else [] | None \<Rightarrow> []);
           old = (case s_rule C cn of Some x \<Rightarrow> x | None \<Rightarrow> (0, []))
-      in Senv W c d s n
-        (Mapping.update (name_lit R) (k, (cn, np, E) # rs) (Mapping.update (name_lit cn) old r)) z)"
+      in Senv W Kc Kd Kl c d s n
+        (Mapping.update (name_lit R) (k, (cn, np, E) # rs) (Mapping.update (name_lit cn) old r)) l z)"
   by (simp add: ext_rule_def Senv_def upd_lookup Let_def)
+
+lemma ext_lit_Senv [code]:
+  "ext_lit (Senv W Kc Kd Kl c d s n r l z) D =
+     Senv W Kc Kd Kl c d s n r (Mapping.update (name_lit D) (lit_entry (Senv W Kc Kd Kl c d s n r l z) D) l) z"
+  by (auto simp: ext_lit_def lit_entry_def Senv_def lookup_update' name_eq_iff fun_eq_iff)
 
 section \<open>The base environment\<close>
 

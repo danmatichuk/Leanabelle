@@ -1677,7 +1677,7 @@ def isIndPred (I : Name) : MetaM Bool := do
   if ind.all.length != 1 || ind.isNested then return false
   let some (.recInfo rv) := (← getEnv).find? (mkRecName I) | return false
   if rv.levelParams.length != ind.levelParams.length then return false
-  forallTelescope ind.type fun _ r => return r.isProp
+  forallTelescopeReducing ind.type fun _ r => return r.isProp
 
 /-- Is this the type of a recursive argument, `∀ ys, I ps t`? -/
 def isRecArg (I : Name) (ty : Expr) : MetaM Bool :=
@@ -1735,9 +1735,9 @@ def implIndPred (I : Name) : MetaM Unit := do
   let prop := mkSort Level.zero
   -- the type of predicates on the indices, at given parameters
   let predTy (ps : Array Expr) : MetaM Expr := do
-    forallTelescope (← instantiateForall ind.type ps) fun is _ => mkForallFVars is prop
+    forallTelescopeReducing (← instantiateForall ind.type ps) fun is _ => mkForallFVars is prop
   -- the type: `fun ps is => ∀ P, closed P → P is`
-  let tyVal ← forallTelescope ind.type fun xs _ => do
+  let tyVal ← forallTelescopeReducing ind.type fun xs _ => do
     let ps := xs.extract 0 np
     let is := xs.extract np xs.size
     withLocalDeclD `P (← predTy ps) fun P =>
@@ -1781,7 +1781,7 @@ def implIndPred (I : Name) : MetaM Unit := do
       withLocalDeclD `h (mkAppN Ic js) fun h =>
         withLocalDeclD `mh (mkAppN motive (js.push h)) fun mh =>
           mkLambdaFVars #[h, mh] (if first then h else mh)
-    let Q ← forallTelescope (← instantiateForall ind.type ps) fun js _ =>
+    let Q ← forallTelescopeReducing (← instantiateForall ind.type ps) fun js _ =>
       withLocalDeclD `q prop fun q => do
         mkLambdaFVars js (← mkForallFVars #[q] (← mkArrow (← contTy js q) q))
     let mut cases := #[]

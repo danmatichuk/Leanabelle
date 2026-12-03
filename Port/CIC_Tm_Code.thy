@@ -1,5 +1,5 @@
 theory CIC_Tm_Code
-  imports CIC_Base.CIC_SRun
+  imports CIC_Base.CIC_SRun "HOL-Library.RBT_Mapping"
 begin
 
 text \<open>
@@ -118,6 +118,65 @@ definition xProj :: "name \<Rightarrow> nat \<Rightarrow> cexpr \<Rightarrow> ce
      (cfvl e) (cmfv e) (clbr e)) S i e"
 
 lemmas xcons_defs = xApp_def xLam_def xPi_def xLet_def xProj_def
+
+subsection \<open>The arithmetic of the hashes\<close>
+
+text \<open>
+  The hashes are reduced modulo \<open>1000003\<close> at every node. \<open>mod\<close> on \<open>integer\<close> is generated through
+  \<open>divmod_integer\<close>, which looks at the signs, takes absolute values and builds a pair for every
+  reduction. \<open>hmod\<close> is the same reduction by a fixed positive modulus; the target language's
+  \<open>IntInf.mod\<close> rounds down as \<open>mod\<close> does, so it is that function directly.
+\<close>
+definition hmod :: "integer \<Rightarrow> integer" where
+  "hmod x = x mod 1000003"
+
+code_printing
+  constant hmod \<rightharpoonup> (SML) "(fn x => IntInf.mod (x, 1000003))"
+
+lemma xcons_code [code]:
+  "xApp f a = XApp (CInfo (hmod (chash f * 31 + chash a * 17 + 11))
+     (umerge (cfvl f) (cfvl a)) (max (cmfv f) (cmfv a)) (max (clbr f) (clbr a))) f a"
+  "xLam A b = XLam (CInfo (hmod (chash A * 37 + chash b * 19 + 13))
+     (umerge (cfvl A) (cfvl b)) (max (cmfv A) (cmfv b)) (max (clbr A) (clbr b - 1))) A b"
+  "xPi A b = XPi (CInfo (hmod (chash A * 41 + chash b * 23 + 17))
+     (umerge (cfvl A) (cfvl b)) (max (cmfv A) (cmfv b)) (max (clbr A) (clbr b - 1))) A b"
+  "xLet A v b nd = XLet (CInfo (hmod (chash A * 43 + chash v * 29 + chash b * 3 + (if nd then 20 else 19)))
+     (umerge (cfvl A) (umerge (cfvl v) (cfvl b))) (max (cmfv A) (max (cmfv v) (cmfv b)))
+     (max (clbr A) (max (clbr v) (clbr b - 1)))) A v b nd"
+  "xProj S i e = XProj (CInfo (hmod (chash e * 47 + integer_of_nat i + 29))
+     (cfvl e) (cmfv e) (clbr e)) S i e"
+  unfolding hmod_def by (simp_all add: xcons_defs)
+
+lemma hash_level_code [code]:
+  "hash_level level.Zero = 1"
+  "hash_level (level.Succ l) = hmod (hash_level l * 3 + 2)"
+  "hash_level (level.Max a b) = hmod (hash_level a * 5 + hash_level b * 7 + 3)"
+  "hash_level (level.IMax a b) = hmod (hash_level a * 11 + hash_level b * 13 + 5)"
+  "hash_level (level.Param p) = hash_name p"
+  unfolding hmod_def by simp_all
+
+lemma hash_full_code [code]:
+  "hash_full (BVar i) = 1 + integer_of_nat i"
+  "hash_full (FVar x) = 2 + 7 * integer_of_nat x"
+  "hash_full (Sort l) = hmod (3 + hash_level l * 7)"
+  "hash_full (Const c us) = hmod (5 + hash_name c + fold (\<lambda>u h. hmod (h * 17 + hash_level u)) us 0)"
+  "hash_full (App f a) = hmod (hash_full f * 31 + hash_full a * 17 + 11)"
+  "hash_full (Lam A b) = hmod (hash_full A * 37 + hash_full b * 19 + 13)"
+  "hash_full (ForallE A b) = hmod (hash_full A * 41 + hash_full b * 23 + 17)"
+  "hash_full (LetE A v b nd) =
+     hmod (hash_full A * 43 + hash_full v * 29 + hash_full b * 3 + (if nd then 20 else 19))"
+  "hash_full (Lit lt) = (case lt of
+     literal.Nat n \<Rightarrow> hmod (integer_of_nat n * 13 + 23)
+   | literal.String s \<Rightarrow> 27 + fold (\<lambda>ch h. hmod (h * 31 + integer_of_nat (of_char ch))) s 7)"
+  "hash_full (Proj S i e) = hmod (hash_full e * 47 + integer_of_nat i + 29)"
+  unfolding hmod_def by simp_all
+
+lemma hash_tctx_code [code]:
+  "hash_tctx \<Gamma> = fold (\<lambda>x h. (case Mapping.lookup (cmap \<Gamma>) x of
+       Some A \<Rightarrow> hmod (h * 31 + integer_of_nat x * 7 + hash_tm A)
+     | None \<Rightarrow> h))
+     (Mapping.ordered_keys (cmap \<Gamma>)) (integer_of_nat (cbound \<Gamma>) + 1)"
+  unfolding hmod_def by (simp add: hash_tctx_def)
 
 primrec cache :: "expr \<Rightarrow> cexpr" where
   "cache (BVar i) = XBVar i"
@@ -313,6 +372,53 @@ primrec cinstL :: "name list \<Rightarrow> level list \<Rightarrow> cexpr \<Righ
 lemma cinstL_cache: "cinstL ps us (cache e) = cache (instLE ps us e)"
   by (induction e) (simp_all add: xcons_defs)
 
+text \<open>Substitution for free variables: a subterm without free variables is returned as it is.\<close>
+primrec csubst :: "(fvarId \<Rightarrow> cexpr option) \<Rightarrow> cexpr \<Rightarrow> cexpr" where
+  "csubst s (XBVar i) = XBVar i"
+| "csubst s (XFVar x) = (case s x of Some a \<Rightarrow> a | None \<Rightarrow> XFVar x)"
+| "csubst s (XSort l) = XSort l"
+| "csubst s (XConst c us) = XConst c us"
+| "csubst s (XApp ci f a) = (if ci_fvl ci = [] then XApp ci f a else xApp (csubst s f) (csubst s a))"
+| "csubst s (XLam ci A b) = (if ci_fvl ci = [] then XLam ci A b else xLam (csubst s A) (csubst s b))"
+| "csubst s (XPi ci A b) = (if ci_fvl ci = [] then XPi ci A b else xPi (csubst s A) (csubst s b))"
+| "csubst s (XLet ci A v b nd) =
+     (if ci_fvl ci = [] then XLet ci A v b nd else xLet (csubst s A) (csubst s v) (csubst s b) nd)"
+| "csubst s (XLit l) = XLit l"
+| "csubst s (XProj ci S i e) = (if ci_fvl ci = [] then XProj ci S i e else xProj S i (csubst s e))"
+
+lemma substM_nofvl: "fvl e = [] \<Longrightarrow> substM s e = e"
+  by (rule substM_fresh) (simp flip: set_fvl)
+
+lemma csubst_cache: "csubst (\<lambda>x. map_option cache (s x)) (cache e) = cache (substM s e)"
+proof (induction e)
+  case (FVar x) show ?case by (cases "s x") simp_all
+next
+  case (App f a) show ?case
+  proof (cases "fvl (App f a) = []")
+    case True with substM_nofvl[OF True, of s] show ?thesis by (simp add: xApp_def fvl_simps)
+  qed (use App in \<open>simp_all add: xApp_def fvl_simps\<close>)
+next
+  case (Lam A b) show ?case
+  proof (cases "fvl (Lam A b) = []")
+    case True with substM_nofvl[OF True, of s] show ?thesis by (simp add: xLam_def fvl_simps)
+  qed (use Lam in \<open>simp_all add: xLam_def fvl_simps\<close>)
+next
+  case (ForallE A b) show ?case
+  proof (cases "fvl (ForallE A b) = []")
+    case True with substM_nofvl[OF True, of s] show ?thesis by (simp add: xPi_def fvl_simps)
+  qed (use ForallE in \<open>simp_all add: xPi_def fvl_simps\<close>)
+next
+  case (LetE A v b nd) show ?case
+  proof (cases "fvl (LetE A v b nd) = []")
+    case True with substM_nofvl[OF True, of s] show ?thesis by (simp add: xLet_def fvl_simps)
+  qed (use LetE in \<open>simp_all add: xLet_def fvl_simps\<close>)
+next
+  case (Proj S i e) show ?case
+  proof (cases "fvl (Proj S i e) = []")
+    case True with substM_nofvl[OF True, of s] show ?thesis by (simp add: xProj_def fvl_simps)
+  qed (use Proj in \<open>simp_all add: xProj_def fvl_simps\<close>)
+qed simp_all
+
 fun cspine :: "cexpr \<Rightarrow> cexpr list \<Rightarrow> cexpr \<times> cexpr list" where
   "cspine (XApp _ f a) as = cspine f (a # as)"
 | "cspine c as = (c, as)"
@@ -342,6 +448,31 @@ lift_definition bclose_c :: "fvarId \<Rightarrow> tm \<Rightarrow> body" is "\<l
   by (auto elim!: valid_cacheE simp: cabs_cache lcAt_absF)
 lift_definition tInstL_c :: "name list \<Rightarrow> level list \<Rightarrow> tm \<Rightarrow> tm" is cinstL
   by (auto elim!: valid_cacheE simp: cinstL_cache lcAt_instLE)
+
+lemma csubst_valid:
+  assumes s: "\<And>x a. s x = Some a \<Longrightarrow> valid a \<and> lcAt 0 (erase a)" and c: "valid c"
+  shows "csubst s c = cache (substM (\<lambda>x. map_option erase (s x)) (erase c))"
+proof -
+  have "s = (\<lambda>x. map_option cache (map_option erase (s x)))"
+  proof
+    fix x show "s x = map_option cache (map_option erase (s x))"
+      using s[of x] by (cases "s x") (simp_all add: valid_def)
+  qed
+  moreover from c have "c = cache (erase c)" by (simp add: valid_def)
+  ultimately show ?thesis by (metis csubst_cache)
+qed
+
+lift_definition tsubst_c :: "(fvarId \<Rightarrow> tm option) \<Rightarrow> tm \<Rightarrow> tm" is csubst
+proof goal_cases
+  case (1 s c)
+  then have s: "\<And>x a. s x = Some a \<Longrightarrow> valid a \<and> lcAt 0 (erase a)"
+    and c: "valid c \<and> lcAt 0 (erase c)"
+    by (auto simp: option.pred_set)
+  have cl: "closedS (\<lambda>x. map_option erase (s x))"
+    using s by (auto simp: closedS_def)
+  show ?case
+    using csubst_valid[OF s] c lcAt_substM[OF cl] by simp
+qed
 
 lemma valid_parts:
   "valid (XApp i f a) \<Longrightarrow> valid f \<and> valid a"
@@ -423,6 +554,16 @@ lemma bclose_code [code]: "bclose x t = bclose_c x t"
 
 lemma tInstL_code [code]: "tInstL ps us t = tInstL_c ps us t"
   by (rule tm_eqI, simp only: tInstL_c.rep_eq) (simp add: ctm_def tInstL.rep_eq cinstL_cache)
+
+lemma tsubst_code [code]: "tsubst s t = tsubst_c s t"
+proof (rule tm_eqI)
+  have "csubst (\<lambda>x. map_option ctm (s x)) (ctm t) =
+      cache (substM (\<lambda>x. map_option Rep_tm (s x)) (Rep_tm t))"
+    using csubst_cache[of "\<lambda>x. map_option Rep_tm (s x)" "Rep_tm t"]
+    by (simp add: ctm_def[abs_def] option.map_comp comp_def)
+  then show "Rep_tm (tsubst s t) = erase (ctm (tsubst_c s t))"
+    by (simp add: tsubst_c.rep_eq tsubst.rep_eq map_fun_def comp_def)
+qed
 
 lemma tMaxFV_code [code]: "tMaxFV t = cmfv (ctm t)"
   by (simp add: ctm_def tMaxFV.rep_eq)
@@ -562,14 +703,21 @@ struct
   type ('a, 'v) tab = {arr: (IntInf.int * IntInf.int * 'a * 'v) list array array, count: int array};
   fun new () : ('a, 'v) tab = {arr = Array.array (1, Array.array (64, [])), count = Array.array (1, 0)};
   fun slot n h k = IntInf.toInt (IntInf.mod (h * 31 + k, IntInf.fromInt n));
+  (*A bucket keeps its newest entries only, and only those are looked at: copies of one subterm
+    that are distinct objects have the same hash and would fill one bucket, to be scanned by
+    pointer at every lookup (Mathlib's instance terms have many). The table only saves work, so
+    a node that is not found is simply done again.*)
+  val bucket_max = 8;
   fun memo ({arr, count}: ('a, 'v) tab) (h: IntInf.int) (k: IntInf.int) (c: 'a) (f: unit -> 'v) : 'v =
     let
-      fun find [] = NONE
-        | find ((h', k', c', v) :: rest) =
-            if h' = h andalso k' = k andalso PolyML.pointerEq (c', c) then SOME v else find rest;
+      fun find _ [] = NONE
+        | find 0 _ = NONE
+        | find j ((h', k', c', v) :: rest) =
+            if h' = h andalso k' = k andalso PolyML.pointerEq (c', c) then SOME v
+            else find (j - 1) rest;
       val a = Array.sub (arr, 0);
     in
-      (case find (Array.sub (a, slot (Array.length a) h k)) of
+      (case find bucket_max (Array.sub (a, slot (Array.length a) h k)) of
         SOME v => v
       | NONE =>
           let
@@ -587,7 +735,11 @@ struct
                     let val i = slot m h' k' in Array.update (a', i, e :: Array.sub (a', i)) end)) a;
                 in Array.update (arr, 0, a'); a' end;
             val i = slot (Array.length a) h k;
-          in Array.update (a, i, (h, k, c, v) :: Array.sub (a, i)); Array.update (count, 0, n + 1); v end)
+            val b = (h, k, c, v) :: Array.sub (a, i);
+          in
+            Array.update (a, i, List.take (b, Int.min (bucket_max, length b)));
+            Array.update (count, 0, n + 1); v
+          end)
     end;
 end;
 \<close>
@@ -617,6 +769,61 @@ qed (subst cinst_m.simps, simp add: pmemo_def)+
 lemma cinst_code [code]: "cinst c a k = cinst_m PTab c a k"
   by (rule cinst_m_eq[symmetric])
 
+text \<open>
+  The same for instantiating universe parameters (\<open>cinstL\<close>), which every unfolding of a
+  definition does to its value: without it, an instance whose value shares much (a structure built
+  from other instances) is unfolded into a tree of fresh nodes. It does not depend on a depth.
+\<close>
+fun cinstL_m :: "(cexpr, cexpr) ptab \<Rightarrow> name list \<Rightarrow> level list \<Rightarrow> cexpr \<Rightarrow> cexpr" where
+  "cinstL_m T ps us c = (case c of
+      XSort l \<Rightarrow> XSort (substL (inst_params ps us) l)
+    | XConst cn ls \<Rightarrow> XConst cn (map (substL (inst_params ps us)) ls)
+    | XApp ci f x \<Rightarrow>
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xApp (cinstL_m T ps us f) (cinstL_m T ps us x))
+    | XLam ci A b \<Rightarrow>
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xLam (cinstL_m T ps us A) (cinstL_m T ps us b))
+    | XPi ci A b \<Rightarrow>
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xPi (cinstL_m T ps us A) (cinstL_m T ps us b))
+    | XLet ci A v b nd \<Rightarrow>
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xLet (cinstL_m T ps us A) (cinstL_m T ps us v) (cinstL_m T ps us b) nd)
+    | XProj ci S i e \<Rightarrow>
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xProj S i (cinstL_m T ps us e))
+    | _ \<Rightarrow> c)"
+
+lemma cinstL_m_eq: "cinstL_m T ps us c = cinstL ps us c"
+proof (induction c)
+qed (subst cinstL_m.simps, simp add: pmemo_def)+
+
+lemma cinstL_code [code]: "cinstL ps us c = cinstL_m PTab ps us c"
+  by (rule cinstL_m_eq[symmetric])
+
+text \<open>
+  The same for substituting for free variables (\<open>csubst\<close>), which a projection of a recorded
+  definition (\<open>s_proj_lit\<close>) does to a field: the fields of an instance whose \<open>let\<close>s are replaced
+  share much. A subterm without free variables is still returned as it is.
+\<close>
+fun csubst_m :: "(cexpr, cexpr) ptab \<Rightarrow> (fvarId \<Rightarrow> cexpr option) \<Rightarrow> cexpr \<Rightarrow> cexpr" where
+  "csubst_m T s c = (case c of
+      XFVar x \<Rightarrow> (case s x of Some a \<Rightarrow> a | None \<Rightarrow> XFVar x)
+    | XApp ci f x \<Rightarrow> if ci_fvl ci = [] then c else
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xApp (csubst_m T s f) (csubst_m T s x))
+    | XLam ci A b \<Rightarrow> if ci_fvl ci = [] then c else
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xLam (csubst_m T s A) (csubst_m T s b))
+    | XPi ci A b \<Rightarrow> if ci_fvl ci = [] then c else
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xPi (csubst_m T s A) (csubst_m T s b))
+    | XLet ci A v b nd \<Rightarrow> if ci_fvl ci = [] then c else
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xLet (csubst_m T s A) (csubst_m T s v) (csubst_m T s b) nd)
+    | XProj ci S i e \<Rightarrow> if ci_fvl ci = [] then c else
+        pmemo T (ci_hash ci) 0 c (\<lambda>_. xProj S i (csubst_m T s e))
+    | _ \<Rightarrow> c)"
+
+lemma csubst_m_eq: "csubst_m T s c = csubst s c"
+proof (induction c)
+qed (subst csubst_m.simps, simp add: pmemo_def)+
+
+lemma csubst_code [code]: "csubst s c = csubst_m PTab s c"
+  by (rule csubst_m_eq[symmetric])
+
 fun cabs_m :: "(cexpr, cexpr) ptab \<Rightarrow> cexpr \<Rightarrow> fvarId \<Rightarrow> nat \<Rightarrow> cexpr" where
   "cabs_m T c x k = (case c of
       XFVar y \<Rightarrow> (if y = x then XBVar k else c)
@@ -638,5 +845,176 @@ qed (subst cabs_m.simps, simp add: pmemo_def)+
 
 lemma cabs_code [code]: "cabs c x k = cabs_m PTab c x k"
   by (rule cabs_m_eq[symmetric])
+
+section \<open>Restricting the context of a request\<close>
+
+text \<open>
+  Every request is restricted to the part of its context that it needs (\<open>req_norm\<close>, \<open>s_step\<close>).
+  As defined, that sorts the free variables of the request anew, filters the whole table of the
+  context (by inserting what is kept, one by one, into a new table), and compares the sets of the
+  keys of both. In code: the free variables come from the lists kept at the nodes; whether a
+  context keeps all of its variables (\<open>ctx_fast\<close>) is decided by counting, and then only its
+  bound can have changed.
+
+  The tables are search trees, and the cache compares requests, contexts included, as they are
+  represented: two contexts with the same entries must be the same tree, or their requests are
+  not found in the cache. Filtering by inserting in the order of the keys gives one tree for the
+  same entries; so does making the tree from the ordered entries at once (\<open>rbt_sorted_of\<close>),
+  which takes linear time. A restricted context is always made that way, also when it keeps
+  everything (\<open>ctx_canon\<close>).
+\<close>
+context includes rbt.lifting
+begin
+
+lift_definition rbt_sorted_of :: "('a::linorder \<times> 'b) list \<Rightarrow> ('a, 'b) rbt" is
+  "\<lambda>kvs. if sorted (map fst kvs) \<and> distinct (map fst kvs) then rbtreeify kvs else RBT_Impl.Empty"
+  by (auto simp: is_rbt_rbtreeify)
+
+lemma lookup_rbt_sorted_of:
+  "sorted (map fst kvs) \<Longrightarrow> distinct (map fst kvs) \<Longrightarrow> RBT.lookup (rbt_sorted_of kvs) = map_of kvs"
+  by transfer (simp add: rbt_lookup_rbtreeify)
+
+lemma entries_sorted_distinct:
+  "sorted (map fst (RBT.entries t)) \<and> distinct (map fst (RBT.entries t))"
+  by transfer (simp add: is_rbt_def RBT_Impl.rbt_sorted_entries RBT_Impl.distinct_entries)
+
+end
+
+lemma map_of_filter_keys:
+  "map_of (filter (\<lambda>(x, _). x \<in> S) kvs) y = (if y \<in> S then map_of kvs y else None)"
+  by (induction kvs) auto
+
+definition ctx_canon :: "(fvarId, tm) mapping \<Rightarrow> (fvarId, tm) mapping" where
+  "ctx_canon m = m"
+
+lemma ctx_canon_code [code]:
+  "ctx_canon (RBT_Mapping.Mapping t) = RBT_Mapping.Mapping (rbt_sorted_of (RBT.entries t))"
+  by (rule mapping_eqI)
+    (simp add: ctx_canon_def lookup_rbt_sorted_of entries_sorted_distinct)
+
+definition ctx_sub :: "fvarId list \<Rightarrow> (fvarId, tm) mapping \<Rightarrow> (fvarId, tm) mapping" where
+  "ctx_sub K m = Mapping.filter (\<lambda>x _. x \<in> list.set K) m"
+
+lemma ctx_sub_code [code]:
+  "ctx_sub K (RBT_Mapping.Mapping t) =
+     RBT_Mapping.Mapping (rbt_sorted_of (filter (\<lambda>(x, _). x \<in> list.set K) (RBT.entries t)))"
+proof (rule mapping_eqI)
+  fix y
+  have s: "sorted (map fst (filter (\<lambda>(x, _). x \<in> list.set K) (RBT.entries t)))"
+    and d: "distinct (map fst (filter (\<lambda>(x, _). x \<in> list.set K) (RBT.entries t)))"
+    using entries_sorted_distinct[of t]
+    by (auto simp: sorted_filter distinct_map_filter case_prod_beta)
+  show "Mapping.lookup (ctx_sub K (RBT_Mapping.Mapping t)) y =
+      Mapping.lookup (RBT_Mapping.Mapping (rbt_sorted_of (filter (\<lambda>(x, _). x \<in> list.set K) (RBT.entries t)))) y"
+    by (simp add: ctx_sub_def lookup_rbt_sorted_of[OF s d] map_of_filter_keys Mapping.lookup_filter
+        split: option.splits)
+qed
+fun req_fvl :: "req \<Rightarrow> fvarId list" where
+  "req_fvl (RInfer _ e) = tfvl e"
+| "req_fvl (RSort _ T) = tfvl T"
+| "req_fvl (RDefeq _ a b) = umerge (tfvl a) (tfvl b)"
+| "req_fvl (RWhnf _ _ e) = tfvl e"
+| "req_fvl (RNat _ e) = tfvl e"
+
+lemma req_fvl: "sorted_list_of_set (req_fvs r) = req_fvl r"
+  by (cases r) (simp_all add: tfvl_def umerge_sorted_list_of_set tfvs.rep_eq)
+
+lemma closeL_mem: "y \<in> list.set (closeL f nb todo acc) \<Longrightarrow> y \<in> list.set acc \<or> nb y \<noteq> None"
+  by (induction f nb todo acc rule: closeL.induct) (auto split: option.splits if_splits)
+
+lemma closeL_sub: "list.set (closeL f nb todo acc) \<subseteq> list.set acc \<union> {x. nb x \<noteq> None}"
+  using closeL_mem by blast
+
+lemma closeL_distinct: "distinct acc \<Longrightarrow> distinct (closeL f nb todo acc)"
+  by (induction f nb todo acc rule: closeL.induct) (auto split: option.splits)
+
+lemma closeL_keys:
+  "list.set (closeL f (\<lambda>x. map_option g (Mapping.lookup m x)) L []) \<subseteq> Mapping.keys m"
+  using closeL_sub[of f "\<lambda>x. map_option g (Mapping.lookup m x)" L "[]"]
+  by (auto simp: keys_dom_lookup)
+
+lemma closeL_dist: "distinct (closeL f nb L [])"
+  by (rule closeL_distinct) simp
+
+definition ctx_fast :: "fvarId list \<Rightarrow> (fvarId, tm) mapping \<Rightarrow> bool" where
+  "ctx_fast K m \<longleftrightarrow> length K = Mapping.size m \<and> (K = [] \<longrightarrow> Mapping.is_empty m)"
+
+lemma ctx_fast_iff:
+  assumes d: "distinct K" and s: "list.set K \<subseteq> Mapping.keys m"
+  shows "ctx_fast K m \<longleftrightarrow> Mapping.keys m \<subseteq> list.set K"
+proof
+  assume f: "ctx_fast K m"
+  show "Mapping.keys m \<subseteq> list.set K"
+  proof (cases "K = []")
+    case True
+    with f show ?thesis by (simp add: ctx_fast_def Mapping.is_empty_def)
+  next
+    case False
+    from f have sz1: "Mapping.size m = length K" by (simp add: ctx_fast_def)
+    from False have "length K > 0" by simp
+    with sz1 have fin: "finite (Mapping.keys m)" and c: "card (Mapping.keys m) = length K"
+      by (auto simp: Mapping.size_def split: if_splits)
+    from d have "card (list.set K) = length K" by (simp add: distinct_card)
+    with c have "list.set K = Mapping.keys m" using card_subset_eq[OF fin s] by simp
+    then show ?thesis by simp
+  qed
+next
+  assume "Mapping.keys m \<subseteq> list.set K"
+  with s have e: "Mapping.keys m = list.set K" by blast
+  with d have "Mapping.size m = length K" by (simp add: Mapping.size_def distinct_card)
+  moreover have "K = [] \<Longrightarrow> Mapping.is_empty m" using e by (simp add: Mapping.is_empty_def)
+  ultimately show "ctx_fast K m" by (simp add: ctx_fast_def)
+qed
+
+lemma ctx_fast_filter:
+  assumes "ctx_fast K m" "distinct K" "list.set K \<subseteq> Mapping.keys m"
+  shows "Mapping.filter (\<lambda>x _. x \<in> list.set K) m = m"
+proof (rule mapping_eqI)
+  fix x
+  from assms have k: "Mapping.keys m \<subseteq> list.set K" by (simp add: ctx_fast_iff)
+  show "Mapping.lookup (Mapping.filter (\<lambda>x _. x \<in> list.set K) m) x = Mapping.lookup m x"
+    using k by (cases "Mapping.lookup m x") (auto simp: Mapping.lookup_filter keys_dom_lookup)
+qed
+
+definition restrictL :: "tctx \<Rightarrow> fvarId list \<Rightarrow> tctx" where
+  "restrictL \<Gamma> L = (let m = cmap \<Gamma>; K = closeL (cbound \<Gamma>) (\<lambda>x. map_option tfvl (Mapping.lookup m x)) L [] in
+     Ctx (if ctx_fast K m then ctx_canon m else ctx_sub K m) (rbound m K))"
+
+lemma restrict_code [code]: "restrict \<Gamma> S = restrictL \<Gamma> (sorted_list_of_set S)"
+  by (simp add: restrict_def restrictL_def Let_def ctx_sub_def ctx_canon_def ctx_fast_filter closeL_keys closeL_dist)
+
+lemma req_norm_code [code]: "req_norm r = req_with (restrictL (req_ctx r) (req_fvl r)) r"
+  by (simp add: req_norm_def restrict_code req_fvl)
+
+lemma s_step_K:
+  assumes r: "restrict (req_ctx r) (req_fvs r) = Ctx (Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap (req_ctx r))) b"
+    and d: "distinct K" and s: "list.set K \<subseteq> Mapping.keys (cmap (req_ctx r))"
+  shows "s_step C k r =
+    (if ctx_fast K (cmap (req_ctx r))
+     then (if b \<noteq> cbound (req_ctx r) then k (req_with (Ctx (ctx_canon (cmap (req_ctx r))) b) r) else s_dispatch C k r)
+     else k (req_with (Ctx (ctx_sub K (cmap (req_ctx r))) b) r))"
+proof (cases "ctx_fast K (cmap (req_ctx r))")
+  case True
+  then have "Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap (req_ctx r)) = cmap (req_ctx r)"
+    using ctx_fast_filter d s by blast
+  with True r show ?thesis by (simp add: s_step_def shrinks_def Let_def ctx_canon_def)
+next
+  case False
+  have kf: "Mapping.keys (Mapping.filter (\<lambda>x _. x \<in> list.set K) (cmap (req_ctx r))) =
+      Mapping.keys (cmap (req_ctx r)) \<inter> list.set K"
+    by (auto simp: keys_dom_lookup Mapping.lookup_filter split: option.splits if_splits)
+  from False ctx_fast_iff[OF d s] have "\<not> Mapping.keys (cmap (req_ctx r)) \<subseteq> list.set K" by simp
+  with False r kf show ?thesis by (auto simp: s_step_def shrinks_def Let_def ctx_sub_def)
+qed
+
+lemma s_step_code [code]:
+  "s_step C k r = (let m = cmap (req_ctx r);
+       K = closeL (cbound (req_ctx r)) (\<lambda>x. map_option tfvl (Mapping.lookup m x)) (req_fvl r) [];
+       b = rbound m K in
+     if ctx_fast K m
+     then (if b \<noteq> cbound (req_ctx r) then k (req_with (Ctx (ctx_canon m) b) r) else s_dispatch C k r)
+     else k (req_with (Ctx (ctx_sub K m) b) r))"
+  unfolding Let_def
+  by (rule s_step_K) (simp_all add: restrict_def req_fvl closeL_keys closeL_dist Let_def)
 
 end

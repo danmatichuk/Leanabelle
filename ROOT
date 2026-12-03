@@ -100,3 +100,16 @@ session CIC_Tests in Tests = CIC_Port +
     Test_Module_Skip
     Test_Sum
     Test_List
+
+session CIC_PIDE_Base in PIDE_Base = ZFC_in_HOL +
+  description "
+    A base for PIDE sessions on the CIC theories: ZFC_in_HOL with the mappings and code setup that
+    the theories of CIC_Base and CIC_Port import from HOL-Library, so that PIDE does not process
+    those library theories (red-black trees in particular) from source.
+  "
+  sessions
+    "HOL-Library"
+  theories
+    "HOL-Library.RBT_Mapping"
+    "HOL-Library.AList_Mapping"
+    "HOL-Library.Code_Target_Numeral"

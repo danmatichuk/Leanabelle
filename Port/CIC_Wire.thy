@@ -38,6 +38,7 @@ datatype wentry =
   | WStruct String.literal String.literal "String.literal list" wexpr wexpr integer integer
   | WThm String.literal "String.literal list" wexpr
   | WRule String.literal integer String.literal integer String.literal
+  | WLitDef String.literal
 
 section \<open>What they stand for\<close>
 
@@ -189,6 +190,7 @@ primrec entry_of_w :: "wentry \<Rightarrow> entry" where
        nat_of_integer np, nat_of_integer nf))"
 | "entry_of_w (WThm c ps ty) = EThm (Name c, map Name ps, tm_of_w ty)"
 | "entry_of_w (WRule R n c np E) = ERule (Name R) (nat_of_integer n) (Name c) (nat_of_integer np) (Name E)"
+| "entry_of_w (WLitDef D) = EItem (LitDef (Name D))"
 
 section \<open>The types, compiled\<close>
 
