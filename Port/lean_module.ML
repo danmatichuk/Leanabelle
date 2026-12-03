@@ -1032,16 +1032,19 @@ val tab = Synchronized.var "Lean_Module.Certify_Futures"
 fun fork key keep limit what e =
   let
     val prev = the_default [] (Symtab.lookup (Synchronized.value tab) key);
+    (*limit <= 0: no limit here; Isabelle's pool of worker threads takes what is ready*)
     val deps =
-      (case drop (limit - 1) prev of
-        (_, f) :: _ => [Future.task_of f]
-      | [] => []);
+      if limit <= 0 then []
+      else
+        (case drop (limit - 1) prev of
+          (_, f) :: _ => [Future.task_of f]
+        | [] => []);
     val fut =
       singleton (Future.forks {name = "lean_certify", group = NONE, deps = deps, pri = 0,
         interrupts = true}) e;
     val _ =
       Synchronized.change tab (Symtab.map_default (key, []) (fn l =>
-        let val l' = (what, fut) :: l in if keep then l' else take limit l' end));
+        let val l' = (what, fut) :: l in if keep then l' else take (Int.max (1, limit)) l' end));
   in fut end;
 
 fun take key =
@@ -1368,6 +1371,9 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
           if all_verified cands then ()
           else
             let
+              val what = name ^ ": " ^ string_of_int (length cands) ^ " from " ^ cand_name (hd cands);
+              val side_start = Timing.start ();
+              val _ = log lthy3 ("  on the side, started: " ^ what);
               val proofs = map (fn c => the (proof_of (cand_name c))) thms;
               val limit =
                 Int.max (Config.get lthy3 certify_seconds,
@@ -1385,7 +1391,7 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                   Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else ()
                 | _ => ());
             in
-              if whole_ok then add (map cand_name cands)
+              (if whole_ok then add (map cand_name cands)
               else
                 let
                   (*which of them: each in the view up to it, at most the time of the batch*)
@@ -1404,7 +1410,8 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                   add good; fail bad;
                   if null bad then ()
                   else (log lthy3 ("  does not check (on the side): " ^ commas bad); log_flush ())
-                end
+                end);
+              log lthy3 ("  on the side, done in " ^ elapsed side_start ^ ": " ^ what)
             end
         end;
       val side_thms =
@@ -1413,7 +1420,7 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
           map (fn link as (k, _, _, _) =>
             Thm.future
               (Certify_Futures.fork (Context.theory_long_name (Proof_Context.theory_of lthy3))
-                (Config.get lthy3 certify_wait) (Int.max (1, futures))
+                (Config.get lthy3 certify_wait) 0
                 (name ^ ", the batch from " ^ cand_name (hd (nth batches k)) ^ " (on the side)")
                 (fn () => (ignore (Exn.capture side_check link); @{thm TrueI})))
               \<^cprop>\<open>True\<close>) links;
