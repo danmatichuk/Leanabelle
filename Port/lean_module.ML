@@ -205,6 +205,16 @@ val memo_measure = Attrib.setup_config_bool \<^binding>\<open>lean_memo_measure\
 (*the time that the certification of a batch may take at least; a batch may also take
   lean_decl_seconds for each of its declarations. Past it, the module ends with the batch named.*)
 val certify_seconds = Attrib.setup_config_int \<^binding>\<open>lean_certify_seconds\<close> (K 120);
+(*the certifications of the links run as futures, at most this many at once, while the loader goes
+  on with the next runs; the module waits for them at its end. 0: each run certifies its links
+  before the loader goes on. Not in a search, which needs the results to leave out what does not
+  check.*)
+val certify_futures = Attrib.setup_config_int \<^binding>\<open>lean_certify_futures\<close> (K 0);
+(*with futures: the module waits for its certifications at its end, and fails there naming the
+  batches that do not check. Otherwise the next modules of the theory go on while they run, the
+  limit counts across them, and the theory waits for them at its end (the facts of the chain are
+  future theorems, joined with the theory's other proofs).*)
+val certify_wait = Attrib.setup_config_bool \<^binding>\<open>lean_certify_wait\<close> (K false);
 (*theorems by their statements only, on the word of an oracle*)
 (*the default is the system option of the same name (etc/options), for a whole build:
   isabelle build -o lean_skip_proofs ...*)
@@ -900,6 +910,52 @@ exception Recheck of string list;
 (*a batch whose certification did not finish in time (lean_certify_seconds)*)
 exception Slow of string;
 
+(*The certifications that run as futures (lean_certify_futures), by module, the latest first,
+  each with what it certifies. A new one waits for the one that many places before it, so that
+  at most that many run at once, without a worker thread waiting.*)
+structure Certify_Futures =
+struct
+
+val tab = Synchronized.var "Lean_Module.Certify_Futures"
+  (Symtab.empty: (string * thm future) list Symtab.table);
+
+(*keep: all of them, to be joined (lean_certify_wait); otherwise only the ones a new one may
+  wait for*)
+fun fork key keep limit what e =
+  let
+    val prev = the_default [] (Symtab.lookup (Synchronized.value tab) key);
+    val deps =
+      (case drop (limit - 1) prev of
+        (_, f) :: _ => [Future.task_of f]
+      | [] => []);
+    val fut =
+      singleton (Future.forks {name = "lean_certify", group = NONE, deps = deps, pri = 0,
+        interrupts = true}) e;
+    val _ =
+      Synchronized.change tab (Symtab.map_default (key, []) (fn l =>
+        let val l' = (what, fut) :: l in if keep then l' else take limit l' end));
+  in fut end;
+
+fun take key =
+  Synchronized.change_result tab (fn t =>
+    (rev (the_default [] (Symtab.lookup t key)), Symtab.delete_safe key t));
+
+(*waits for all of a module; what failed, with its message*)
+fun join key =
+  let
+    val fs = take key;
+    val rs = Future.join_results (map snd fs);
+  in
+    map_filter (fn ((what, _), Exn.Exn exn) =>
+        if Exn.is_interrupt exn then Exn.reraise exn
+        else SOME (what ^ ": " ^ (case exn of ERROR msg => msg | _ => Runtime.exn_message exn))
+      | _ => NONE) (fs ~~ rs)
+  end;
+
+fun cancel key = List.app (Future.cancel o snd) (take key);
+
+end;
+
 fun commit_batches name refs skip search seconds (batches: cand list list)
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) : state =
   let
@@ -1082,6 +1138,10 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
       val ok_base = weq3 RS @{thm veq_def[THEN iffD1]};
       val venv_ok = ok_base RS @{thm conjunct1};
       val ids_ok = (ok_base RS @{thm conjunct2}) RS @{thm conjunct1};
+      (*what the certification of a link gives*)
+      fun ex_stmt a m =
+        HOLogic.mk_Trueprop (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
+          \<^Const>\<open>ok_seq for V \<open>at a\<close> \<open>entries_of (slice W a m)\<close> \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>));
       fun certify (k, i, a, m) =
         let
           val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ nth flagss k);
@@ -1100,9 +1160,7 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
               val okw = prove \<^Const>\<open>ok_seq_stmts_w for V \<open>at a\<close> \<open>slice W a m\<close>\<close>;
               val _ = @{thm ok_seq_stmts_by_w} OF [okw];
             in
-              skip_oracle (Thm.cterm_of lthy3 (HOLogic.mk_Trueprop
-                (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
-                  \<^Const>\<open>ok_seq for V \<open>at a\<close> es \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>))))
+              skip_oracle (Thm.cterm_of lthy3 (ex_stmt a m))
             end
           else
             let
@@ -1132,7 +1190,24 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
             end
         end;
       val start4 = Timing.start ();
+      val futures = Config.get lthy3 certify_futures;
+      fun certify_future (link as (k, _, a, m)) =
+        let
+          val what = "the batch from " ^ cand_name (hd (nth batches k));
+          fun e () =
+            certify link
+              handle Recheck bad => error ("declarations that do not check: " ^ commas bad)
+                | Slow msg => error msg;
+        in
+          Thm.future
+            (Certify_Futures.fork (Context.theory_long_name (Proof_Context.theory_of lthy3))
+              (Config.get lthy3 certify_wait) futures (name ^ ", " ^ what) e)
+            (Thm.cterm_of lthy3 (ex_stmt a m))
+        end;
       val oks =
+        if futures > 0 andalso not search andalso not (Config.get lthy3 trust) then
+          map certify_future links
+        else
         let
           val res = Par_List.map (Exn.result certify) links;
           val _ =
@@ -1760,9 +1835,20 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
        Lean_Memo.measure := Config.get lthy0 memo_measure;
        Lean_Memo.reset ());
     val start = Timing.start ();
-    val {chain, kept, left, lthy, count, ...} =
-      process name refs skip search seconds bs
-        {chain = current lthy0, count = 0, kept = 0, left = [], lthy = reinit lthy0};
+    val res =
+      Exn.result (fn () =>
+        process name refs skip search seconds bs
+          {chain = current lthy0, count = 0, kept = 0, left = [], lthy = reinit lthy0}) ();
+    val fkey = Context.theory_long_name (Proof_Context.theory_of lthy0);
+    val _ = (case res of Exn.Exn _ => Certify_Futures.cancel fkey | Exn.Res _ => ());
+    val {chain, kept, left, lthy, count, ...} = Exn.release res;
+    (*the certifications that run as futures (lean_certify_futures), if the module waits for them*)
+    val _ =
+      if not (Config.get lthy0 certify_wait) then ()
+      else
+        (case Certify_Futures.join fkey of
+          [] => ()
+        | failed => error ("Lean_Module " ^ name ^ ": certifications that failed:\n" ^ cat_lines failed));
     val _ =
       if search then ()
       else if null left andalso null too_large then ()
