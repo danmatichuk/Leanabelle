@@ -12,18 +12,20 @@ sig
   datatype hint = Opaque | Abbrev | Regular of int
   datatype kind =
       Axiom | Quot
-    | Def of term * hint | Thm of term | Opaq of term
+    | Def of term * hint | Thm of term lazy | Opaq of term
     | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
     | Ctor of {induct: string, nparams: int, nfields: int}
     | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
         rules: (string * int) list}
   type const = {name: string, lparams: string list, ty: term, kind: kind,
-    refs: string list * string list}
+    refs: string list * string list lazy}
   type env = {name: string, term: term, decls: term, consts: const list}
   val mk_name: string -> term
   val dest_name: term -> string
   val read_consts: Path.T -> const list
   val read_consts_sized: Path.T -> const list * (int * int) Symtab.table
+  val read_module: Path.T ->
+    {consts: const list, rhss: term Symtab.table, sizes: (int * int) Symtab.table, hash: string}
   val share_min: int Config.T
   val share: typ -> int -> (int -> binding * term) -> (binding * typ * term) list ->
     (binding * typ * term) list
@@ -41,7 +43,7 @@ datatype hint = Opaque | Abbrev | Regular of int
 
 datatype kind =
     Axiom | Quot
-  | Def of term * hint | Thm of term | Opaq of term
+  | Def of term * hint | Thm of term lazy | Opaq of term
   | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
   | Ctor of {induct: string, nparams: int, nfields: int}
   | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
@@ -49,9 +51,10 @@ datatype kind =
 
 (*refs: the names of the constants and structures that the type and the value (of a definition,
   theorem or opaque constant) mention, as the module file has them; found on its graph of
-  expressions, not by a walk over the terms*)
+  expressions, not by a walk over the terms. The proof of a theorem, and the names in a value,
+  are lazy: what is not checked is not parsed.*)
 type const = {name: string, lparams: string list, ty: term, kind: kind,
-  refs: string list * string list}
+  refs: string list * string list lazy}
 
 type env = {name: string, term: term, decls: term, consts: const list}
 
@@ -106,120 +109,235 @@ fun num (SMTLIB.Num n) = n
 fun list (SMTLIB.S ts) = ts
   | list t = bad "list" t
 
-type raw =
- {levels: term Inttab.table,
-  exprs: term Inttab.table,
-  consts: const list,  (*reversed*)
-  rhss: term Symtab.table,  (*right-hand sides of recursor rules, by rule key*)
-  sizes: (int * int) Symtab.table,
-  graph: (string list * int list) Inttab.table}
-    (*for each expression, the names at it and its parts*)
-    (*the sizes of declarations with sharing, as the exporter counts them: all, and the statement*)
-
 fun rule_key (r, c) = r ^ "|" ^ c
 
-(*the names on the graph from the expressions ids, each expression visited once*)
-fun graph_names graph ids =
-  let
-    fun go i (seen, acc) =
-      if Inttab.defined seen i then (seen, acc)
-      else
-        (case Inttab.lookup graph i of
-          SOME (ns, ks) => fold go ks (Inttab.update (i, ()) seen, fold Symtab.insert_set ns acc)
-        | NONE => (seen, acc));
-  in Symtab.keys (#2 (fold go ids (Inttab.empty, Symtab.empty))) end
+(*The module file has one item per line: levels (L), expressions (E), declarations, sizes. It is
+  read once, as one text; the lines of the expressions are indexed by their numbers (where they
+  are in the text), and parsed and built only when an expression is needed: a theorem's proof
+  that is not checked is never parsed. An expression's parts have smaller numbers than it; what
+  is needed is collected first (no recursion along the terms), then built in the order of the
+  numbers. Built expressions are kept for the module, in a table that parallel evaluations
+  share.*)
 
-fun read_item item ({levels, exprs, consts, rhss, sizes, graph}: raw) : raw =
+fun parse_line line = SMTLIB.parse [line]
+
+fun expr_parts item =
+  (case item of
+    SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "app", SMTLIB.Num f, SMTLIB.Num a] => [f, a]
+  | SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "lam", SMTLIB.Num t, SMTLIB.Num b] => [t, b]
+  | SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "pi", SMTLIB.Num t, SMTLIB.Num b] => [t, b]
+  | SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "let", SMTLIB.Num t, SMTLIB.Num v, SMTLIB.Num b, _] => [t, v, b]
+  | SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "proj", _, _, SMTLIB.Num e] => [e]
+  | _ => [])
+
+fun expr_names item =
+  (case item of
+    SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "const", n, _] => [str n]
+  | SMTLIB.S [SMTLIB.Sym "E", _, SMTLIB.Sym "proj", n, _, _] => [str n]
+  | _ => [])
+
+type module_file =
+  {levels: term Inttab.table,
+   text: string,
+   lines: (int * int) Inttab.table,  (*where the lines of the expressions are, by number*)
+   items: SMTLIB.tree Inttab.table Synchronized.var,  (*parsed*)
+   exprs: term Inttab.table Synchronized.var}  (*built*)
+
+(*the parsed expressions reachable from the given numbers, not going below those for which stop
+  holds: the numbers, and a lookup of the parsed items*)
+fun reachable ({text, lines, items, ...}: module_file) stop roots =
   let
-    fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => bad "level reference" item)
-    fun exp i = (case Inttab.lookup exprs i of SOME e => e | NONE => bad "expression reference" item)
-    fun add_level i l =
-      {levels = Inttab.update (i, l) levels, exprs = exprs, consts = consts, rhss = rhss,
-       sizes = sizes, graph = graph}
-    (*an expression, with the names at it and its parts*)
-    fun add_expr i ns ks e =
-      {levels = levels, exprs = Inttab.update (i, e) exprs, consts = consts, rhss = rhss,
-       sizes = sizes, graph = Inttab.update (i, (ns, ks)) graph}
-    (*a constant, with the expression of its value if it has one*)
-    fun add_const n ps ty v kind =
-      let
-        val refs = (graph_names graph [num ty], graph_names graph (the_list v));
-      in
-        {levels = levels, exprs = exprs, rhss = rhss, sizes = sizes, graph = graph,
-         consts = {name = str n, lparams = map str (list ps), ty = exp (num ty), kind = kind,
-           refs = refs} :: consts}
-      end
-    open SMTLIB
+    val known = Synchronized.value items
+    fun item i tab =
+      (case Inttab.lookup tab i of
+        SOME it => (it, tab)
+      | NONE =>
+          (case Inttab.lookup known i of
+            SOME it => (it, tab)
+          | NONE =>
+              (case Inttab.lookup lines i of
+                SOME (a, n) =>
+                  let val it = parse_line (String.substring (text, a, n))
+                  in (it, Inttab.update (i, it) tab) end
+              | NONE => error ("Lean_Exec: no expression " ^ string_of_int i))))
+    fun go [] seen tab = (seen, tab)
+      | go (i :: rest) seen tab =
+          if Inttab.defined seen i orelse stop i then go rest seen tab
+          else
+            let val (it, tab') = item i tab
+            in go (expr_parts it @ rest) (Inttab.update (i, ()) seen) tab' end
+    val (seen, tab) = go roots Inttab.empty Inttab.empty
+    val _ =
+      if Inttab.is_empty tab then ()
+      else Synchronized.change items (fn m => Inttab.fold (fn (i, it) => Inttab.update (i, it)) tab m)
+    fun lookup i = (case Inttab.lookup tab i of SOME it => it | NONE => the (Inttab.lookup known i))
+  in (seen, lookup) end
+
+(*the names that the expressions reachable from the given numbers mention*)
+fun names_of mf roots =
+  let val (seen, lookup) = reachable mf (K false) roots
   in
-    (case item of
-      S [Sym "L", Num i, Sym "zero"] => add_level i \<^Const>\<open>level.Zero\<close>
-    | S [Sym "L", Num i, Sym "succ", Num a] => add_level i \<^Const>\<open>level.Succ for \<open>lev a\<close>\<close>
-    | S [Sym "L", Num i, Sym "max", Num a, Num b] =>
-        add_level i \<^Const>\<open>level.Max for \<open>lev a\<close> \<open>lev b\<close>\<close>
-    | S [Sym "L", Num i, Sym "imax", Num a, Num b] =>
-        add_level i \<^Const>\<open>level.IMax for \<open>lev a\<close> \<open>lev b\<close>\<close>
-    | S [Sym "L", Num i, Sym "param", p] => add_level i (mk_param (str p))
-    | S [Sym "E", Num i, Sym "bvar", Num k] => add_expr i [] [] (mk_bvar k)
-    | S [Sym "E", Num i, Sym "sort", Num l] => add_expr i [] [] \<^Const>\<open>Sort for \<open>lev l\<close>\<close>
-    | S [Sym "E", Num i, Sym "const", n, ls] =>
-        add_expr i [str n] [] (mk_const (str n) (map (lev o num) (list ls)))
-    | S [Sym "E", Num i, Sym "app", Num f, Num a] => add_expr i [] [f, a] (mk_app (exp f) (exp a))
-    | S [Sym "E", Num i, Sym "lam", Num t, Num b] =>
-        add_expr i [] [t, b] \<^Const>\<open>Lam for \<open>exp t\<close> \<open>exp b\<close>\<close>
-    | S [Sym "E", Num i, Sym "pi", Num t, Num b] =>
-        add_expr i [] [t, b] \<^Const>\<open>ForallE for \<open>exp t\<close> \<open>exp b\<close>\<close>
-    | S [Sym "E", Num i, Sym "let", Num t, Num v, Num b, Num nd] =>
-        add_expr i [] [t, v, b]
-          \<^Const>\<open>LetE for \<open>exp t\<close> \<open>exp v\<close> \<open>exp b\<close> \<open>if nd = 1 then \<^Const>\<open>True\<close> else \<^Const>\<open>False\<close>\<close>\<close>
-    | S [Sym "E", Num i, Sym "natlit", Num n] =>
-        add_expr i [] [] \<^Const>\<open>Lit for \<^Const>\<open>literal.Nat for \<open>mk_nat n\<close>\<close>\<close>
-    | S [Sym "E", Num i, Sym "strlit", s] =>
-        add_expr i [] [] \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>HOLogic.mk_string (str s)\<close>\<close>\<close>
-    | S [Sym "E", Num i, Sym "proj", n, Num k, Num e] =>
-        add_expr i [str n] [e] \<^Const>\<open>Proj for \<open>mk_name (str n)\<close> \<open>mk_nat k\<close> \<open>exp e\<close>\<close>
-    | S [Sym "axiom", n, ps, ty] => add_const n ps ty NONE Axiom
-    | S [Sym "quot", n, ps, ty] => add_const n ps ty NONE Quot
-    | S [Sym "def", n, ps, ty, Num v, h] =>
-        add_const n ps ty (SOME v)
-          (Def (exp v,
-            (case h of
-              Sym "opaque" => Opaque
-            | Sym "abbrev" => Abbrev
-            | Num k => Regular k
-            | _ => bad "hint" item)))
-    | S [Sym "thm", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Thm (exp v))
-    | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Opaq (exp v))
-    | S [Sym "ind", n, ps, ty, Num np, Num ni, cs, Num r] =>
-        add_const n ps ty NONE
-          (Ind {nparams = np, nindices = ni, ctors = map str (list cs), is_rec = (r = 1)})
-    | S [Sym "ctor", n, ps, ty, ind, Num np, Num nf] =>
-        add_const n ps ty NONE (Ctor {induct = str ind, nparams = np, nfields = nf})
-    | S [Sym "rec", n, ps, ty, Num np, Num ni, Num nmot, Num nmin, Num k, rs] =>
-        let
-          val rules =
-            list rs |> map (fn S [c, Num nf, Num rhs] => (str c, nf, exp rhs) | _ => bad "rule" item)
-          val {levels, exprs, consts, rhss, sizes, graph} =
-            add_const n ps ty NONE
-              (Rec {nparams = np, nindices = ni, nmotives = nmot, nminors = nmin, k = (k = 1),
-                rules = map (fn (c, nf, _) => (c, nf)) rules})
-          val rhss' =
-            fold (fn (c, _, rhs) => Symtab.update (rule_key (str n, c), rhs)) rules rhss
-        in {levels = levels, exprs = exprs, consts = consts, rhss = rhss', sizes = sizes, graph = graph} end
-    | S [Sym "size", n, Num k, Num t] =>
-        {levels = levels, exprs = exprs, consts = consts, rhss = rhss,
-         sizes = Symtab.update (str n, (k, t)) sizes, graph = graph}
-    | _ => bad "item" item)
+    Symtab.keys (Inttab.fold (fn (i, ()) => fold Symtab.insert_set (expr_names (lookup i)))
+      seen Symtab.empty)
   end
 
+(*the expression with the given number, built with what it needs*)
+fun expr_of (mf as {levels, exprs, ...}: module_file) root =
+  (case Inttab.lookup (Synchronized.value exprs) root of
+    SOME e => e
+  | NONE =>
+      let
+        val built0 = Synchronized.value exprs
+        val (seen, lookup) = reachable mf (Inttab.defined built0) [root]
+        fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => error "Lean_Exec: level")
+        fun build (i, ()) (tab, new) =
+          let
+            val item = lookup i
+            fun exp j =
+              (case Inttab.lookup new j of
+                SOME e => e
+              | NONE =>
+                  (case Inttab.lookup tab j of
+                    SOME e => e
+                  | NONE => error ("Lean_Exec: expression " ^ string_of_int j ^ " before its parts")))
+            open SMTLIB
+            val e =
+              (case item of
+                S [Sym "E", _, Sym "bvar", Num k] => mk_bvar k
+              | S [Sym "E", _, Sym "sort", Num l] => \<^Const>\<open>Sort for \<open>lev l\<close>\<close>
+              | S [Sym "E", _, Sym "const", n, ls] => mk_const (str n) (map (lev o num) (list ls))
+              | S [Sym "E", _, Sym "app", Num f, Num a] => mk_app (exp f) (exp a)
+              | S [Sym "E", _, Sym "lam", Num t, Num b] => \<^Const>\<open>Lam for \<open>exp t\<close> \<open>exp b\<close>\<close>
+              | S [Sym "E", _, Sym "pi", Num t, Num b] => \<^Const>\<open>ForallE for \<open>exp t\<close> \<open>exp b\<close>\<close>
+              | S [Sym "E", _, Sym "let", Num t, Num v, Num b, Num nd] =>
+                  \<^Const>\<open>LetE for \<open>exp t\<close> \<open>exp v\<close> \<open>exp b\<close>
+                    \<open>if nd = 1 then \<^Const>\<open>True\<close> else \<^Const>\<open>False\<close>\<close>\<close>
+              | S [Sym "E", _, Sym "natlit", Num n] =>
+                  \<^Const>\<open>Lit for \<^Const>\<open>literal.Nat for \<open>mk_nat n\<close>\<close>\<close>
+              | S [Sym "E", _, Sym "strlit", s] =>
+                  \<^Const>\<open>Lit for \<^Const>\<open>literal.String for \<open>HOLogic.mk_string (str s)\<close>\<close>\<close>
+              | S [Sym "E", _, Sym "proj", n, Num k, Num e] =>
+                  \<^Const>\<open>Proj for \<open>mk_name (str n)\<close> \<open>mk_nat k\<close> \<open>exp e\<close>\<close>
+              | _ => bad "expression" item)
+          in (tab, Inttab.update (i, e) new) end
+        val (_, new) = Inttab.fold build seen (built0, Inttab.empty)
+        val _ =
+          Synchronized.change exprs (fn m => Inttab.fold (fn (i, e) => Inttab.update (i, e)) new m)
+      in
+        (case Inttab.lookup new root of
+          SOME e => e
+        | NONE => the (Inttab.lookup (Synchronized.value exprs) root))
+      end)
+
+(*the lines of the text: where each begins, and its length without the line end*)
+fun fold_lines f text acc =
+  let
+    val n = size text
+    fun line_end i = if i < n andalso String.sub (text, i) <> #"\n" then line_end (i + 1) else i
+    fun go i acc =
+      if i >= n then acc
+      else
+        let
+          val j = line_end i
+          val k = if j > i andalso String.sub (text, j - 1) = #"\r" then j - 1 else j
+        in go (j + 1) (f (i, k - i) acc) end
+  in go 0 acc end
+
+(*the declarations, the right-hand sides of recursor rules, the sizes, and the SHA-1 of the file*)
+fun read_module path =
+  let
+    val text = File.read path
+    val hash = Message_Digest.rep (SHA1.digest text)
+    fun prefix_at (a, n) pre =
+      n >= size pre andalso String.substring (text, a, size pre) = pre
+    fun number_at a =
+      let
+        fun go i v =
+          if i < size text andalso Char.isDigit (String.sub (text, i))
+          then go (i + 1) (v * 10 + (Char.ord (String.sub (text, i)) - 48))
+          else v
+      in go a 0 end
+    (*levels first: few, and every expression refers to them; the lines of the expressions*)
+    fun index (a, n) (levels, lines) =
+      if prefix_at (a, n) "(E " then (levels, Inttab.update (number_at (a + 3), (a, n)) lines)
+      else if prefix_at (a, n) "(L " then
+        let
+          fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => error "Lean_Exec: level")
+          open SMTLIB
+          val levels' =
+            (case parse_line (String.substring (text, a, n)) of
+              S [Sym "L", Num i, Sym "zero"] => Inttab.update (i, \<^Const>\<open>level.Zero\<close>) levels
+            | S [Sym "L", Num i, Sym "succ", Num b] =>
+                Inttab.update (i, \<^Const>\<open>level.Succ for \<open>lev b\<close>\<close>) levels
+            | S [Sym "L", Num i, Sym "max", Num b, Num c] =>
+                Inttab.update (i, \<^Const>\<open>level.Max for \<open>lev b\<close> \<open>lev c\<close>\<close>) levels
+            | S [Sym "L", Num i, Sym "imax", Num b, Num c] =>
+                Inttab.update (i, \<^Const>\<open>level.IMax for \<open>lev b\<close> \<open>lev c\<close>\<close>) levels
+            | S [Sym "L", Num i, Sym "param", p] => Inttab.update (i, mk_param (str p)) levels
+            | t => bad "level" t)
+        in (levels', lines) end
+      else (levels, lines)
+    val (levels, lines) = fold_lines index text (Inttab.empty, Inttab.empty)
+    val mf: module_file =
+      {levels = levels, text = text, lines = lines,
+       items = Synchronized.var "Lean_Exec.items" Inttab.empty,
+       exprs = Synchronized.var "Lean_Exec.exprs" Inttab.empty}
+    val exp = expr_of mf
+    fun add_const n ps ty v kind (consts, rhss, sizes) =
+      let
+        val refs = (names_of mf [num ty], Lazy.lazy (fn () => names_of mf (the_list v)))
+      in
+        ({name = str n, lparams = map str (list ps), ty = exp (num ty), kind = kind, refs = refs}
+          :: consts, rhss, sizes)
+      end
+    fun read_item (a, n) (st as (consts, rhss, sizes)) =
+      if n < 2 orelse not (prefix_at (a, n) "(") orelse prefix_at (a, n) "(E " orelse
+        prefix_at (a, n) "(L "
+      then st
+      else
+        let
+          val item = parse_line (String.substring (text, a, n))
+          open SMTLIB
+        in
+          (case item of
+            S [Sym "axiom", n, ps, ty] => add_const n ps ty NONE Axiom st
+          | S [Sym "quot", n, ps, ty] => add_const n ps ty NONE Quot st
+          | S [Sym "def", n, ps, ty, Num v, h] =>
+              add_const n ps ty (SOME v)
+                (Def (exp v,
+                  (case h of
+                    Sym "opaque" => Opaque
+                  | Sym "abbrev" => Abbrev
+                  | Num k => Regular k
+                  | _ => bad "hint" item))) st
+          | S [Sym "thm", n, ps, ty, Num v] =>
+              add_const n ps ty (SOME v) (Thm (Lazy.lazy (fn () => exp v))) st
+          | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Opaq (exp v)) st
+          | S [Sym "ind", n, ps, ty, Num np, Num ni, cs, Num r] =>
+              add_const n ps ty NONE
+                (Ind {nparams = np, nindices = ni, ctors = map str (list cs), is_rec = (r = 1)}) st
+          | S [Sym "ctor", n, ps, ty, ind, Num np, Num nf] =>
+              add_const n ps ty NONE (Ctor {induct = str ind, nparams = np, nfields = nf}) st
+          | S [Sym "rec", n, ps, ty, Num np, Num ni, Num nmot, Num nmin, Num k, rs] =>
+              let
+                val rules =
+                  list rs |> map (fn S [c, Num nf, Num rhs] => (str c, nf, rhs) | _ => bad "rule" item)
+                val (consts', rhss', sizes') =
+                  add_const n ps ty NONE
+                    (Rec {nparams = np, nindices = ni, nmotives = nmot, nminors = nmin, k = (k = 1),
+                      rules = map (fn (c, nf, _) => (c, nf)) rules}) st
+                val rhss'' =
+                  fold (fn (c, _, rhs) => Symtab.update (rule_key (str n, c), exp rhs)) rules rhss'
+              in (consts', rhss'', sizes') end
+          | S [Sym "size", n, Num k, Num t] => (consts, rhss, Symtab.update (str n, (k, t)) sizes)
+          | _ => bad "item" item)
+        end
+    val (consts, rhss, sizes) = fold_lines read_item text ([], Symtab.empty, Symtab.empty)
+  in {consts = rev consts, rhss = rhss, sizes = sizes, hash = hash} end
+
 fun read_dump path =
-  (case SMTLIB.parse (File.read_lines path) of
-    SMTLIB.S items =>
-      let val {consts, rhss, sizes, ...} =
-        fold read_item items
-          {levels = Inttab.empty, exprs = Inttab.empty, consts = [], rhss = Symtab.empty,
-           sizes = Symtab.empty, graph = Inttab.empty}
-      in (rev consts, rhss, sizes) end
-  | t => bad "dump" t)
+  let val {consts, rhss, sizes, ...} = read_module path
+  in (consts, rhss, sizes) end
 
 
 (* computation rules: ((recursor, constructor), level parameters, number of variables, lhs, rhs,
@@ -407,7 +525,7 @@ fun import b path lthy =
     val (tys, pending1) = [] |> fold_map (fn (k, c: const) =>
       define ("_ty" ^ string_of_int k) (#ty c)) (map_index I cs)
     fun value_of (c: const) =
-      (case #kind c of Def (v, _) => SOME v | Thm v => SOME v | Opaq v => SOME v | _ => NONE)
+      (case #kind c of Def (v, _) => SOME v | Thm v => SOME (Lazy.force v) | Opaq v => SOME v | _ => NONE)
     val (vals, pending2) = pending1 |> fold_map (fn (k, c) =>
       (case value_of c of
         SOME v => define ("_val" ^ string_of_int k) v #>> SOME

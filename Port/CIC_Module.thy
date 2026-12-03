@@ -306,6 +306,96 @@ fun diag :: "nat \<Rightarrow> senv \<Rightarrow> tctx \<Rightarrow> tm \<Righta
         | None \<Rightarrow> diag_self C \<Gamma> t)
     | _ \<Rightarrow> diag_self C \<Gamma> t)"
 
+text \<open>
+  The same, with the context at the subterm (\<open>Lean_Module.diagnose_eq\<close>).
+\<close>
+fun diagc :: "nat \<Rightarrow> senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> (tctx \<times> tm) option" where
+  "diagc 0 C \<Gamma> t = None"
+| "diagc (Suc n) C \<Gamma> t = (let self = (if diag_self C \<Gamma> t = None then None else Some (\<Gamma>, t)) in
+    case tview t of
+      VApp f a \<Rightarrow> (case diagc n C \<Gamma> f of
+          Some r \<Rightarrow> Some r
+        | None \<Rightarrow> (case diagc n C \<Gamma> a of Some r \<Rightarrow> Some r | None \<Rightarrow> self))
+    | VLam A b \<Rightarrow> (case diagc n C \<Gamma> A of
+          Some r \<Rightarrow> Some r
+        | None \<Rightarrow>
+            (case diagc n C (cext (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))) A \<Gamma>)
+                (bopen b (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))))) of
+              Some r \<Rightarrow> Some r
+            | None \<Rightarrow> self))
+    | VPi A b \<Rightarrow> (case diagc n C \<Gamma> A of
+          Some r \<Rightarrow> Some r
+        | None \<Rightarrow>
+            (case diagc n C (cext (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))) A \<Gamma>)
+                (bopen b (tFVar (tfresh \<Gamma> (max (tMaxFV A) (bMaxFV b))))) of
+              Some r \<Rightarrow> Some r
+            | None \<Rightarrow> self))
+    | VLet A v b nd \<Rightarrow> (case diagc n C \<Gamma> A of
+          Some r \<Rightarrow> Some r
+        | None \<Rightarrow> (case diagc n C \<Gamma> v of
+            Some r \<Rightarrow> Some r
+          | None \<Rightarrow> (case diagc n C \<Gamma> (bopen b v) of Some r \<Rightarrow> Some r | None \<Rightarrow> self)))
+    | VProj S i s \<Rightarrow> (case diagc n C \<Gamma> s of Some r \<Rightarrow> Some r | None \<Rightarrow> self)
+    | _ \<Rightarrow> self)"
+
+definition diag_whnf :: "senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm" where
+  "diag_whnf C \<Gamma> t = (case schk C (RWhnf True \<Gamma> t) of Some (PTm t') \<Rightarrow> t' | _ \<Rightarrow> t)"
+
+definition diag_defeq :: "senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> bool" where
+  "diag_defeq C \<Gamma> a b = (schk C (RDefeq \<Gamma> a b) = yes)"
+
+text \<open>
+  Two terms that are not definitionally equal: the innermost pair of subterms that is not, found
+  by comparing heads and arguments, first as they are and then in weak head normal form, and by
+  going into binders. Nothing is proved about this.
+\<close>
+fun diag_eq :: "nat \<Rightarrow> senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> (tctx \<times> tm \<times> tm) option" where
+  "diag_eq 0 C \<Gamma> a b = Some (\<Gamma>, a, b)"
+| "diag_eq (Suc n) C \<Gamma> a b =
+    (if diag_defeq C \<Gamma> a b then None else
+     let args = (\<lambda>a b. case tspine a of (h, as) \<Rightarrow> (case tspine b of (h', bs) \<Rightarrow>
+           if as \<noteq> [] \<and> length as = length bs \<and> h = h' then
+             (case find (\<lambda>(x, y). \<not> diag_defeq C \<Gamma> x y) (zip as bs) of
+               Some (x, y) \<Rightarrow> Some (diag_eq n C \<Gamma> x y)
+             | None \<Rightarrow> None)
+           else None));
+         binder = (\<lambda>a b. case (tview a, tview b) of
+             (VPi A t, VPi A' t') \<Rightarrow> Some (A, t, A', t')
+           | (VLam A t, VLam A' t') \<Rightarrow> Some (A, t, A', t')
+           | _ \<Rightarrow> None);
+         a' = diag_whnf C \<Gamma> a; b' = diag_whnf C \<Gamma> b
+     in case args a b of
+       Some r \<Rightarrow> r
+     | None \<Rightarrow> (case args a' b' of
+         Some r \<Rightarrow> r
+       | None \<Rightarrow> (case binder a' b' of
+           Some (A, t, A', t') \<Rightarrow>
+             if \<not> diag_defeq C \<Gamma> A A' then diag_eq n C \<Gamma> A A'
+             else (let x = tfresh \<Gamma> (max (max (tMaxFV A) (bMaxFV t)) (bMaxFV t')) in
+               diag_eq n C (cext x A \<Gamma>) (bopen t (tFVar x)) (bopen t' (tFVar x)))
+         | None \<Rightarrow> Some (\<Gamma>, a', b'))))"
+
+text \<open>
+  At an application that has no type while its parts have one: the type of the argument against
+  the domain of the function, and where they differ.
+\<close>
+definition diag_app :: "senv \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> (tctx \<times> tm \<times> tm) option" where
+  "diag_app C \<Gamma> t = (case tview t of
+      VApp f a \<Rightarrow> (case (schk C (RInfer \<Gamma> f), schk C (RInfer \<Gamma> a)) of
+          (Some (PTm F), Some (PTm T)) \<Rightarrow> (case tview (diag_whnf C \<Gamma> F) of
+              VPi A b \<Rightarrow> diag_eq 40 C \<Gamma> T A
+            | _ \<Rightarrow> Some (\<Gamma>, F, F))
+        | _ \<Rightarrow> None)
+    | _ \<Rightarrow> None)"
+
+text \<open>For a declaration: where its value fails, as terms (\<open>Lean_Module.diagnose_eq\<close>).\<close>
+definition diag_eq_top :: "senv \<Rightarrow> tm \<Rightarrow> (expr \<times> expr \<times> expr) option" where
+  "diag_eq_top C v = (case diagc 100000 C cnil v of
+      Some (\<Gamma>, t) \<Rightarrow> (case diag_app C \<Gamma> t of
+          Some (\<Gamma>', a, b) \<Rightarrow> Some (Rep_tm t, Rep_tm a, Rep_tm b)
+        | None \<Rightarrow> Some (Rep_tm t, Rep_tm t, Rep_tm t))
+    | None \<Rightarrow> None)"
+
 text \<open>Whether a closed term has a type, and whether that is the given one.\<close>
 definition diag_top :: "senv \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> bool \<times> bool" where
   "diag_top C v ty = (case schk C (RInfer cnil v) of

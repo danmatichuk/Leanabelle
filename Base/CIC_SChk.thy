@@ -550,7 +550,12 @@ definition s_rule_app :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow
 text \<open>
   A recursor applied to all its arguments. For \<open>Nat.rec\<close> the major premise is normalised first.
   A well-typed application of \<open>Eq.rec\<close> is its minor premise, whatever the proof of the
-  equation is. The answer is the result, or something that is not a term if nothing applies.
+  equation is, if the two sides of the equation are definitionally equal, as in the kernel (its
+  K-like reduction). Without that condition the result has the type of the minor premise at the
+  left side, which is the type of the application only semantically: the terms built on it
+  would not have types the checker can infer, and structure eta, which needs them, would fail
+  where the kernel compares the terms by it. The answer is the result, or something that is not
+  a term if nothing applies.
 \<close>
 definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_iota C k \<Gamma> t = (case tspine t of (h, as) \<Rightarrow> (case tview h of
@@ -562,7 +567,9 @@ definition s_iota :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm
                    s_nat_rec k \<Gamma> (tInstL ps us cty) us (as[3 := lit_ctor mj]))
                else if c = (Name STR ''Eq.rec'') \<and> length as = 6 then
                  Option.bind (s_spine k \<Gamma> (tInstL ps us cty) as) (\<lambda>r.
-                   if r = PBool True then Some (PTm (as ! 3)) else failed)
+                   if r = PBool True then
+                     andB (k (RDefeq \<Gamma> (as ! 1) (as ! 4))) (\<lambda>_. Some (PTm (as ! 3)))
+                   else failed)
                else failed)
             else failed
         | None \<Rightarrow> failed)

@@ -1165,7 +1165,7 @@ proof -
     proof (cases "cn = (Name STR ''Eq.rec'') \<and> length as = 6")
       case True
       with r sp h ct len nn have e: "s_spine k \<Gamma> (tInstL ps us cty) as = yes" "r = as ! 3"
-        unfolding s_iota_def by (auto split: Option.bind_splits if_splits)
+        unfolding s_iota_def by (auto split: Option.bind_splits if_splits dest!: andB_tmD)
       from eq_rec_ok[OF _ len _ s_spine_sound[OF e(1) c]] ct True e(2) t show ?thesis by simp
     next
       case False

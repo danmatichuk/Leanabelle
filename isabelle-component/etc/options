@@ -8,5 +8,8 @@ option lean_skip_proofs : bool = false for build
 option lean_trust : bool = false for build
   -- "load Lean modules without checking them at all: their plans (or all declarations), on an oracle"
 
+option lean_fast_forward : bool = false for build
+  -- "load Lean modules without checking again what a run before certified (records next to the plans), on an oracle"
+
 option lean_search : bool = false for build
   -- "search the Lean modules loaded with a plan again, and write the plans anew"

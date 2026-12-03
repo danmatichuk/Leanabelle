@@ -662,6 +662,17 @@ lemma base_venv_7: "veq base_venv 7 base_senv"
 lemma ok_seq_ex_I: "ok_seq V i es ps \<Longrightarrow> \<exists>ps. ok_seq V i es ps"
   by blast
 
+text \<open>
+  The chain carries only that the environment has a valid model, not the model: a step from
+  some model to an extension of it gives that the next environment has one. A model is chosen
+  where declarations are ported (\<open>Lean_Port\<close>: \<open>someI_ex\<close>).
+\<close>
+lemma ex_inv_I: "inv M C \<Longrightarrow> \<exists>M. inv M C"
+  by blast
+
+lemma ex_inv_lift: "\<exists>M. inv M C \<Longrightarrow> (\<And>M. inv M C \<Longrightarrow> inv (F M) C') \<Longrightarrow> \<exists>M. inv M C'"
+  by blast
+
 code_reflect Lean_Venv
   datatypes venv = _
 

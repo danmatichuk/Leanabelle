@@ -1,3 +1,9 @@
 *.olean
 *.ilean
 export/mod/
+# fast-forward records of the loader (lean_fast_forward)
+plans/*.ok
+plans/*.ok.skip
+plans/*.fail
+plans/*.fail.skip
+plans/*.tmp

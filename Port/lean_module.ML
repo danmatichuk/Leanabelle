@@ -144,6 +144,7 @@ sig
   val load: binding -> string -> local_theory -> local_theory
   val load_plan: binding -> string -> string -> local_theory -> local_theory
   val diagnose: string -> string -> int -> Proof.context -> unit
+  val diagnose_eq: string -> string -> int -> Proof.context -> unit
   val time_check: string -> string -> Proof.context -> unit
 end;
 
@@ -161,6 +162,27 @@ structure Data = Generic_Data
   fun merge (SOME c, _) = SOME c
     | merge (NONE, c) = c
 );
+
+(*the names of the constants of the chain (lean_fast_forward: what was certified before is
+  taken as it is only if what it refers to is there): those of the base, and what the modules
+  kept*)
+structure Chain_Names = Generic_Data
+(
+  type T = unit Symtab.table
+  val empty = Symtab.empty
+  val merge = Symtab.merge (K true)
+);
+
+val base_const_names =
+  let
+    fun lits \<^Const_>\<open>Name for s\<close> acc = HOLogic.dest_literal s :: acc
+      | lits (t $ u) acc = lits t (lits u acc)
+      | lits (Abs (_, _, t)) acc = lits t acc
+      | lits _ acc = acc;
+  in lits (Thm.prop_of @{thm base_names_def}) [] end;
+
+fun chain_has ctxt n =
+  member (op =) base_const_names n orelse Symtab.defined (Chain_Names.get (Context.Proof ctxt)) n;
 
 fun current ctxt =
   (case Data.get (Context.Proof ctxt) of
@@ -220,6 +242,18 @@ val certify_futures = Attrib.setup_config_int \<^binding>\<open>lean_certify_fut
   limit counts across them, and the theory waits for them at its end (the facts of the chain are
   future theorems, joined with the theory's other proofs).*)
 val certify_wait = Attrib.setup_config_bool \<^binding>\<open>lean_certify_wait\<close> (K false);
+(*a module that is loaded without a search (by its plan, or all of it) and does not check (a
+  declaration that does not, or a batch out of time) is loaded again with a search, which leaves
+  out what does not check and writes its plan, instead of failing the theory. Its failures must
+  be known at its end: with lean_certify_futures, also lean_certify_wait.*)
+val fallback_search = Attrib.setup_config_bool \<^binding>\<open>lean_fallback_search\<close> (K false);
+(*without proofs: the chain takes every link on the word of an oracle (as lean_trust), and each
+  link is checked on the side, all of it with the proofs of its theorems, at most
+  lean_certify_futures at once, only to record the result (the records of lean_fast_forward,
+  .ok and .fail of the full mode). Nothing builds on the results: what does not check is a line
+  in .fail, and the theory goes on; what builds on it holds if it is repaired. The theory waits
+  for the checks at its end.*)
+val side_proofs = Attrib.setup_config_bool \<^binding>\<open>lean_side_proofs\<close> (K false);
 (*theorems by their statements only, on the word of an oracle*)
 (*the default is the system option of the same name (etc/options), for a whole build:
   isabelle build -o lean_skip_proofs ...*)
@@ -240,6 +274,20 @@ val trust =
 val (_, trust_oracle) =
   Context.>>> (Context.map_theory_result
     (Thm.add_oracle (\<^binding>\<open>lean_trust\<close>, fn ct: cterm => ct)));
+(*Fast forward: what a run before certified is not checked again, but taken on the word of an
+  oracle. A module that ends with its results known writes the names of what it certified to
+  <lean_plan_dir>/<module>.ok (with proofs) or .ok.skip (without), after the SHA-1 of its module
+  file; with lean_fast_forward, a record whose hash is that of the module file now is used (with
+  proofs only .ok, without either). The batches are cut where what was certified before begins
+  or ends; a batch of it is neither searched nor evaluated. For development: a change elsewhere
+  (an earlier module, the checker) does not invalidate a record.*)
+(*the default is the system option of the same name, for a whole build (Lean_Init and a chain):
+  isabelle build -o lean_fast_forward ...*)
+val fast_forward =
+  Attrib.setup_option_bool (\<^system_option>\<open>lean_fast_forward\<close>, \<^here>);
+val (_, ff_oracle) =
+  Context.>>> (Context.map_theory_result
+    (Thm.add_oracle (\<^binding>\<open>lean_fast_forward\<close>, fn ct: cterm => ct)));
 (*a file to which progress is written, one line per evaluation; none if empty*)
 val log_file = Attrib.setup_config_string \<^binding>\<open>lean_module_log\<close> (K "");
 
@@ -272,7 +320,7 @@ val plan_batch_size = Attrib.setup_config_int \<^binding>\<open>lean_plan_batch_
 datatype cand =
     CDef of string * string list * term * term * int option
   | CStruct of string * string * string list * term * term * int * int
-  | CThm of string * string list * term * term
+  | CThm of string * string list * term * term lazy
   | CAx of string * string list * term
   | CStmt of string * string list * term
   | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
@@ -302,7 +350,7 @@ fun cand_name (CDef (c, _, _, _, _)) = c
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
-  | cand_terms (CThm (_, _, ty, v)) = [ty, v]
+  | cand_terms (CThm (_, _, ty, v)) = [ty, Lazy.force v]
   | cand_terms (CAx (_, _, ty)) = [ty]
   | cand_terms (CStmt (_, _, ty)) = [ty]
   | cand_terms (CAcc (a, b, c, d)) = [a, b, c, d]
@@ -439,12 +487,12 @@ fun candidates (consts: Lean_Exec.const list) =
           fun other v =
             (case kind of
               Lean_Exec.Thm _ => SOME (CThm (name, lparams, ty, v))
-            | _ => SOME (CDef (name, lparams, ty, v, NONE)));
+            | _ => SOME (CDef (name, lparams, ty, Lazy.force v, NONE)));
         in
           (case Option.map #kind (Symtab.lookup tab ("Impl." ^ name)) of
             SOME (Lean_Exec.Def (v, h)) => SOME (CDef (name, lparams, ty, v, SOME (height h)))
           | SOME (Lean_Exec.Thm v) => other v
-          | SOME (Lean_Exec.Opaq v) => other v
+          | SOME (Lean_Exec.Opaq v) => other (Lazy.value v)
           | _ => plain name c)
         end;
     (*Acc: the four declarations together; the equation is not a theorem to check*)
@@ -507,7 +555,7 @@ fun candidates (consts: Lean_Exec.const list) =
   they come from (Lean_Exec.const: refs, by constant): the type of the constant, or of Impl.c for
   a constant that is only there as an implementation; the value of Impl.c if there is one; for a
   theorem taken without its proof, the type alone.*)
-type refs = (string list * string list) Symtab.table;
+type refs = (string list * string list lazy) Symtab.table;
 
 fun refs_of (consts: Lean_Exec.const list) : refs =
   Symtab.make (map (fn {name, refs, ...} => (name, refs)) consts);
@@ -521,8 +569,8 @@ fun cand_term_refs (refs: refs) c =
       | NONE => (case get ("Impl." ^ n) of SOME (t, _) => t | NONE => []));
     fun val_of n =
       (case get ("Impl." ^ n) of
-        SOME (_, v) => v
-      | NONE => (case get n of SOME (_, v) => v | NONE => []));
+        SOME (_, v) => Lazy.force v
+      | NONE => (case get n of SOME (_, v) => Lazy.force v | NONE => []));
     val names =
       (case c of
         CDef (n, _, _, _, _) => ty_of n @ val_of n
@@ -646,7 +694,7 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
   | entry_tm (CLit D) = \<^Const>\<open>EItem for \<^Const>\<open>LitDef for \<open>Lean_Exec.mk_name D\<close>\<close>\<close>
   | entry_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
-fun proof_tm (CThm (_, _, _, v)) = SOME (tm v)
+fun proof_tm (CThm (_, _, _, v)) = SOME (tm (Lazy.force v))
   | proof_tm _ = NONE;
 
 (*the same in the types of CIC_Wire*)
@@ -778,7 +826,7 @@ fun ml_wire (CDef (c, ps, ty, v, h)) =
   | ml_wire (CLit D) = Lean_Wire.WLitDef (ml_name D)
   | ml_wire c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
-fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr v)
+fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr (Lazy.force v))
   | ml_proof _ = NONE;
 
 
@@ -787,19 +835,61 @@ fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr v)
 type state =
   {chain: chain, count: int, kept: int, left: string list, lthy: local_theory};
 
-(*progress, to the file given by lean_module_log: the lines so far, written anew each time*)
-val log_lines = Synchronized.var "Lean_Module.log" ([]: string list);
-fun log_reset () = Synchronized.change log_lines (K []);
+(*lean_fast_forward: what a run before certified, and how to record what this one certifies*)
+type ff =
+  {verified: string -> bool, add: string list -> unit, fail: string list -> unit,
+   side: (string -> term option) option};
+
+(*progress, to the file given by lean_module_log: the file with the line added, written to a
+  file beside it that then replaces it, so that a session that runs out of store while writing
+  leaves the log as it was. (Not File.append: on Windows, Poly/ML's BinIO.openAppend truncates
+  the file. Not the lines kept in a variable either, which kept them all in the heap of every
+  session of a chain.)*)
+val log_lock = Synchronized.var "Lean_Module.log" ();
+(*the file p with the given text: written to a file beside it that then replaces it. On Windows
+  the replacement is refused while another program has the file open (a virus scanner, the
+  search index); then the file is written directly, at once (waiting for the other program made
+  every module of a chain take seconds). A log or a record that cannot be written is not an
+  error of the module.*)
+fun replace_file p text =
+  let
+    val tmp = Path.ext "tmp" p;
+    fun rename () =
+      OS.FileSys.rename {old = File.platform_path tmp, new = File.platform_path p}
+        handle OS.SysErr _ => File.write p text;
+  in
+    (case Exn.result (fn () => (File.write tmp text; rename ())) () of
+      Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else ()
+    | Exn.Res () => ())
+  end;
+(*One file per session (<log>.<session>.log beside the file given by lean_module_log), from the
+  lines of the session, which the session's process keeps: written anew for each line, but small,
+  and nothing read back (Poly/ML has no append on Windows: BinIO.openAppend and TextIO.openAppend
+  truncate the file; a single file for a whole chain made every line read and write megabytes).*)
+(*The file is written at most every two seconds, and at the end of each module (log_flush): a
+  session that dies loses at most the last two seconds of it.*)
+val log_state =
+  Synchronized.var "Lean_Module.log_lines" ("", []: string list, Time.zeroTime, NONE: Path.T option);
+fun log_write (session, lines, _, SOME p) =
+      (replace_file p (implode (map (suffix "\n") (rev lines))); (session, lines, Time.now (), SOME p))
+  | log_write st = st;
 fun log ctxt line =
   if Config.get ctxt log_file = "" then ()
   else
-    Synchronized.change log_lines (fn lines =>
-      let
-        val lines' = line :: lines;
-        val _ =
-          File.write_list (Path.explode (Config.get ctxt log_file))
-            (map (suffix "\n") (rev lines'));
-      in lines' end);
+    let
+      val session = Long_Name.qualifier (Context.theory_long_name (Proof_Context.theory_of ctxt));
+      val (root, ext) = Path.split_ext (Path.explode (Config.get ctxt log_file));
+      val p = Path.ext (if ext = "" then "log" else ext) (Path.ext session root);
+    in
+      Synchronized.change log_state (fn (s, lines, written, _) =>
+        let
+          val st = if s = session then (session, line :: lines, written, SOME p)
+            else (session, [line], Time.zeroTime, SOME p);
+        in
+          if Time.now () - #3 st >= Time.fromSeconds 2 then log_write st else st
+        end)
+    end;
+fun log_flush () = Synchronized.change log_state log_write;
 
 val reinit = Local_Theory.exit_global #> Named_Target.theory_init;
 
@@ -974,7 +1064,7 @@ fun cancel key = List.app (Future.cancel o snd) (take key);
 
 end;
 
-fun commit_batches name refs skip search seconds (batches: cand list list)
+fun commit_batches name refs ({verified, add, fail, side}: ff) skip search seconds (batches: cand list list)
     ({chain = {env, model, inv, wenv, weq}, count, kept, left, lthy}: state) : state =
   let
     val n = length batches;
@@ -1003,6 +1093,8 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
     val run = name ^ "/" ^ serial_string ();   (*keys unique per run: a run may be repeated*)
     fun chop_groups _ [] = []
       | chop_groups m xs = take m xs :: chop_groups m (drop m xs);
+    (*all of it certified by a run before (lean_fast_forward)*)
+    fun all_verified cs = not (null cs) andalso forall (verified o cand_name) cs;
 
     (*1. the first pass: all candidates of the run, numbered from i0, in one environment with
       versions, compiled; every candidate is checked in the view up to it*)
@@ -1086,7 +1178,7 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
                           end;
                     in take d done @ [alone] @ range (i + 1) b seconds end)
             end;
-      in range 0 (length cands) seconds end;
+      in if all_verified cands then map (K true) cands else range 0 (length cands) seconds end;
     val found =
       if search then Par_List.map find (map_index I batches)
       else map (map (K true)) batches;
@@ -1130,23 +1222,15 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
         count = count + n, kept = kept, left = rev no @ left, lthy = lthy2})
     else
     let
-      (*the entries of the links, their models, and the environment after the run*)
+      (*The environment after the run is the view of its base up to the end, a term with code
+        (senv_upto, VSenv); no constants are defined for the links or the environment. The
+        model is the one chosen for the environment (SOME M. inv M env'): the chain carries
+        only that there is one, so the terms of the models do not grow along the chain.*)
       val i_end = int_t (int_of i0 + total);
-      fun model_rhs prevM i = \<^Const>\<open>foldl modelT entryT for \<^Const>\<open>add_entry\<close> prevM \<open>const i "entries" entriesT\<close>\<close>;
-      val defs =
-        #1 (fold_map (fn (_, i, a, m) => fn prevM =>
-          ([(Binding.name (nm i "entries"), entriesT, entries_of (slice W a m)),
-            (Binding.name (nm i "model"), modelT, model_rhs prevM i)], const i "model" modelT)) links model)
-        |> flat;
-      val env_b = Binding.name (nm count "env");
-      val env' = const count "env" senvT;
-      val defs = defs @ [(env_b, senvT, \<^Const>\<open>senv_upto for V i_end\<close>)];
-      val (eqs, lthy3) =
-        lthy2 |> Local_Theory.background_theory_result (fn thy =>
-          add_defs defs thy) ||> reinit;
-      val eqs = map (Thm.transfer' lthy3) eqs;
-      val env_def = List.last eqs;
-      val link_defs = chop_groups 2 (take (length eqs - 1) eqs);
+      val env' = \<^Const>\<open>senv_upto for V i_end\<close>;
+      val model' =
+        \<^Const>\<open>Eps modelT for \<open>Abs ("M", modelT, \<^Const>\<open>CIC_Model_Ext.inv for \<open>Bound 0\<close> env'\<close>)\<close>\<close>;
+      val lthy3 = lthy2;
       val vdef = Thm.transfer' lthy3 vdef;
       val weq3 = Thm.transfer' lthy3 weq;
 
@@ -1159,14 +1243,20 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
       fun ex_stmt a m =
         HOLogic.mk_Trueprop (HOLogic.mk_exists ("ps", HOLogic.listT tmT,
           \<^Const>\<open>ok_seq for V \<open>at a\<close> \<open>entries_of (slice W a m)\<close> \<open>Free ("ps", HOLogic.listT tmT)\<close>\<close>));
-      fun certify (k, i, a, m) =
+      (*what the chain certifies is recorded; with the checks on the side, the chain takes every
+        link on the word of an oracle, and the side checks record*)
+      fun add_chain names = if is_some side then () else add names;
+      fun link_cands (k, _, _, _) =
+        map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ nth flagss k);
+      fun certify (link as (k, i, a, m)) =
         let
-          val cands = map_filter (fn (c, ok) => if ok then SOME c else NONE) (nth batches k ~~ nth flagss k);
+          val cands = link_cands link;
           val limit =
             Int.max (Config.get lthy3 certify_seconds,
               fold (fn c => fn n => n + decl_limit lthy3 (cand_name c)) cands 0);
           fun prove t =
-            if Config.get lthy3 trust then trust_oracle (Thm.cterm_of lthy3 (HOLogic.mk_Trueprop t))
+            if Config.get lthy3 trust orelse is_some side then
+              trust_oracle (Thm.cterm_of lthy3 (HOLogic.mk_Trueprop t))
             else
               (Timeout.apply (Time.fromSeconds limit) (fn () => eval_prove lthy3 t) ()
                handle Timeout.TIMEOUT _ =>
@@ -1174,6 +1264,7 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
                   " did not check within " ^ string_of_int limit ^ " s (lean_certify_seconds)"));
           val es = entries_of (slice W a m);
         in
+          if all_verified cands then ff_oracle (Thm.cterm_of lthy3 (ex_stmt a m)) else
           (if skip then
             let
               val okw = prove \<^Const>\<open>ok_seq_stmts_w for V \<open>at a\<close> \<open>slice W a m\<close>\<close>;
@@ -1210,11 +1301,38 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
         end;
       val start4 = Timing.start ();
       val futures = Config.get lthy3 certify_futures;
+      (*Fast forward without a search: a batch that does not check, or not in time, is kept, its
+        link on the word of the skip_proofs oracle, and what does not check in it (each
+        declaration with its own time, as in a search) is recorded as failed. What builds on it
+        is checked as usual, so that it holds if that is repaired.*)
+      val keep_failed = Config.get lthy3 fast_forward andalso not search andalso not (Config.get lthy3 trust);
+      fun certify_kept (link as (k, _, a, m)) =
+        let
+          val cands = link_cands link;
+          fun kept bad =
+            let
+              val bad_set = Symtab.make_set bad;
+              val ok = filter_out (Symtab.defined bad_set) (map cand_name cands);
+            in
+              log lthy3 ("  kept on the word of the oracle, as not checking: " ^ commas bad);
+              fail bad;
+              (skip_oracle (Thm.cterm_of lthy3 (ex_stmt a m)), ok)
+            end;
+        in
+          if not keep_failed then (certify link, map cand_name cands)
+          else
+            (certify link, map cand_name cands)
+              handle Recheck bad => kept bad
+                | Slow _ =>
+                    kept (map_filter (fn (c, true) => NONE | (c, false) => SOME (cand_name c))
+                      (cands ~~ find (k, cands)))
+        end;
       fun certify_future (link as (k, _, a, m)) =
         let
           val what = "the batch from " ^ cand_name (hd (nth batches k));
           fun e () =
-            certify link
+            let val (th, ok) = certify_kept link
+            in add_chain ok; th end
               handle Recheck bad => error ("declarations that do not check: " ^ commas bad)
                 | Slow msg => error msg;
         in
@@ -1228,38 +1346,123 @@ fun commit_batches name refs skip search seconds (batches: cand list list)
           map certify_future links
         else
         let
-          val res = Par_List.map (Exn.result certify) links;
+          val res = Par_List.map (Exn.result certify_kept) links;
           val _ =
             (case get_first (fn Exn.Exn (Slow msg) => SOME msg | _ => NONE) res of
               SOME msg => error msg
             | NONE => ());
           val bad = maps (fn Exn.Exn (Recheck bad) => bad | _ => []) res;
-        in if null bad then map Exn.release res else raise Recheck bad end;
+          val ths_ok = if null bad then map Exn.release res else raise Recheck bad;
+          (*the whole run is certified: recorded (lean_fast_forward)*)
+          val _ = add_chain (maps snd ths_ok);
+        in map fst ths_ok end;
+      (*lean_side_proofs: each link checked on the side, all of it (definitions, structures,
+        rules, the statements and the proofs of theorems); only the result is recorded (.ok,
+        .fail)*)
+      fun side_check (link as (k, i, a, m)) =
+        let
+          val cands = link_cands link;
+          val thms = filter (fn CStmt _ => true | _ => false) cands;
+          val proof_of = the side;
+        in
+          if all_verified cands then ()
+          else
+            let
+              val proofs = map (fn c => the (proof_of (cand_name c))) thms;
+              val limit =
+                Int.max (Config.get lthy3 certify_seconds,
+                  fold (fn c => fn n => n + decl_limit lthy3 (cand_name c)) cands 0);
+              val key = run ^ "/" ^ string_of_int i ^ "/side/proofs";
+              val whole =
+                Exn.result (fn () =>
+                  Lean_Blob.with_wexprs key (map ml_wexpr proofs) (fn () =>
+                    Timeout.apply (Time.fromSeconds limit) (Code_Evaluation.dynamic_value_strict lthy3)
+                      \<^Const>\<open>ok_seq_w for V \<open>at a\<close> \<open>slice W a m\<close>
+                        \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)) ();
+              val whole_ok = (case whole of Exn.Res \<^Const_>\<open>True\<close> => true | _ => false);
+              val _ =
+                (case whole of
+                  Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else ()
+                | _ => ());
+            in
+              if whole_ok then add (map cand_name cands)
+              else
+                let
+                  (*which of them: each in the view up to it, at most the time of the batch*)
+                  val flags =
+                    (case Exn.result (Timeout.apply (Time.fromSeconds limit)
+                        (Code_Evaluation.dynamic_value_strict lthy3))
+                        \<^Const>\<open>accepted_seq for V \<open>at a\<close> \<open>entries_of (slice W a m)\<close>
+                          \<open>HOLogic.mk_list tmT (map tm proofs)\<close>\<close> of
+                      Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
+                    | Exn.Exn exn =>
+                        if Exn.is_interrupt exn then Exn.reraise exn else map (K false) cands);
+                  val named = map cand_name cands ~~ flags;
+                  val good = map_filter (fn (c, ok) => if ok then SOME c else NONE) named;
+                  val bad = map_filter (fn (c, ok) => if ok then NONE else SOME c) named;
+                in
+                  add good; fail bad;
+                  if null bad then ()
+                  else (log lthy3 ("  does not check (on the side): " ^ commas bad); log_flush ())
+                end
+            end
+        end;
+      val side_thms =
+        if is_none side then []
+        else
+          map (fn link as (k, _, _, _) =>
+            Thm.future
+              (Certify_Futures.fork (Context.theory_long_name (Proof_Context.theory_of lthy3))
+                (Config.get lthy3 certify_wait) (Int.max (1, futures))
+                (name ^ ", the batch from " ^ cand_name (hd (nth batches k)) ^ " (on the side)")
+                (fn () => (ignore (Exn.capture side_check link); @{thm TrueI})))
+              \<^cprop>\<open>True\<close>) links;
 
       (*5. the model is valid, link by link, in the views of the run*)
       val inv0 = infer_instantiate lthy3 [(("ws", 0), Thm.cterm_of lthy3 W)]
         (@{thm veq_start} OF [weq3, Thm.transfer' lthy3 inv]);
       val len_ok = eval_prove lthy3 (HOLogic.mk_eq ((Const (\<^const_name>\<open>size\<close>, wiresT --> natT) $ W), nat_t total));
-      fun step ((k, i, a, m), (ok, [entries_def, model_def])) invk =
+      fun simp_prove t =
+        Goal.prove lthy3 [] [] (HOLogic.mk_Trueprop t) (fn {context = ctxt', ...} => simp_tac ctxt' 1);
+      fun step ((k, i, a, m), ok) invk =
         let
-          val am = eval_prove lthy3 \<^Const>\<open>less_eq natT for \<^Const>\<open>plus natT for \<open>nat_t a\<close> \<open>nat_t m\<close>\<close>
-            \<open>Const (\<^const_name>\<open>size\<close>, wiresT --> natT) $ W\<close>\<close>;
+          (*a + m \<le> size W, from size W = total: by arithmetic on numerals, not by evaluation*)
+          val am =
+            @{thm ord_le_eq_trans} OF
+              [simp_prove \<^Const>\<open>less_eq natT for \<^Const>\<open>plus natT for \<open>nat_t a\<close> \<open>nat_t m\<close>\<close> \<open>nat_t total\<close>\<close>,
+               len_ok RS @{thm sym}];
           val ok' = Local_Defs.unfold lthy3 [vdef] ok;
           val th = @{thm inv_seq_ex} OF [venv_ok, ids_ok, am, invk, ok'];
-          val th = Local_Defs.fold lthy3 [entries_def, model_def] th;
           val sum = simp_eq lthy3 \<^Const>\<open>plus natT for \<open>nat_t a\<close> \<open>nat_t m\<close>\<close> (nat_t (a + m));
         in Local_Defs.unfold lthy3 [sum] th end;
-      val inv_raw =
-        fold2 (fn link => fn (ok, ld) => fn invk => step (link, (ok, ld)) invk)
-          links (oks ~~ link_defs) (Local_Defs.unfold lthy3 [vdef] inv0);
       val i_eq = simp_eq lthy3 (at total) i_end;
+      (*Every link on the word of an oracle (fast forward, trusted, or the checks on the side):
+        the invariant after the run on the word of the same oracle, instead of chained through
+        the links, which says no more.*)
+      val inv_oracle =
+        if Config.get lthy3 fast_forward andalso forall (all_verified o link_cands) links then SOME ff_oracle
+        else if Config.get lthy3 trust orelse is_some side then SOME trust_oracle
+        else NONE;
       val inv' =
-        inv_raw |> Local_Defs.unfold lthy3 [i_eq] |> Local_Defs.fold lthy3 [vdef] |> Local_Defs.fold lthy3 [env_def];
+        (case inv_oracle of
+          SOME oracle =>
+            oracle (Thm.cterm_of lthy3
+              (HOLogic.mk_Trueprop \<^Const>\<open>CIC_Model_Ext.inv for model' env'\<close>))
+        | NONE =>
+            fold2 (fn link => fn ok => fn invk => step (link, ok) invk)
+              links oks (Local_Defs.unfold lthy3 [vdef] inv0)
+            |> Local_Defs.unfold lthy3 [i_eq] |> Local_Defs.fold lthy3 [vdef]
+            |> (fn th => th RS @{thm ex_inv_I})
+            |> (fn th => th RS @{thm someI_ex}));
       val weq' =
         (@{thm veq_vexts_all} OF [weq3, len_ok RS @{thm sym}])
-        |> Local_Defs.unfold lthy3 [i_eq] |> Local_Defs.fold lthy3 [vdef] |> Local_Defs.fold lthy3 [env_def];
-      val lthy4 = lthy3 |> Local_Theory.background_theory (env_code [weq']) |> reinit;
-      val model' = const (#2 (List.last links)) "model" modelT;
+        |> Local_Defs.unfold lthy3 [i_eq] |> Local_Defs.fold lthy3 [vdef];
+      val lthy4 =
+        if null side_thms then lthy3
+        else
+          lthy3
+          |> Local_Theory.background_theory (Thm.register_proofs (Lazy.value side_thms))
+          |> reinit;
       val n_kept = total;
       val _ =
         log lthy ("  " ^ string_of_int n_kept ^ " of " ^ string_of_int (length allc) ^
@@ -1679,7 +1882,7 @@ fun commit_quot name ts ({chain = {env, model, inv, wenv, weq}, count, kept, lef
   end;
 
 (*the batches up to an axiom together, then the axiom*)
-fun process name refs skip search seconds batches st =
+fun process name refs ff skip search seconds batches st =
   let
     fun is_ax [CAx _] = true
       | is_ax [COps _] = true
@@ -1725,7 +1928,7 @@ fun process name refs skip search seconds batches st =
       in
         if null run' then add_left st
         else
-          (case Exn.result (commit_batches name refs skip search seconds run') st of
+          (case Exn.result (commit_batches name refs ff skip search seconds run') st of
             Exn.Res st' => add_left st'
           | Exn.Exn (Recheck bad) =>
               (log (#lthy st) ("  do not check where certified, left out and the batches again: " ^
@@ -1755,6 +1958,8 @@ fun process name refs skip search seconds batches st =
 (*plan: the path of the plan, with its lines where the theory declares it (lean_plan)*)
 fun gen_load searching (plan: (string * string list option) option) b path lthy0 =
   let
+    (*the whole command, from reading the module file (start0), and its processing (start)*)
+    val start0 = Timing.start ();
     val name = Binding.name_of b;
     val master = Resources.master_directory (Proof_Context.theory_of lthy0);
     (*trusted: without proofs and without a search, nothing evaluated (lean_trust)*)
@@ -1776,7 +1981,76 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
       statements: the environment then has the same constants as in the full mode, also the
       ones that only proofs refer to, and a later module can be loaded with its proofs.*)
     val by_full_plan = is_some full_lines;
-    val (consts, sizes) = Lean_Exec.read_consts_sized (Path.append master (Path.explode path));
+    (*the module file, read once (its proofs parsed only where they are checked), with its hash*)
+    val {consts, sizes, hash = module_hash, ...} =
+      Lean_Exec.read_module (Path.append master (Path.explode path));
+    val t_read = #elapsed (Timing.result start0);
+    (*what a run before certified, by the record of the module (lean_fast_forward)*)
+    fun record ext =
+      Path.append master (Path.append (Path.explode (Config.get lthy0 plan_dir))
+        (Path.basic (Path.implode (Path.base (#1 (Path.split_ext (Path.explode path)))) ^ ext)));
+    val verified_tab =
+      if not (Config.get lthy0 fast_forward) orelse trusted then Symtab.empty
+      else
+        (case get_first (fn ext =>
+            let val p = record ext in
+              if not (File.exists p) then NONE
+              else
+                (case File.read_lines p of
+                  h :: names => if h = module_hash then SOME (Symtab.make_set names) else NONE
+                | [] => NONE)
+            end) (if skip andalso not (Config.get lthy0 side_proofs) then [".ok.skip", ".ok"] else [".ok"]) of
+          SOME tab => tab
+        | NONE => Symtab.empty);
+    (*the record of this run: what it certifies is added as it is certified (ff_add), also by a
+      certification that runs as a future; a record of another module file is replaced*)
+    val writes_record = not trusted;
+    (*lean_side_proofs: without proofs in the chain, the proofs checked on the side; the records
+      are those of the full mode*)
+    val side_proofs = skip andalso not trusted andalso Config.get lthy0 side_proofs;
+    val this_record = record (if skip andalso not side_proofs then ".ok.skip" else ".ok");
+    val _ =
+      if not writes_record then ()
+      else
+        let
+          val same =
+            File.exists this_record andalso
+              (case File.read_lines this_record of h :: _ => h = module_hash | [] => false);
+        in
+          if same then ()
+          else
+            Synchronized.change log_lock (fn () =>
+              (Isabelle_System.make_directory (Path.dir this_record);
+               replace_file this_record (module_hash ^ "\n")))
+        end;
+    fun ff_add names =
+      if not writes_record orelse null names then ()
+      else
+        Synchronized.change log_lock (fn () =>
+          let
+            val old =
+              (if File.exists this_record then File.read_lines this_record else [module_hash])
+                handle IO.Io _ => [module_hash];
+            val have = Symtab.make_set old;
+          in
+            replace_file this_record
+              (implode (map (suffix "\n") (old @ filter_out (Symtab.defined have) names)))
+          end);
+    (*what does not check, kept on the word of the oracle (lean_fast_forward): <module>.fail*)
+    val fail_record = record (if skip andalso not side_proofs then ".fail.skip" else ".fail");
+    val _ =
+      if writes_record then
+        Synchronized.change log_lock (fn () => replace_file fail_record (module_hash ^ "\n"))
+      else ();
+    fun ff_fail names =
+      if not writes_record orelse null names then ()
+      else
+        Synchronized.change log_lock (fn () =>
+          let
+            val old =
+              (if File.exists fail_record then File.read_lines fail_record else [module_hash])
+                handle IO.Io _ => [module_hash];
+          in replace_file fail_record (implode (map (suffix "\n") (old @ names))) end);
     val refs = refs_of consts;
     val all_cands =
       candidates consts
@@ -1816,6 +2090,26 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
           in filter (fn CLit d => Symtab.defined names d | c => kept (cand_name c)) all_cands end
       | NONE => all_cands);
 
+    (*What a run before certified is taken as it is only if what it refers to is there: in this
+      module, loaded now; outside it, a constant of the environment.*)
+    val here = Symtab.make_set (maps cand_names cands);
+    val recorded = filter (fn c => Symtab.defined verified_tab (cand_name c)) cands;
+    val outside =
+      distinct (op =) (maps (fn c => filter_out (Symtab.defined here) (cand_refs refs c)) recorded);
+    val present = Symtab.make_set (filter (chain_has lthy0) outside);
+    val verified_cands =
+      Symtab.make_set (map cand_name (filter (fn c =>
+        forall (fn r => Symtab.defined here r orelse Symtab.defined present r) (cand_refs refs c))
+        recorded));
+    val verified = Symtab.defined verified_cands;
+    val t_records = #elapsed (Timing.result start0);
+    val proofs_tab =
+      if not side_proofs then Symtab.empty
+      else Symtab.make (map_filter (fn CThm (c, _, _, v) => SOME (c, v) | _ => NONE) (candidates consts));
+    (*a proof is parsed when its side check needs it, in that check*)
+    val ff =
+      {verified = verified, add = ff_add, fail = ff_fail,
+       side = if side_proofs then SOME (Option.map Lazy.force o Symtab.lookup proofs_tab) else NONE};
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
     val limit = Config.get lthy0 (if search then batch_size else plan_batch_size);
     val max = Config.get lthy0 max_size;
@@ -1854,6 +2148,8 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
           else if is_axiom c then
             (if null cur then [] else [rev cur]) @ [c] :: batches rest [] 0
           else if total + n > limit andalso not (null cur) then rev cur :: batches rest [c] n
+          else if not (null cur) andalso verified (cand_name c) <> verified (cand_name (hd cur)) then
+            rev cur :: batches rest [c] n
           else batches rest (c :: cur) (total + n);
 
     val bs = batches sized [] 0;
@@ -1868,13 +2164,14 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
        Lean_Memo.evict := Config.get lthy0 memo_evict;
        Lean_Memo.measure := Config.get lthy0 memo_measure;
        Lean_Memo.reset ());
+    val prepared = #elapsed (Timing.result start0);
     val start = Timing.start ();
     val res =
       Exn.result (fn () =>
-        process name refs skip search seconds bs
+        process name refs ff skip search seconds bs
           {chain = current lthy0, count = 0, kept = 0, left = [], lthy = reinit lthy0}) ();
     val fkey = Context.theory_long_name (Proof_Context.theory_of lthy0);
-    val _ = (case res of Exn.Exn _ => Certify_Futures.cancel fkey | Exn.Res _ => ());
+    val _ = (case res of Exn.Exn _ => (log_flush (); Certify_Futures.cancel fkey) | Exn.Res _ => ());
     val {chain, kept, left, lthy, count, ...} = Exn.release res;
     (*the certifications that run as futures (lean_certify_futures), if the module waits for them*)
     val _ =
@@ -1919,10 +2216,20 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
         " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
     val _ =
+      log lthy0 ("  prepared in " ^ Time.toString prepared ^ "s (reading " ^ Time.toString t_read ^
+        "s, up to the records " ^ Time.toString t_records ^ "s), in all " ^
+        Time.toString (#elapsed (Timing.result start0)) ^ "s");
+    val n_verified = length (filter (verified o cand_name) cands);
+    val _ =
+      if n_verified = 0 then ()
+      else log lthy0 ("  certified by a run before (lean_fast_forward): " ^ string_of_int n_verified);
+
+    val _ =
       log lthy0 ("  memo tables: at most " ^ string_of_int (! Lean_Memo.max_entries) ^
         " entries" ^ (if ! Lean_Memo.max_contexts > 0 then " in " ^ string_of_int (! Lean_Memo.max_contexts) ^
           " contexts" else "") ^ ", " ^ string_of_int (! Lean_Memo.dropped) ^ " generations dropped" ^
         implode (map (fn l => "\n    " ^ l) (Lean_Memo.report ())));
+    val _ = log_flush ();
     val _ =
       writeln (summary ^
         (if null left then ""
@@ -1930,6 +2237,9 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
   in
     lthy
     |> Local_Theory.note ((Binding.suffix_name "_inv" b, []), [#inv chain]) |> snd
+    |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
+        (fn _ => Chain_Names.map (fold Symtab.insert_set
+          (maps cand_names (filter_out (member (op =) left o cand_name) cands))))
     |> Local_Theory.declaration {syntax = false, pervasive = false, pos = \<^here>}
         (fn phi => Data.put (SOME
           {env = Morphism.term phi (#env chain), model = Morphism.term phi (#model chain),
@@ -1947,7 +2257,7 @@ fun diagnose path cname depth ctxt =
     val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
     val (ty, v) =
       (case find_first (fn c => cand_name c = cname) cands of
-        SOME (CThm (_, _, ty, v)) => (ty, v)
+        SOME (CThm (_, _, ty, v)) => (ty, Lazy.force v)
       | SOME (CDef (_, _, ty, v, _)) => (ty, v)
       | _ => error ("no definition or theorem " ^ quote cname));
     fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
@@ -2009,6 +2319,48 @@ fun diagnose path cname depth ctxt =
         end)
   end;
 
+(*Why a declaration is not accepted, one level further than diagnose: at the subterm that has no
+  type (an application), the innermost pair of subterms of the type of the argument and the
+  domain of the function that are not definitionally equal (diag_eq), printed to the given
+  depth.*)
+fun diagnose_eq path cname depth ctxt =
+  let
+    val {env, ...} = current ctxt;
+    val master = Resources.master_directory (Proof_Context.theory_of ctxt);
+    val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
+    val v =
+      (case find_first (fn c => cand_name c = cname) cands of
+        SOME (CThm (_, _, _, v)) => Lazy.force v
+      | SOME (CDef (_, _, _, v, _)) => v
+      | _ => error ("no definition or theorem " ^ quote cname));
+    fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
+    fun num t = (HOLogic.dest_nat t handle TERM _ => snd (HOLogic.dest_number t));
+    fun show d t =
+      if d <= 0 then "_" else
+      (case t of
+        \<^Const_>\<open>BVar for n\<close> => "#" ^ string_of_int (num n)
+      | \<^Const_>\<open>FVar for n\<close> => "?" ^ string_of_int (num n)
+      | \<^Const_>\<open>Sort for _\<close> => "Sort"
+      | \<^Const_>\<open>expr.Const for \<^Const_>\<open>Name for l\<close> _\<close> => HOLogic.dest_literal l
+      | \<^Const_>\<open>App for f a\<close> => "(" ^ show d f ^ " " ^ show (d - 1) a ^ ")"
+      | \<^Const_>\<open>Lam for A b\<close> => "(fun " ^ show (d - 1) A ^ " => " ^ show (d - 1) b ^ ")"
+      | \<^Const_>\<open>ForallE for A b\<close> => "(Pi " ^ show (d - 1) A ^ ", " ^ show (d - 1) b ^ ")"
+      | \<^Const_>\<open>LetE for A v b _\<close> =>
+          "(let " ^ show (d - 1) A ^ " := " ^ show (d - 1) v ^ "; " ^ show (d - 1) b ^ ")"
+      | \<^Const_>\<open>Lit for _\<close> => "<literal>"
+      | \<^Const_>\<open>Proj for \<^Const_>\<open>Name for S\<close> i s\<close> =>
+          show d s ^ ".(" ^ HOLogic.dest_literal S ^ " " ^ string_of_int (num i) ^ ")"
+      | _ => "<?>");
+    val res =
+      Code_Evaluation.dynamic_value_strict ctxt \<^Const>\<open>diag_eq_top for env \<open>tm v\<close>\<close>;
+  in
+    (case res of
+      \<^Const_>\<open>Some _ for \<open>\<^Const_>\<open>Pair _ _ for t \<open>\<^Const_>\<open>Pair _ _ for a b\<close>\<close>\<close>\<close>\<close> =>
+        writeln (cname ^ ": at\n" ^ show depth t ^ "\nthe type of the argument and the domain differ at\n  " ^
+          show depth a ^ "\n  " ^ show depth b)
+    | _ => writeln (cname ^ ": every subterm has a type"))
+  end;
+
 (*How long the check of a declaration takes in the current environment (for finding out why
   something is slow in one environment and not in another): the value is inferred and compared
   with the type, as by diag_top. The result and the time are printed.*)
@@ -2019,7 +2371,7 @@ fun time_check path cname ctxt =
     val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
     val (ty, v) =
       (case find_first (fn c => cand_name c = cname) cands of
-        SOME (CThm (_, _, ty, v)) => (ty, v)
+        SOME (CThm (_, _, ty, v)) => (ty, Lazy.force v)
       | SOME (CDef (_, _, ty, v, _)) => (ty, v)
       | _ => error ("no definition or theorem " ^ quote cname));
     fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
@@ -2070,9 +2422,15 @@ val _ =
             (Path.implode (Path.base (#1 (Path.split_ext src_path))));
         (*without a declared plan: a search writes its plan to the plan directory. Trusted
           (lean_trust), or without a search: the newest plan of the module there, if any, or
-          all of the module.*)
+          all of the module. Without proofs the plans of that mode first; with proofs those of
+          the full mode first, else the plan without proofs: what checks by its statement is
+          what has proofs to check.*)
         val base = Path.implode (Path.base (#1 (Path.split_ext src_path)));
         val master = Resources.master_directory thy;
+        val skip = Config.get lthy skip_proofs orelse Config.get lthy trust;
+        val search_plan =
+          SOME (Path.implode (Path.append (Path.explode (Config.get lthy plan_dir))
+            (Path.basic (base ^ ".plan"))), NONE);
         val trusted_plan =
           if not (Config.get lthy trust) andalso Config.get lthy search_anew then NONE
           else
@@ -2081,21 +2439,38 @@ val _ =
                 val p = Path.append (Path.explode (Config.get lthy plan_dir)) (Path.basic (base ^ ext));
                 val full = Path.append master p;
               in if File.exists full then SOME (Path.implode p, SOME (File.read_lines full)) else NONE end)
-            [".plan.skip.new", ".plan.skip", ".plan.new", ".plan"];
+            (if skip then [".plan.skip.new", ".plan.skip", ".plan.new", ".plan"]
+             else [".plan.new", ".plan", ".plan.skip.new", ".plan.skip"]);
+        val declared = Pending_Plan.get thy;
         val plan =
-          (case Pending_Plan.get thy of
+          (case declared of
             SOME (p, lines) => SOME (p, SOME lines)
           | NONE =>
               if is_some trusted_plan then trusted_plan
-              else if Config.get lthy search_anew then
-                SOME (Path.implode (Path.append (Path.explode (Config.get lthy plan_dir))
-                  (Path.basic (Path.implode (Path.base (#1 (Path.split_ext src_path))) ^ ".plan"))),
-                  NONE)
+              else if Config.get lthy search_anew then search_plan
               else NONE);
+        val load = gen_load false plan (Binding.name name) (Path.implode src_path);
+        (*if the module does not check by its plan (lean_fallback_search): searched instead*)
+        fun load_or_search lthy1 =
+          if not (Config.get lthy1 fallback_search) orelse Config.get lthy1 search_anew orelse
+            Config.get lthy1 trust orelse is_some declared
+          then load lthy1
+          else
+            (case Exn.result load lthy1 of
+              Exn.Res lthy2 => lthy2
+            | Exn.Exn exn =>
+                if Exn.is_interrupt exn then Exn.reraise exn
+                else
+                  let
+                    val msg = (case exn of ERROR msg => msg | _ => Runtime.exn_message exn);
+                    val _ =
+                      log lthy1 ("Lean module " ^ name ^ " does not check by its plan, searched:\n  " ^
+                        String.extract (msg, 0, SOME (Int.min (size msg, 1500))));
+                  in gen_load true search_plan (Binding.name name) (Path.implode src_path) lthy1 end);
       in
         lthy
         |> Local_Theory.background_theory (Pending_Plan.put NONE)
-        |> gen_load false plan (Binding.name name) (Path.implode src_path)
+        |> load_or_search
       end));
 
 end;
