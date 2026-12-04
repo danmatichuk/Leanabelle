@@ -22,3 +22,6 @@ option lean_side_decl_seconds : int = 120 for build
 
 option lean_side_max : int = 12 for build
   -- "checks on the side: at most this many at once (0: no limit)"
+
+option lean_side_queue : int = 24 for build
+  -- "checks on the side: at most this many queued or running; a module waits for room before it queues another (0: no limit)"

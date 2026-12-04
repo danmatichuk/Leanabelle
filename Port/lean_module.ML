@@ -230,6 +230,9 @@ val heap_min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_heap_min_s
 val side_decl_seconds = Attrib.setup_option_int (\<^system_option>\<open>lean_side_decl_seconds\<close>, \<^here>);
 (*at most this many checks on the side at once (0 for no limit): each holds its memory while it runs*)
 val side_max = Attrib.setup_option_int (\<^system_option>\<open>lean_side_max\<close>, \<^here>);
+(*at most this many checks on the side queued or running (0 for no limit): a module waits for room
+  before it queues one*)
+val side_queue = Attrib.setup_option_int (\<^system_option>\<open>lean_side_queue\<close>, \<^here>);
 val slow_seconds = Attrib.setup_config_int \<^binding>\<open>lean_slow_seconds\<close> (K 600);
 (*the time a declaration may take*)
 fun decl_limit ctxt c =
@@ -924,6 +927,15 @@ struct
   fun unregister id = Synchronized.change state (fn (running, tab) => (running, Inttab.delete_safe id tab));
 end;
 
+(*the checks on the side that are queued or running: the module waits before it queues another one
+  while there are max of them (lean_side_queue; 0: no limit), so that what they hold, the
+  environments and proofs of the modules they are for, stays within a few modules*)
+val side_open = Synchronized.var "Lean_Module.side_open" 0;
+fun side_enqueue max =
+  if max <= 0 then Synchronized.change side_open (fn n => n + 1)
+  else Synchronized.guarded_access side_open (fn n => if n < max then SOME ((), n + 1) else NONE);
+fun side_dequeue () = Synchronized.change side_open (fn n => n - 1);
+
 (*f () once fewer than max of the checks on the side run (lean_side_max; 0: at once)*)
 val side_slots = Synchronized.var "Lean_Module.side_slots" 0;
 fun with_side_slot max f =
@@ -1591,14 +1603,21 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
         if is_none side then []
         else
           map (fn link as (k, _, _, _) =>
-            Thm.future
-              (Certify_Futures.fork (Context.theory_long_name (Proof_Context.theory_of lthy3))
-                (Config.get lthy3 certify_wait) 0
-                (name ^ ", the batch from " ^ cand_name (hd (nth batches k)) ^ " (on the side)")
-                (fn () =>
-                  (ignore (Exn.capture (with_side_slot (Config.get lthy3 side_max)) (fn () => side_check link));
-                   @{thm TrueI})))
-              \<^cprop>\<open>True\<close>) links;
+            let
+              (*one with something to check waits for its turn in the queue (lean_side_queue)*)
+              val counted = not (all_verified (link_cands link));
+              val _ = if counted then side_enqueue (Config.get lthy3 side_queue) else ();
+            in
+              Thm.future
+                (Certify_Futures.fork (Context.theory_long_name (Proof_Context.theory_of lthy3))
+                  (Config.get lthy3 certify_wait) 0
+                  (name ^ ", the batch from " ^ cand_name (hd (nth batches k)) ^ " (on the side)")
+                  (fn () =>
+                    (ignore (Exn.capture (with_side_slot (Config.get lthy3 side_max)) (fn () => side_check link));
+                     if counted then side_dequeue () else ();
+                     @{thm TrueI})))
+                \<^cprop>\<open>True\<close>
+            end) links;
 
       (*5. the model is valid, link by link, in the views of the run*)
       val inv0 = infer_instantiate lthy3 [(("ws", 0), Thm.cterm_of lthy3 W)]
@@ -2269,8 +2288,21 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
               Symtab.defined names n orelse
               (String.isSuffix ".rec" n andalso
                 Symtab.defined names (String.substring (n, 0, size n - 4)));
-          in filter (fn CLit d => Symtab.defined names d | c => kept (cand_name c)) all_cands end
+          in
+            (*with the proofs checked on the side (lean_side_proofs), also what the plan does not
+              have: a plan without proofs need not have what only a proof uses (a matcher, an
+              auxiliary definition), nor what did not check when it was written; a statement that
+              does not check now is kept on the oracle and recorded as failed*)
+            if side_proofs then all_cands
+            else filter (fn CLit d => Symtab.defined names d | c => kept (cand_name c)) all_cands
+          end
       | NONE => all_cands);
+    val not_planned =
+      (case planned of
+        SOME names =>
+          length (filter (fn CLit d => not (Symtab.defined names d)
+            | c => not (Symtab.defined names (cand_name c))) all_cands)
+      | NONE => 0);
 
     (*What a run before certified is taken as it is only if what it refers to is there: in this
       module, loaded now; outside it, a constant of the environment.*)
@@ -2298,8 +2330,12 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     (*the size with sharing that the export gives (the distinct subterms of the declaration, or of
       its statement alone for a theorem without its proof); for a file without it, the terms are
       counted as trees*)
+    fun size_of n =
+      (case Symtab.lookup sizes n of
+        NONE => Symtab.lookup sizes ("Impl." ^ n)   (*a constant with an implementation (Impl.c)*)
+      | some => some);
     fun size c =
-      (case map_filter (Symtab.lookup sizes) (cand_names c) of
+      (case map_filter size_of (cand_names c) of
         [] =>
           if null (cand_terms c) then 1
           else fold (fn t => fn n => n + size_upto max t) (cand_terms c) 0
@@ -2365,6 +2401,11 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     val _ =
       if search then ()
       else if null left andalso null too_large then ()
+      (*with the proofs on the side: one that is too large is recorded as failed and left out (what
+        refers to it does not check on the side), the module goes on*)
+      else if side_proofs andalso null left then
+        (log lthy0 ("  too large, left out and recorded as failed: " ^ commas too_large);
+         ff_fail too_large)
       else
         error ("Lean_Module " ^ name ^ ": declarations that do not check: " ^
           commas (too_large @ rev left) ^
@@ -2392,6 +2433,8 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
         string_of_int kept ^ " declarations in " ^
         string_of_int count ^ " links, " ^
         (if search then string_of_int (length left) ^ " left out"
+         else if is_some planned andalso side_proofs then
+           "by the plan, with " ^ string_of_int not_planned ^ " not in it"
          else if is_some planned then
            "by the plan (" ^ string_of_int (length all_cands - length cands) ^ " not in it)"
          else "all of them") ^
