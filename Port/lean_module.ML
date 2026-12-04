@@ -210,6 +210,23 @@ val timeout_fails = Attrib.setup_config_bool \<^binding>\<open>lean_timeout_fail
 val known_slow = Attrib.setup_config_string \<^binding>\<open>lean_known_slow\<close> (K "");
 fun is_known_slow ctxt c =
   member (op =) (map (Symbol.trim_blanks) (space_explode "," (Config.get ctxt known_slow))) c;
+(*declarations known not to check for now (a runaway), by name, separated by commas: a check on the
+  side records them as failures without checking them*)
+val known_fail = Attrib.setup_config_string \<^binding>\<open>lean_known_fail\<close> (K "");
+fun is_known_fail ctxt c =
+  member (op =) (map (Symbol.trim_blanks) (space_explode "," (Config.get ctxt known_fail))) c;
+(*the ML heap, in GB, past which a check on the side (lean_side_proofs) is interrupted, the one
+  whose current declaration has run longest first (0 for no limit): a time limit does not stop a
+  check that fills the heap first, the interrupt does not get through while the heap is full*)
+val heap_gb = Attrib.setup_config_int \<^binding>\<open>lean_heap_gb\<close> (K 10);
+(*only a declaration that has run this long is interrupted for the heap: one that just started has
+  not made it*)
+val heap_min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_heap_min_seconds\<close> (K 20);
+(*the time a declaration may take in a check on the side (a known-slow one: lean_slow_seconds); the
+  checks on the side share the machine, a declaration is slower there than alone*)
+val side_decl_seconds = Attrib.setup_config_int \<^binding>\<open>lean_side_decl_seconds\<close> (K 120);
+(*at most this many checks on the side at once (0 for no limit): each holds its memory while it runs*)
+val side_max = Attrib.setup_config_int \<^binding>\<open>lean_side_max\<close> (K 12);
 val slow_seconds = Attrib.setup_config_int \<^binding>\<open>lean_slow_seconds\<close> (K 600);
 (*the time a declaration may take*)
 fun decl_limit ctxt c =
@@ -829,6 +846,130 @@ fun ml_wire (CDef (c, ps, ty, v, h)) =
 fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr (Lazy.force v))
   | ml_proof _ = NONE;
 
+(*the checks under paced that a heap past their limit interrupts: checked once a second, the live
+  heap after a full collection when the heap seems past a limit; the one whose current step has run
+  longest goes (of those that have run lean_heap_min_seconds), and no other until it has stopped*)
+exception HEAP_LIMIT of int;
+structure Heap_Guard =
+struct
+  type entry =
+    {thread: Isabelle_Thread.T, step: Time.time Synchronized.var, hit: bool Synchronized.var,
+      limit: int, min: Time.time};
+  val state = Synchronized.var "Lean_Module.Heap_Guard" (false, Inttab.empty : entry Inttab.table);
+  (*no other check is interrupted until the one interrupted last has stopped (rearm): what it
+    held is then garbage, and the next full collection tells what the others hold*)
+  val armed = Synchronized.var "Lean_Module.Heap_Guard.armed" true;
+  fun rearm () = Synchronized.change armed (K true);
+  fun used () =
+    let val s = PolyML.Statistics.getLocalStats ()
+    in (#sizeHeap s - #sizeHeapFreeLastGC s) div (1024 * 1024) end;   (*MB*)
+  fun sleep t =
+    ignore (Synchronized.timed_access (Synchronized.var "Lean_Module.Heap_Guard.sleep" ())
+      (fn () => SOME (Time.now () + t)) (fn () => NONE));
+  (*one thread, while there are checks to guard (not an Event_Timer event: those run under the
+    timer's lock, and one that requests another deadlocks it)*)
+  (*after a full collection: the live heap*)
+  fun live () =
+    let val s = PolyML.Statistics.getLocalStats ()
+    in (#sizeHeap s - #sizeHeapFreeLastFullGC s) div (1024 * 1024) end;   (*MB*)
+  fun over u tab =
+    let val now = Time.now () in
+      filter (fn (_, {limit, min, step, ...}: entry) =>
+        limit > 0 andalso u > limit andalso Time.>= (now - Synchronized.value step, min)) (Inttab.dest tab)
+    end;
+  fun loop () =
+    let
+      (*the heap since the last collection also holds what an older generation no longer uses: only
+        if it is past a limit, a full collection tells what is live*)
+      val u0 = used ();
+      val u =
+        if Synchronized.value armed andalso not (null (over u0 (snd (Synchronized.value state))))
+        then (ML_Heap.full_gc (); live ()) else u0;
+      val next =
+        Synchronized.change_result state (fn (_, tab) =>
+          let
+            val over = over u tab;
+            fun older (a as (_, {step = s1, ...}: entry), b as (_, {step = s2, ...}: entry)) =
+              if Time.< (Synchronized.value s2, Synchronized.value s1) then b else a;
+            val tab' =
+              (case over of
+                e :: es =>
+                  if Synchronized.value armed then
+                    let val (id, {thread, hit, ...}) = fold (fn x => fn y => older (y, x)) es e in
+                      Synchronized.change hit (K true);
+                      Isabelle_Thread.interrupt_thread thread;
+                      Synchronized.change armed (K false);
+                      Inttab.delete id tab
+                    end
+                  else tab
+              | [] => tab);
+            val go = not (Inttab.is_empty tab');
+          in (go, (go, tab')) end);
+    in
+      if next then (sleep (Time.fromSeconds 1); loop ()) else ()
+    end;
+  fun register (e: entry) =
+    let val id = serial () in
+      Synchronized.change state (fn (running, tab) =>
+        (if running then ()
+         else ignore (Isabelle_Thread.fork (Isabelle_Thread.params "lean_heap_guard") (fn () =>
+           (sleep (Time.fromSeconds 1); loop ())));
+         (true, Inttab.update (id, e) tab)));
+      id
+    end;
+  (*the thread goes on until it finds the table empty*)
+  fun unregister id = Synchronized.change state (fn (running, tab) => (running, Inttab.delete_safe id tab));
+end;
+
+(*f () once fewer than max of the checks on the side run (lean_side_max; 0: at once)*)
+val side_slots = Synchronized.var "Lean_Module.side_slots" 0;
+fun with_side_slot max f =
+  if max <= 0 then f ()
+  else
+    let
+      val _ = Synchronized.guarded_access side_slots (fn n => if n < max then SOME ((), n + 1) else NONE);
+      val res = Exn.capture f ();
+      val _ = Synchronized.change side_slots (fn n => n - 1);
+    in Exn.release res end;
+
+(*f () with a time limit for each step: step k (from 0) gets limit k, starting when step k - 1
+  answered (Lean_Progress.mark); Timeout.TIMEOUT if a step did not answer in time. As
+  Timeout.apply, with the timer requested again at each answer. With heap > 0, HEAP_LIMIT if the
+  ML heap went past that many MB while this was the oldest step of the checks under paced
+  (Heap_Guard).*)
+fun paced (heap, min) limit f =
+  Thread_Attributes.with_attributes Thread_Attributes.no_interrupts (fn orig_atts =>
+    let
+      val self = Isabelle_Thread.self ();
+      val start = Time.now ();
+      val fired = Synchronized.var "Lean_Module.paced_fired" false;
+      val hit = Synchronized.var "Lean_Module.paced_hit" false;
+      val step = Synchronized.var "Lean_Module.paced_step" start;
+      fun request k =
+        Event_Timer.request {physical = true} (Time.now () + limit k)
+          (fn () => (Synchronized.change fired (K true); Isabelle_Thread.interrupt_thread self));
+      val timer = Synchronized.var "Lean_Module.paced" (0, request 0);
+      (*a timer that has gone off stays: its interrupt is on the way*)
+      fun answered () =
+        (Synchronized.change step (K (Time.now ()));
+         Synchronized.change timer (fn (k, r) =>
+          if Event_Timer.cancel r then (k + 1, request (k + 1)) else (k, r)));
+      val id = Heap_Guard.register {thread = self, step = step, hit = hit, limit = heap, min = min};
+      val result =
+        Exn.capture_body (fn () =>
+          Thread_Attributes.with_attributes orig_atts (fn _ => Lean_Progress.with_hook answered f));
+      val stop = Time.now ();
+      val _ = Heap_Guard.unregister id;
+      val _ = if Synchronized.value hit then Heap_Guard.rearm () else ();
+      val _ = Event_Timer.cancel (snd (Synchronized.value timer));
+      val test = Isabelle_Thread.expose_interrupt_result ();
+      val was_interrupt = Exn.is_interrupt_proper_exn result orelse Exn.is_interrupt_proper_exn test;
+    in
+      if Synchronized.value hit andalso was_interrupt then raise HEAP_LIMIT heap
+      else if Synchronized.value fired andalso was_interrupt then raise Timeout.TIMEOUT (stop - start)
+      else (Exn.release test; Exn.release result)
+    end);
+
 
 (* a batch *)
 
@@ -1365,7 +1506,6 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
       fun side_check (link as (k, i, a, m)) =
         let
           val cands = link_cands link;
-          val thms = filter (fn CStmt _ => true | _ => false) cands;
           val proof_of = the side;
         in
           if all_verified cands then ()
@@ -1373,36 +1513,66 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
             let
               val what = name ^ ": " ^ string_of_int (length cands) ^ " from " ^ cand_name (hd cands);
               val side_start = Timing.start ();
-              val _ = log lthy3 ("  on the side, started: " ^ what);
-              val proofs = map (fn c => the (proof_of (cand_name c))) thms;
-              val limit =
-                Int.max (Config.get lthy3 certify_seconds,
-                  fold (fn c => fn n => n + decl_limit lthy3 (cand_name c)) cands 0);
-              val key = run ^ "/" ^ string_of_int i ^ "/side/proofs";
-              val whole =
-                Exn.result (fn () =>
-                  Lean_Blob.with_wexprs key (map ml_wexpr proofs) (fn () =>
-                    Timeout.apply (Time.fromSeconds limit) (Code_Evaluation.dynamic_value_strict lthy3)
-                      \<^Const>\<open>ok_seq_w for V \<open>at a\<close> \<open>slice W a m\<close>
-                        \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)) ();
-              val whole_ok = (case whole of Exn.Res \<^Const_>\<open>True\<close> => true | _ => false);
-              val _ =
-                (case whole of
-                  Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else ()
-                | _ => ());
+              fun heap () = " (heap " ^ string_of_int (Heap_Guard.used ()) ^ " MB)";
+              val _ = log lthy3 ("  on the side, started: " ^ what ^ heap ());
+              (*entries s to e - 1 of the link, each in the view up to it, each in its own time
+                (lean_side_decl_seconds): one that does not answer in time is not accepted, and the check
+                goes on after it*)
+              fun eval_range s e =
+                let
+                  val sub = take (e - s) (drop s cands);
+                  val proofs =
+                    map (fn c => the (proof_of (cand_name c)))
+                      (filter (fn CStmt _ => true | _ => false) sub);
+                  val key =
+                    run ^ "/" ^ string_of_int i ^ "/side/" ^ string_of_int s ^ "-" ^ string_of_int e;
+                  val heap =
+                    (Config.get lthy3 heap_gb * 1024, Time.fromSeconds (Config.get lthy3 heap_min_seconds));
+                  fun limit k =
+                    let val c = cand_name (nth sub (Int.min (k, e - s - 1))) in
+                      Time.fromSeconds (Config.get lthy3
+                        (if is_known_slow lthy3 c then slow_seconds else side_decl_seconds))
+                    end;
+                in
+                  Lean_Progress.recording (fn () =>
+                    Lean_Blob.with_wexprs key (map ml_wexpr proofs) (fn () =>
+                      paced heap limit (fn () =>
+                        Code_Evaluation.dynamic_value_strict lthy3
+                          \<^Const>\<open>accepted_seq_w for V \<open>at a\<close> \<open>slice W a m\<close> \<open>int s\<close> \<open>int e\<close>
+                            \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)))
+                end;
+              fun range s e =
+                if s >= e then []
+                else
+                  (case find_index (is_known_fail lthy3 o cand_name) (take (e - s) (drop s cands)) of
+                    ~1 => range' s e
+                  | d =>
+                      (log lthy3 ("  on the side, known to fail, not checked: " ^ cand_name (nth cands (s + d)));
+                       range' s (s + d) @ [false] @ range (s + d + 1) e))
+              and range' s e =
+                if s >= e then []
+                else
+                  let val start = Timing.start () in
+                    (case eval_range s e of
+                      (Exn.Res res, _) => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
+                    | (Exn.Exn exn, done) =>
+                        if Exn.is_interrupt exn then Exn.reraise exn
+                        else
+                          let
+                            val d = Int.min (length done, e - s - 1);
+                            val _ =
+                              log lthy3 ("  on the side, no result in " ^ elapsed start ^ ": " ^
+                                cand_name (nth cands (s + d)) ^
+                                (case exn of Timeout.TIMEOUT _ => "" | HEAP_LIMIT _ => " (the heap went past lean_heap_gb)" | _ =>
+                                  let val msg = Runtime.exn_message exn
+                                  in " (" ^ String.extract (msg, Int.max (0, size msg - 700), NONE) ^ ")" end));
+                          in take d done @ [false] @ range (s + d + 1) e end)
+                  end;
+              val flags = range 0 (length cands);
             in
-              (if whole_ok then add (map cand_name cands)
+              (if forall I flags then add (map cand_name cands)
               else
                 let
-                  (*which of them: each in the view up to it, at most the time of the batch*)
-                  val flags =
-                    (case Exn.result (Timeout.apply (Time.fromSeconds limit)
-                        (Code_Evaluation.dynamic_value_strict lthy3))
-                        \<^Const>\<open>accepted_seq for V \<open>at a\<close> \<open>entries_of (slice W a m)\<close>
-                          \<open>HOLogic.mk_list tmT (map tm proofs)\<close>\<close> of
-                      Exn.Res res => map (fn \<^Const_>\<open>True\<close> => true | _ => false) (HOLogic.dest_list res)
-                    | Exn.Exn exn =>
-                        if Exn.is_interrupt exn then Exn.reraise exn else map (K false) cands);
                   val named = map cand_name cands ~~ flags;
                   val good = map_filter (fn (c, ok) => if ok then SOME c else NONE) named;
                   val bad = map_filter (fn (c, ok) => if ok then NONE else SOME c) named;
@@ -1411,7 +1581,7 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                   if null bad then ()
                   else (log lthy3 ("  does not check (on the side): " ^ commas bad); log_flush ())
                 end);
-              log lthy3 ("  on the side, done in " ^ elapsed side_start ^ ": " ^ what)
+              log lthy3 ("  on the side, done in " ^ elapsed side_start ^ ": " ^ what ^ heap ())
             end
         end;
       val side_thms =
@@ -1422,7 +1592,9 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
               (Certify_Futures.fork (Context.theory_long_name (Proof_Context.theory_of lthy3))
                 (Config.get lthy3 certify_wait) 0
                 (name ^ ", the batch from " ^ cand_name (hd (nth batches k)) ^ " (on the side)")
-                (fn () => (ignore (Exn.capture side_check link); @{thm TrueI})))
+                (fn () =>
+                  (ignore (Exn.capture (with_side_slot (Config.get lthy3 side_max)) (fn () => side_check link));
+                   @{thm TrueI})))
               \<^cprop>\<open>True\<close>) links;
 
       (*5. the model is valid, link by link, in the views of the run*)

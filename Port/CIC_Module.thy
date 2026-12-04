@@ -77,7 +77,12 @@ ML \<open>
 structure Lean_Progress =
 struct
   val var : bool list Unsynchronized.ref Thread_Data.var = Thread_Data.var ();
-  fun mark b = (case Thread_Data.get var of SOME r => r := b :: ! r | NONE => ());
+  (*called after each answer: for a time limit per candidate (lean_module.ML, paced)*)
+  val hook : (unit -> unit) Thread_Data.var = Thread_Data.var ();
+  fun mark b =
+    ((case Thread_Data.get var of SOME r => r := b :: ! r | NONE => ());
+     (case Thread_Data.get hook of SOME f => f () | NONE => ()));
+  fun with_hook f g = Thread_Data.setmp hook (SOME f) g ();
   (*the result of f (), and the answers recorded while it ran, in order*)
   fun recording f =
     let val r = Unsynchronized.ref [] in
