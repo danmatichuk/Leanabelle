@@ -139,6 +139,32 @@ lemma accepted_seq_stmts_mark [code]:
      pmark (s_const (senv_upto V i) E \<noteq> None) # accepted_seq_stmts V (i + 1) es"
   by (simp_all add: pmark_def)
 
+text \<open>
+  The entries and proofs of \<open>accepted_seq_w\<close> converted one at a time, each when its check comes:
+  from its definition the code converts all of them before the first check, so that the first
+  check of an evaluation would take the time of all the conversions (the time limits of
+  \<open>lean_module.ML\<close> are per entry).
+\<close>
+fun accepted_seq_ws :: "venv \<Rightarrow> integer \<Rightarrow> wentry list \<Rightarrow> wexpr list \<Rightarrow> bool list" where
+  "accepted_seq_ws V i [] ps = []"
+| "accepted_seq_ws V i (w # ws) ps =
+     (case entry_of_w w of
+       EItem it \<Rightarrow> pmark (ok_item (senv_upto V i) it) # accepted_seq_ws V (i + 1) ws ps
+     | EThm d \<Rightarrow>
+         (case ps of
+           p # ps' \<Rightarrow> pmark (ok_thm (senv_upto V i) d (tm_of_w p)) # accepted_seq_ws V (i + 1) ws ps'
+         | [] \<Rightarrow> pmark False # accepted_seq_ws V (i + 1) ws [])
+     | ERule R n c np E \<Rightarrow> pmark (s_const (senv_upto V i) E \<noteq> None) # accepted_seq_ws V (i + 1) ws ps)"
+
+lemma accepted_seq_ws_eq:
+  "accepted_seq_ws V i ws ps = accepted_seq V i (map entry_of_w ws) (map tm_of_w ps)"
+  by (induction ws arbitrary: i ps) (auto simp: pmark_def split: entry.splits list.splits)
+
+lemma accepted_seq_w_code [code]:
+  "accepted_seq_w V i ws a b ps = (let a' = nat_of_integer a; b' = nat_of_integer b in
+     accepted_seq_ws V (i + a) (take (b' - a') (drop a' ws)) ps)"
+  by (simp add: accepted_seq_w_def accepted_seq_ws_eq Let_def)
+
 code_reflect Lean_Checker functions ok_entries_w ok_stmts_w accepted_w accepted_stmts_w
   ok_seq_w ok_seq_stmts_w accepted_seq_w accepted_seq_stmts_w
 

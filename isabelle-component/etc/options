@@ -13,3 +13,12 @@ option lean_fast_forward : bool = false for build
 
 option lean_search : bool = false for build
   -- "search the Lean modules loaded with a plan again, and write the plans anew"
+
+option lean_heap_gb : int = 0 for build
+  -- "checks on the side (lean_side_proofs): the ML heap in GB past which the one whose declaration has run longest is interrupted (0: no limit)"
+
+option lean_side_decl_seconds : int = 120 for build
+  -- "checks on the side: the time a declaration may take (a known-slow one: lean_slow_seconds)"
+
+option lean_side_max : int = 12 for build
+  -- "checks on the side: at most this many at once (0: no limit)"

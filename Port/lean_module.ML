@@ -217,16 +217,19 @@ fun is_known_fail ctxt c =
   member (op =) (map (Symbol.trim_blanks) (space_explode "," (Config.get ctxt known_fail))) c;
 (*the ML heap, in GB, past which a check on the side (lean_side_proofs) is interrupted, the one
   whose current declaration has run longest first (0 for no limit): a time limit does not stop a
-  check that fills the heap first, the interrupt does not get through while the heap is full*)
-val heap_gb = Attrib.setup_config_int \<^binding>\<open>lean_heap_gb\<close> (K 10);
+  check that fills the heap first, the interrupt does not get through while the heap is full. A
+  system option (isabelle build -o lean_heap_gb=...), off by default: with many checks at once the
+  heap is that of all of them, and the one interrupted is often not the one that filled it;
+  runaways go into lean_known_fail instead*)
+val heap_gb = Attrib.setup_option_int (\<^system_option>\<open>lean_heap_gb\<close>, \<^here>);
 (*only a declaration that has run this long is interrupted for the heap: one that just started has
   not made it*)
 val heap_min_seconds = Attrib.setup_config_int \<^binding>\<open>lean_heap_min_seconds\<close> (K 20);
 (*the time a declaration may take in a check on the side (a known-slow one: lean_slow_seconds); the
   checks on the side share the machine, a declaration is slower there than alone*)
-val side_decl_seconds = Attrib.setup_config_int \<^binding>\<open>lean_side_decl_seconds\<close> (K 120);
+val side_decl_seconds = Attrib.setup_option_int (\<^system_option>\<open>lean_side_decl_seconds\<close>, \<^here>);
 (*at most this many checks on the side at once (0 for no limit): each holds its memory while it runs*)
-val side_max = Attrib.setup_config_int \<^binding>\<open>lean_side_max\<close> (K 12);
+val side_max = Attrib.setup_option_int (\<^system_option>\<open>lean_side_max\<close>, \<^here>);
 val slow_seconds = Attrib.setup_config_int \<^binding>\<open>lean_slow_seconds\<close> (K 600);
 (*the time a declaration may take*)
 fun decl_limit ctxt c =
