@@ -10,9 +10,14 @@
 signature LEAN_EXEC =
 sig
   datatype hint = Opaque | Abbrev | Regular of int
+  datatype rexp = RE of int * rnode
+  and rnode =
+      RBVar of int | RSort of term | RConst of term * term list | RApp of rexp * rexp
+    | RLam of rexp * rexp | RPi of rexp * rexp | RLet of rexp * rexp * rexp * bool
+    | RNat of int | RStr of string | RProj of term * int * rexp
   datatype kind =
       Axiom | Quot
-    | Def of term * hint | Thm of term lazy | Opaq of term
+    | Def of term * hint | Thm of term lazy * rexp lazy | Opaq of term
     | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
     | Ctor of {induct: string, nparams: int, nfields: int}
     | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
@@ -41,9 +46,19 @@ struct
 
 datatype hint = Opaque | Abbrev | Regular of int
 
+(*An expression as the module file has it: every node with its number there, by which what is
+  made of it (a wire term, lean_module.ML) is shared, each node once, without hashing or comparing
+  terms. A sort keeps its level and a constant or projection its name as the HOL terms that the
+  expressions built as HOL terms have (expr_of), so that both are converted alike.*)
+datatype rexp = RE of int * rnode
+and rnode =
+    RBVar of int | RSort of term | RConst of term * term list | RApp of rexp * rexp
+  | RLam of rexp * rexp | RPi of rexp * rexp | RLet of rexp * rexp * rexp * bool
+  | RNat of int | RStr of string | RProj of term * int * rexp
+
 datatype kind =
     Axiom | Quot
-  | Def of term * hint | Thm of term lazy | Opaq of term
+  | Def of term * hint | Thm of term lazy * rexp lazy | Opaq of term
   | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
   | Ctor of {induct: string, nparams: int, nfields: int}
   | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
@@ -229,6 +244,42 @@ fun expr_of (mf as {levels, exprs, ...}: module_file) root =
         | NONE => the (Inttab.lookup (Synchronized.value exprs) root))
       end)
 
+(*the expression with the given number as the file has it, each node with its number: for a
+  proof, which is not built as a HOL term where it is only checked*)
+fun rexpr_of (mf as {levels, ...}: module_file) root =
+  let
+    val (seen, lookup) = reachable mf (K false) [root]
+    fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => error "Lean_Exec: level")
+    fun lit n = (case mk_name n of _ $ l => l | t => raise TERM ("Lean_Exec: name", [t]))
+    fun build (i, ()) tab =
+      let
+        fun exp j =
+          (case Inttab.lookup tab j of
+            SOME e => e
+          | NONE => error ("Lean_Exec: expression " ^ string_of_int j ^ " before its parts"))
+        val item = lookup i
+        open SMTLIB
+        val node =
+          (case item of
+            S [Sym "E", _, Sym "bvar", Num k] => RBVar k
+          | S [Sym "E", _, Sym "sort", Num l] => RSort (lev l)
+          | S [Sym "E", _, Sym "const", n, ls] => RConst (lit (str n), map (lev o num) (list ls))
+          | S [Sym "E", _, Sym "app", Num f, Num a] => RApp (exp f, exp a)
+          | S [Sym "E", _, Sym "lam", Num t, Num b] => RLam (exp t, exp b)
+          | S [Sym "E", _, Sym "pi", Num t, Num b] => RPi (exp t, exp b)
+          | S [Sym "E", _, Sym "let", Num t, Num v, Num b, Num nd] => RLet (exp t, exp v, exp b, nd = 1)
+          | S [Sym "E", _, Sym "natlit", Num n] => RNat n
+          | S [Sym "E", _, Sym "strlit", s] => RStr (str s)
+          | S [Sym "E", _, Sym "proj", n, Num k, Num e] => RProj (lit (str n), k, exp e)
+          | _ => bad "expression" item)
+      in Inttab.update (i, RE (i, node)) tab end
+    val tab = Inttab.fold build seen Inttab.empty
+  in
+    (case Inttab.lookup tab root of
+      SOME e => e
+    | NONE => error ("Lean_Exec: no expression " ^ string_of_int root))
+  end
+
 (*the lines of the text: where each begins, and its length without the line end*)
 fun fold_lines f text acc =
   let
@@ -311,7 +362,8 @@ fun read_module path =
                   | Num k => Regular k
                   | _ => bad "hint" item))) st
           | S [Sym "thm", n, ps, ty, Num v] =>
-              add_const n ps ty (SOME v) (Thm (Lazy.lazy (fn () => exp v))) st
+              add_const n ps ty (SOME v)
+                (Thm (Lazy.lazy (fn () => exp v), Lazy.lazy (fn () => rexpr_of mf v))) st
           | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Opaq (exp v)) st
           | S [Sym "ind", n, ps, ty, Num np, Num ni, cs, Num r] =>
               add_const n ps ty NONE
@@ -525,7 +577,7 @@ fun import b path lthy =
     val (tys, pending1) = [] |> fold_map (fn (k, c: const) =>
       define ("_ty" ^ string_of_int k) (#ty c)) (map_index I cs)
     fun value_of (c: const) =
-      (case #kind c of Def (v, _) => SOME v | Thm v => SOME (Lazy.force v) | Opaq v => SOME v | _ => NONE)
+      (case #kind c of Def (v, _) => SOME v | Thm (v, _) => SOME (Lazy.force v) | Opaq v => SOME v | _ => NONE)
     val (vals, pending2) = pending1 |> fold_map (fn (k, c) =>
       (case value_of c of
         SOME v => define ("_val" ^ string_of_int k) v #>> SOME

@@ -346,7 +346,7 @@ val plan_batch_size = Attrib.setup_config_int \<^binding>\<open>lean_plan_batch_
 datatype cand =
     CDef of string * string list * term * term * int option
   | CStruct of string * string * string list * term * term * int * int
-  | CThm of string * string list * term * term lazy
+  | CThm of string * string list * term * term lazy * Lean_Exec.rexp lazy option
   | CAx of string * string list * term
   | CStmt of string * string list * term
   | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
@@ -363,7 +363,7 @@ datatype cand =
 
 fun cand_name (CDef (c, _, _, _, _)) = c
   | cand_name (CStruct (c, _, _, _, _, _, _)) = c
-  | cand_name (CThm (c, _, _, _)) = c
+  | cand_name (CThm (c, _, _, _, _)) = c
   | cand_name (CAx (c, _, _)) = c
   | cand_name (CStmt (c, _, _)) = c
   | cand_name (CAcc _) = "Acc"
@@ -376,7 +376,7 @@ fun cand_name (CDef (c, _, _, _, _)) = c
 
 fun cand_terms (CDef (_, _, ty, v, _)) = [ty, v]
   | cand_terms (CStruct (_, _, _, ty, cty, _, _)) = [ty, cty]
-  | cand_terms (CThm (_, _, ty, v)) = [ty, Lazy.force v]
+  | cand_terms (CThm (_, _, ty, v, _)) = [ty, Lazy.force v]
   | cand_terms (CAx (_, _, ty)) = [ty]
   | cand_terms (CStmt (_, _, ty)) = [ty]
   | cand_terms (CAcc (a, b, c, d)) = [a, b, c, d]
@@ -496,7 +496,7 @@ fun candidates (consts: Lean_Exec.const list) =
     fun plain name ({lparams, ty, kind, ...}: Lean_Exec.const) =
       (case kind of
         Lean_Exec.Def (v, h) => SOME (CDef (name, lparams, ty, v, SOME (height h)))
-      | Lean_Exec.Thm v => SOME (CThm (name, lparams, ty, v))
+      | Lean_Exec.Thm (v, r) => SOME (CThm (name, lparams, ty, v, SOME r))
       | Lean_Exec.Opaq v => SOME (CDef (name, lparams, ty, v, NONE))
       | Lean_Exec.Ind {nparams, nindices = 0, ctors = [ctor], is_rec = false} =>
           (case Symtab.lookup tab ctor of
@@ -510,15 +510,15 @@ fun candidates (consts: Lean_Exec.const list) =
         if Symtab.defined tab (unimpl name) then NONE else plain (unimpl name) c
       else
         let
-          fun other v =
+          fun other (v, r) =
             (case kind of
-              Lean_Exec.Thm _ => SOME (CThm (name, lparams, ty, v))
+              Lean_Exec.Thm _ => SOME (CThm (name, lparams, ty, v, r))
             | _ => SOME (CDef (name, lparams, ty, Lazy.force v, NONE)));
         in
           (case Option.map #kind (Symtab.lookup tab ("Impl." ^ name)) of
             SOME (Lean_Exec.Def (v, h)) => SOME (CDef (name, lparams, ty, v, SOME (height h)))
-          | SOME (Lean_Exec.Thm v) => other v
-          | SOME (Lean_Exec.Opaq v) => other (Lazy.value v)
+          | SOME (Lean_Exec.Thm (v, r)) => other (v, SOME r)
+          | SOME (Lean_Exec.Opaq v) => other (Lazy.value v, NONE)
           | _ => plain name c)
         end;
     (*Acc: the four declarations together; the equation is not a theorem to check*)
@@ -549,7 +549,7 @@ fun candidates (consts: Lean_Exec.const list) =
     val cands =
       acc @ quot @ pempty @ w @ filter_out (fn c => member (op =) skipped (cand_name c)) cands0;
     val rules =
-      maps (fn CThm (name, _, ty, _) =>
+      maps (fn CThm (name, _, ty, _, _) =>
           if String.isPrefix iota_prefix name then rule_of name ty else []
         | _ => []) cands0;
     fun siblings R =
@@ -602,7 +602,7 @@ fun cand_term_refs (refs: refs) c =
     val names =
       (case c of
         CDef (n, _, _, _, _) => ty_of n @ val_of n
-      | CThm (n, _, _, _) => ty_of n @ val_of n
+      | CThm (n, _, _, _, _) => ty_of n @ val_of n
       | CStmt (n, _, _) => ty_of n
       | CAx (n, _, _) => ty_of n
       | CStruct (n, ctor, _, _, _, _, _) => ty_of n @ ty_of ctor
@@ -712,7 +712,7 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
       \<^Const>\<open>EItem for \<^Const>\<open>Struct for
         \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, Lean_Exec.mk_name ctor, names ps, tm ty, tm cty,
           nat np, nat nf]\<close>\<close>\<close>
-  | entry_tm (CThm (c, ps, ty, _)) =
+  | entry_tm (CThm (c, ps, ty, _, _)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
   | entry_tm (CStmt (c, ps, ty)) =
       \<^Const>\<open>EThm for \<open>HOLogic.mk_tuple [Lean_Exec.mk_name c, names ps, tm ty]\<close>\<close>
@@ -722,7 +722,7 @@ fun entry_tm (CDef (c, ps, ty, v, h)) =
   | entry_tm (CLit D) = \<^Const>\<open>EItem for \<^Const>\<open>LitDef for \<open>Lean_Exec.mk_name D\<close>\<close>\<close>
   | entry_tm c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
-fun proof_tm (CThm (_, _, _, v)) = SOME (tm (Lazy.force v))
+fun proof_tm (CThm (_, _, _, v, _)) = SOME (tm (Lazy.force v))
   | proof_tm _ = NONE;
 
 (*the same in the types of CIC_Wire*)
@@ -766,7 +766,7 @@ fun wire_tm (CDef (c, ps, ty, v, h)) =
   | wire_tm (CStruct (c, ctor, ps, ty, cty, np, nf)) =
       \<^Const>\<open>WStruct for \<open>lit_of_name c\<close> \<open>lit_of_name ctor\<close> \<open>lits ps\<close> \<open>wexpr ty\<close> \<open>wexpr cty\<close>
         \<open>int np\<close> \<open>int nf\<close>\<close>
-  | wire_tm (CThm (c, ps, ty, _)) =
+  | wire_tm (CThm (c, ps, ty, _, _)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
   | wire_tm (CStmt (c, ps, ty)) =
       \<^Const>\<open>WThm for \<open>lit_of_name c\<close> \<open>lits ps\<close> \<open>wexpr ty\<close>\<close>
@@ -848,13 +848,42 @@ fun ml_wire (CDef (c, ps, ty, v, h)) =
       Lean_Wire.WDef (ml_name c, map ml_name ps, ml_wexpr ty, ml_wexpr v, h)
   | ml_wire (CStruct (c, ctor, ps, ty, cty, np, nf)) =
       Lean_Wire.WStruct (ml_name c, ml_name ctor, map ml_name ps, ml_wexpr ty, ml_wexpr cty, np, nf)
-  | ml_wire (CThm (c, ps, ty, _)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
+  | ml_wire (CThm (c, ps, ty, _, _)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
   | ml_wire (CStmt (c, ps, ty)) = Lean_Wire.WThm (ml_name c, map ml_name ps, ml_wexpr ty)
   | ml_wire (CRule (R, n, c, np, E, _)) = Lean_Wire.WRule (ml_name R, n, ml_name c, np, ml_name E)
   | ml_wire (CLit D) = Lean_Wire.WLitDef (ml_name D)
   | ml_wire c = error ("Lean_Module: not for a batch: " ^ cand_name c);
 
-fun ml_proof (CThm (_, _, _, v)) = SOME (ml_wexpr (Lazy.force v))
+(*An expression as the module file has it (Lean_Exec.rexp): each node is converted once, found by
+  its number in the file. A proof of 292,000 nodes took two minutes through its HOL term and
+  share_conv, whose table by a hash of the top levels compared the terms of a bucket.*)
+fun ml_wexpr_r root =
+  let
+    val tab = Unsynchronized.ref Inttab.empty;
+    fun go (Lean_Exec.RE (i, node)) =
+      (case Inttab.lookup (! tab) i of
+        SOME w => w
+      | NONE =>
+          let
+            val w =
+              (case node of
+                Lean_Exec.RBVar k => Lean_Wire.WBVar k
+              | Lean_Exec.RSort l => Lean_Wire.WSort (ml_wlevel l)
+              | Lean_Exec.RConst (l, us) => Lean_Wire.WConst (ml_wname l, map ml_wlevel us)
+              | Lean_Exec.RApp (f, a) => Lean_Wire.WApp (go f, go a)
+              | Lean_Exec.RLam (A, b) => Lean_Wire.WLam (go A, go b)
+              | Lean_Exec.RPi (A, b) => Lean_Wire.WForallE (go A, go b)
+              | Lean_Exec.RLet (A, v, b, nd) => Lean_Wire.WLetE (go A, go v, go b, nd)
+              | Lean_Exec.RNat n => Lean_Wire.WLit (Lean_Wire.WNat n)
+              | Lean_Exec.RStr str =>
+                  Lean_Wire.WLit (Lean_Wire.WStr (map Char.ord
+                    (String.explode (HOLogic.dest_string (HOLogic.mk_string str)))))
+              | Lean_Exec.RProj (l, k, e) => Lean_Wire.WProj (ml_wname l, k, go e));
+          in tab := Inttab.update (i, w) (! tab); w end);
+  in go root end;
+
+fun ml_proof (CThm (_, _, _, _, SOME r)) = SOME (ml_wexpr_r (Lazy.force r))
+  | ml_proof (CThm (_, _, _, v, NONE)) = SOME (ml_wexpr (Lazy.force v))
   | ml_proof _ = NONE;
 
 (*the checks under paced that a heap past their limit interrupts: checked once a second, the live
@@ -1064,7 +1093,7 @@ val reinit = Local_Theory.exit_global #> Named_Target.theory_init;
 fun internal c =
   exists (fn s => String.isPrefix "_" s orelse String.isPrefix "match_" s) (space_explode "." c);
 
-val no_proofs = map (fn CThm (c, ps, ty, _) => CStmt (c, ps, ty) | c => c);
+val no_proofs = map (fn CThm (c, ps, ty, _, _) => CStmt (c, ps, ty) | c => c);
 
 (*With keep_all (lean_keep_all), every candidate is kept, internal ones too: for what other
   declarations are checked on top of (lean/ConeExport.lean).*)
@@ -2334,7 +2363,7 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     val t_records = #elapsed (Timing.result start0);
     val proofs_tab =
       if not side_proofs then Symtab.empty
-      else Symtab.make (map_filter (fn CThm (c, _, _, v) => SOME (c, v) | _ => NONE) (candidates consts));
+      else Symtab.make (map_filter (fn CThm (c, _, _, v, _) => SOME (c, v) | _ => NONE) (candidates consts));
     (*a proof is parsed when its side check needs it, in that check*)
     val ff =
       {verified = verified, add = ff_add, fail = ff_fail,
@@ -2497,7 +2526,7 @@ fun diagnose path cname depth ctxt =
     val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
     val (ty, v) =
       (case find_first (fn c => cand_name c = cname) cands of
-        SOME (CThm (_, _, ty, v)) => (ty, Lazy.force v)
+        SOME (CThm (_, _, ty, v, _)) => (ty, Lazy.force v)
       | SOME (CDef (_, _, ty, v, _)) => (ty, v)
       | _ => error ("no definition or theorem " ^ quote cname));
     fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
@@ -2570,7 +2599,7 @@ fun diagnose_eq path cname depth ctxt =
     val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
     val v =
       (case find_first (fn c => cand_name c = cname) cands of
-        SOME (CThm (_, _, _, v)) => Lazy.force v
+        SOME (CThm (_, _, _, v, _)) => Lazy.force v
       | SOME (CDef (_, _, _, v, _)) => v
       | _ => error ("no definition or theorem " ^ quote cname));
     fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
@@ -2611,7 +2640,7 @@ fun time_check path cname ctxt =
     val cands = candidates (Lean_Exec.read_consts (Path.append master (Path.explode path)));
     val (ty, v) =
       (case find_first (fn c => cand_name c = cname) cands of
-        SOME (CThm (_, _, ty, v)) => (ty, Lazy.force v)
+        SOME (CThm (_, _, ty, v, _)) => (ty, Lazy.force v)
       | SOME (CDef (_, _, ty, v, _)) => (ty, v)
       | _ => error ("no definition or theorem " ^ quote cname));
     fun tm t = \<^Const>\<open>tm_of_w for \<open>wexpr t\<close>\<close>;
