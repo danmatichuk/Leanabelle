@@ -12,6 +12,129 @@ text \<open>
   nor in the model.
 \<close>
 
+section \<open>The constants and parameters of a term, each subterm once\<close>
+
+text \<open>
+  Before a declaration is checked, its terms are looked through for constants that are not
+  declared, level parameters that are not its own, and free variables (\<open>ok1\<close>, \<open>ok_ax\<close>). These
+  are defined on expressions as trees, with a list entry for every occurrence. A term from Lean
+  is a graph with shared subterms: the proof of \<open>CommAlgCat.instMonoidalCategory._proof_18\<close> has
+  5113 nodes, which are 10^9 as a tree, and looking through it as a tree filled the heap before
+  the checker was asked anything. In code the names are collected without repetitions over the
+  representation of terms (\<open>cexpr\<close>), through a table, each subterm once, as terms from outside
+  are converted (\<open>cexpr_of_w_m\<close>); the checks depend only on which names occur.
+\<close>
+primrec cconsts :: "cexpr \<Rightarrow> name list" where
+  "cconsts (XBVar i) = []"
+| "cconsts (XFVar x) = []"
+| "cconsts (XSort l) = []"
+| "cconsts (XConst n us) = [n]"
+| "cconsts (XApp i f a) = remdups (cconsts f @ cconsts a)"
+| "cconsts (XLam i A b) = remdups (cconsts A @ cconsts b)"
+| "cconsts (XPi i A b) = remdups (cconsts A @ cconsts b)"
+| "cconsts (XLet i A v b nd) = remdups (cconsts A @ cconsts v @ cconsts b)"
+| "cconsts (XLit l) = []"
+| "cconsts (XProj i S k e) = cconsts e"
+
+lemma set_cconsts: "list.set (cconsts c) = list.set (econsts (erase c))"
+  by (induction c) auto
+
+primrec cparams :: "cexpr \<Rightarrow> name list" where
+  "cparams (XBVar i) = []"
+| "cparams (XFVar x) = []"
+| "cparams (XSort l) = remdups (lparams l)"
+| "cparams (XConst n us) = remdups (concat (map lparams us))"
+| "cparams (XApp i f a) = remdups (cparams f @ cparams a)"
+| "cparams (XLam i A b) = remdups (cparams A @ cparams b)"
+| "cparams (XPi i A b) = remdups (cparams A @ cparams b)"
+| "cparams (XLet i A v b nd) = remdups (cparams A @ cparams v @ cparams b)"
+| "cparams (XLit l) = []"
+| "cparams (XProj i S k e) = cparams e"
+
+lemma set_cparams: "list.set (cparams c) = list.set (eparams (erase c))"
+  by (induction c) auto
+
+lemma cnofv_erase: "nofv (erase c) = (case c of
+      XFVar x \<Rightarrow> False
+    | XApp i f a \<Rightarrow> nofv (erase f) \<and> nofv (erase a)
+    | XLam i A b \<Rightarrow> nofv (erase A) \<and> nofv (erase b)
+    | XPi i A b \<Rightarrow> nofv (erase A) \<and> nofv (erase b)
+    | XLet i A v b nd \<Rightarrow> nofv (erase A) \<and> nofv (erase v) \<and> nofv (erase b)
+    | XProj i S k e \<Rightarrow> nofv (erase e)
+    | _ \<Rightarrow> True)"
+  by (cases c) simp_all
+
+text \<open>In code, through a table: a subterm that was seen is not looked through again.\<close>
+definition cconsts_m :: "(cexpr, name list) smemo_tab \<Rightarrow> cexpr \<Rightarrow> name list" where
+  "cconsts_m T c = cconsts c"
+
+lemma cconsts_m_code [code]:
+  "cconsts_m T c = smemo T (chash c) (\<lambda>c. case c of
+      XConst n us \<Rightarrow> [n]
+    | XApp i f a \<Rightarrow> remdups (cconsts_m T f @ cconsts_m T a)
+    | XLam i A b \<Rightarrow> remdups (cconsts_m T A @ cconsts_m T b)
+    | XPi i A b \<Rightarrow> remdups (cconsts_m T A @ cconsts_m T b)
+    | XLet i A v b nd \<Rightarrow> remdups (cconsts_m T A @ cconsts_m T v @ cconsts_m T b)
+    | XProj i S k e \<Rightarrow> cconsts_m T e
+    | _ \<Rightarrow> []) c"
+  by (cases c) (simp_all add: smemo_def cconsts_m_def)
+
+definition cparams_m :: "(cexpr, name list) smemo_tab \<Rightarrow> cexpr \<Rightarrow> name list" where
+  "cparams_m T c = cparams c"
+
+lemma cparams_m_code [code]:
+  "cparams_m T c = smemo T (chash c) (\<lambda>c. case c of
+      XSort l \<Rightarrow> remdups (lparams l)
+    | XConst n us \<Rightarrow> remdups (concat (map lparams us))
+    | XApp i f a \<Rightarrow> remdups (cparams_m T f @ cparams_m T a)
+    | XLam i A b \<Rightarrow> remdups (cparams_m T A @ cparams_m T b)
+    | XPi i A b \<Rightarrow> remdups (cparams_m T A @ cparams_m T b)
+    | XLet i A v b nd \<Rightarrow> remdups (cparams_m T A @ cparams_m T v @ cparams_m T b)
+    | XProj i S k e \<Rightarrow> cparams_m T e
+    | _ \<Rightarrow> []) c"
+  by (cases c) (simp_all add: smemo_def cparams_m_def)
+
+definition cnofv_m :: "(cexpr, bool) smemo_tab \<Rightarrow> cexpr \<Rightarrow> bool" where
+  "cnofv_m T c = nofv (erase c)"
+
+lemma cnofv_m_code [code]:
+  "cnofv_m T c = smemo T (chash c) (\<lambda>c. case c of
+      XFVar x \<Rightarrow> False
+    | XApp i f a \<Rightarrow> cnofv_m T f \<and> cnofv_m T a
+    | XLam i A b \<Rightarrow> cnofv_m T A \<and> cnofv_m T b
+    | XPi i A b \<Rightarrow> cnofv_m T A \<and> cnofv_m T b
+    | XLet i A v b nd \<Rightarrow> cnofv_m T A \<and> cnofv_m T v \<and> cnofv_m T b
+    | XProj i S k e \<Rightarrow> cnofv_m T e
+    | _ \<Rightarrow> True) c"
+  unfolding smemo_def cnofv_m_def by (rule cnofv_erase)
+
+definition tconsts_d :: "tm \<Rightarrow> name list" where "tconsts_d t = cconsts_m SMemo_Tab (ctm t)"
+definition tparams_d :: "tm \<Rightarrow> name list" where "tparams_d t = cparams_m SMemo_Tab (ctm t)"
+
+lemma set_tconsts_d: "list.set (tconsts_d t) = list.set (tconsts t)"
+  by (simp add: tconsts_d_def cconsts_m_def set_cconsts tconsts.rep_eq)
+
+lemma set_tparams_d: "list.set (tparams_d t) = list.set (tparams t)"
+  by (simp add: tparams_d_def cparams_m_def set_cparams tparams.rep_eq)
+
+lemma tnofv_code [code]: "tnofv t = cnofv_m SMemo_Tab (ctm t)"
+  by (simp add: cnofv_m_def tnofv.rep_eq)
+
+lemma ok1_code [code]:
+  "ok1 C d = (case d of (c, ps, ty, v, h) \<Rightarrow>
+     s_const C c = None \<and>
+     list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d v) \<and>
+     list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d ty) \<and>
+     list_all (\<lambda>p. p \<in> list.set ps) (tparams_d v) \<and>
+     list_all (\<lambda>p. p \<in> list.set ps) (tparams_d ty) \<and>
+     tnofv v \<and> tnofv ty \<and> s_value_ok C v ty)"
+  by (auto simp: ok1_def set_tconsts_d set_tparams_d list_all_iff split: prod.splits)
+
+lemma ok_ax_code [code]:
+  "ok_ax C d = (case d of (c, ps, ty) \<Rightarrow>
+     s_const C c = None \<and> list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d ty))"
+  by (auto simp: ok_ax_def set_tconsts_d list_all_iff split: prod.splits)
+
 section \<open>A theorem, checked\<close>
 
 text \<open>The statement is a proposition.\<close>

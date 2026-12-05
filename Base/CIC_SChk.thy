@@ -846,8 +846,16 @@ definition s_struct_eta :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarr
 text \<open>
   Both sides are in weak head normal form except for unfolding definitions. The definition of
   greater height is unfolded first; for the same definition on both sides the arguments are
-  compared before unfolding.
+  compared before unfolding. The same definition is the same constant, as in Lean's kernel:
+  its levels may be written differently on the two sides (\<open>max u v\<close> and \<open>max v u\<close>), and
+  \<open>s_shape\<close> compares them up to equivalence. With the heads compared as terms such a pair was
+  unfolded on both sides at once, and so was every pair under it.
 \<close>
+definition same_head :: "tm \<Rightarrow> tm \<Rightarrow> bool" where
+  "same_head a b = (case tview (fst (tspine a)) of
+      VConst c us \<Rightarrow> (case tview (fst (tspine b)) of VConst c' vs \<Rightarrow> c = c' | _ \<Rightarrow> False)
+    | _ \<Rightarrow> False)"
+
 definition s_lazy :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where
   "s_lazy C k \<Gamma> a b =
      (if a = b then yes else
@@ -858,7 +866,7 @@ definition s_lazy :: "senv \<Rightarrow> chk \<Rightarrow> tctx \<Rightarrow> tm
       | Some i \<Rightarrow> (case theight C b of
             None \<Rightarrow> (case tunfold C a of Some a' \<Rightarrow> k (RDefeq \<Gamma> a' b) | None \<Rightarrow> no)
           | Some j \<Rightarrow>
-              orB (if fst (tspine a) = fst (tspine b) then s_shape k \<Gamma> a b else no) (\<lambda>_.
+              orB (if same_head a b then s_shape k \<Gamma> a b else no) (\<lambda>_.
                 (case tunfold C a of
                   None \<Rightarrow> no
                 | Some a' \<Rightarrow> (case tunfold C b of

@@ -81,6 +81,7 @@ struct
   val hook : (unit -> unit) Thread_Data.var = Thread_Data.var ();
   fun mark b =
     ((case Thread_Data.get var of SOME r => r := b :: ! r | NONE => ());
+     Lean_Debug.answered b;
      (case Thread_Data.get hook of SOME f => f () | NONE => ()));
   fun with_hook f g = Thread_Data.setmp hook (SOME f) g ();
   (*the result of f (), and the answers recorded while it ran, in order*)

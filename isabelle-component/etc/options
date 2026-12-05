@@ -25,3 +25,6 @@ option lean_side_max : int = 12 for build
 
 option lean_side_queue : int = 24 for build
   -- "checks on the side: at most this many queued or running; a module waits for room before it queues another (0: no limit)"
+
+option lean_debug_dir : string = "" for build
+  -- "checks on the side: write why a declaration does not check, or what its check was doing when it was stopped, into this directory (empty: off)"

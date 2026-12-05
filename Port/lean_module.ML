@@ -233,6 +233,9 @@ val side_max = Attrib.setup_option_int (\<^system_option>\<open>lean_side_max\<c
 (*at most this many checks on the side queued or running (0 for no limit): a module waits for room
   before it queues one*)
 val side_queue = Attrib.setup_option_int (\<^system_option>\<open>lean_side_queue\<close>, \<^here>);
+(*checks on the side: where Lean_Debug writes, for each declaration that does not check or is
+  stopped, why (empty: off)*)
+val debug_dir = Attrib.setup_option_string (\<^system_option>\<open>lean_debug_dir\<close>, \<^here>);
 val slow_seconds = Attrib.setup_config_int \<^binding>\<open>lean_slow_seconds\<close> (K 600);
 (*the time a declaration may take*)
 fun decl_limit ctxt c =
@@ -552,7 +555,8 @@ fun candidates (consts: Lean_Exec.const list) =
     fun siblings R =
       map_filter (fn CRule (R', _, _, _, E, _) => if R' = R then SOME E else NONE | _ => NONE) rules;
     (*definitions recorded with their bodies (CLit): those whose value, under its lambdas and
-      lets, is a projection, as projection functions are, or the application of a constant: a
+      lets, is a projection, as projection functions are, a parameter (inferInstance, id: what
+      instances are often wrapped in), or the application of a constant: a
       constructor of a structure, as instances are, or another instance or definition, which a
       chain of projections is followed into (s_res)*)
     fun body \<^Const_>\<open>Lam for _ b\<close> = body b
@@ -564,6 +568,7 @@ fun candidates (consts: Lean_Exec.const list) =
     fun recorded v =
       (case body v of
         \<^Const_>\<open>Proj for _ _ _\<close> => true
+      | \<^Const_>\<open>BVar for _\<close> => true
       | t => is_some (head t));
     val lits =
       map_filter (fn CDef (name, _, _, v, SOME _) => if recorded v then SOME (CLit name) else NONE
@@ -903,6 +908,7 @@ struct
                   if Synchronized.value armed then
                     let val (id, {thread, hit, ...}) = fold (fn x => fn y => older (y, x)) es e in
                       Synchronized.change hit (K true);
+                      Lean_Debug.snapshot thread "heap";
                       Isabelle_Thread.interrupt_thread thread;
                       Synchronized.change armed (K false);
                       Inttab.delete id tab
@@ -962,7 +968,9 @@ fun paced (heap, min) limit f =
       val step = Synchronized.var "Lean_Module.paced_step" start;
       fun request k =
         Event_Timer.request {physical = true} (Time.now () + limit k)
-          (fn () => (Synchronized.change fired (K true); Isabelle_Thread.interrupt_thread self));
+          (fn () =>
+            (Synchronized.change fired (K true); Lean_Debug.snapshot self "timeout";
+             Isabelle_Thread.interrupt_thread self));
       val timer = Synchronized.var "Lean_Module.paced" (0, request 0);
       (*a timer that has gone off stays: its interrupt is on the way*)
       fun answered () =
@@ -1548,13 +1556,20 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                       Time.fromSeconds (Config.get lthy3
                         (if is_known_slow lthy3 c then slow_seconds else side_decl_seconds))
                     end;
+                  val dir = Config.get lthy3 debug_dir;
+                  fun debugging f =
+                    if dir = "" then f ()
+                    else
+                      (Isabelle_System.make_directory (Path.explode dir);
+                       Lean_Debug.with_debug dir (map cand_name sub) f);
                 in
                   Lean_Progress.recording (fn () =>
+                    debugging (fn () =>
                     Lean_Blob.with_wexprs key (map ml_wexpr proofs) (fn () =>
                       paced heap limit (fn () =>
                         Code_Evaluation.dynamic_value_strict lthy3
                           \<^Const>\<open>accepted_seq_w for V \<open>at a\<close> \<open>slice W a m\<close> \<open>int s\<close> \<open>int e\<close>
-                            \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)))
+                            \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>))))
                 end;
               fun range s e =
                 if s >= e then []

@@ -778,12 +778,441 @@ text \<open>
   anew by the restriction for every request: so every entry held its own copy of a context that
   most other entries share. Here the cache is in two levels (\<open>smemo2\<close>): the contexts, each once,
   and for each of them the requests in it, without their context (\<open>req_with cnil\<close>). In the
-  logic \<open>smemo2 T hc c hk k f\<close> is \<open>f ()\<close>.
+  logic \<open>smemo2 T hc c hk k d bad f\<close> is \<open>f ()\<close>; \<open>d\<close> and \<open>bad\<close> are for \<open>Lean_Debug\<close>.
 \<close>
 datatype ('c, 'k, 'v) stab2 = STab2
 
-definition smemo2 :: "('c, 'k, 'v) stab2 \<Rightarrow> integer \<Rightarrow> 'c \<Rightarrow> integer \<Rightarrow> 'k \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
-  "smemo2 T hc c hk k f = f ()"
+text \<open>
+  For finding out why a declaration does not check, or what a check that does not end is doing
+  (\<open>Lean_Debug\<close>, on with the system option \<open>lean_debug_dir\<close>): a short description of a request,
+  its kind and the head constants of its terms, and whether an answer is a failure. They are only
+  computed when the debugging is on.
+\<close>
+primrec xhead :: "cexpr \<Rightarrow> String.literal" where
+  "xhead (XBVar _) = STR ''#bvar''"
+| "xhead (XFVar _) = STR ''#fvar''"
+| "xhead (XSort _) = STR ''#sort''"
+| "xhead (XConst c _) = name_lit c"
+| "xhead (XApp _ f _) = xhead f"
+| "xhead (XLam _ _ _) = STR ''#lam''"
+| "xhead (XPi _ _ _) = STR ''#pi''"
+| "xhead (XLet _ _ _ _ _) = STR ''#let''"
+| "xhead (XLit _) = STR ''#lit''"
+| "xhead (XProj _ S i _) = STR ''#proj '' + name_lit S"
+
+definition req_desc :: "req \<Rightarrow> String.literal" where
+  "req_desc r = (case r of
+      RInfer _ e \<Rightarrow> STR ''infer '' + xhead (ctm e)
+    | RSort _ e \<Rightarrow> STR ''sort '' + xhead (ctm e)
+    | RDefeq _ a b \<Rightarrow> STR ''defeq '' + xhead (ctm a) + STR '' = '' + xhead (ctm b)
+    | RWhnf d _ e \<Rightarrow> (if d then STR ''whnf '' else STR ''whnf0 '') + xhead (ctm e)
+    | RNat _ e \<Rightarrow> STR ''nat '' + xhead (ctm e))"
+
+text \<open>The terms of a request in full, down to a depth (what is deeper is \<open>..\<close>), for a snapshot.\<close>
+fun nat_lit :: "nat \<Rightarrow> String.literal" where
+  "nat_lit n = (if n < 10 then String.implode [char_of (48 + n)]
+     else nat_lit (n div 10) + String.implode [char_of (48 + n mod 10)])"
+
+definition xatomic :: "cexpr \<Rightarrow> bool" where
+  "xatomic e = (case e of XApp _ _ _ \<Rightarrow> False | XLam _ _ _ \<Rightarrow> False | XPi _ _ _ \<Rightarrow> False
+     | XLet _ _ _ _ _ \<Rightarrow> False | _ \<Rightarrow> True)"
+
+definition xpar :: "cexpr \<Rightarrow> String.literal \<Rightarrow> String.literal" where
+  "xpar e s = (if xatomic e then s else STR ''('' + s + STR '')'')"
+
+fun xshow :: "nat \<Rightarrow> cexpr \<Rightarrow> String.literal" where
+  "xshow 0 e = (if xatomic e then xhead e else STR ''..'')"
+| "xshow (Suc n) (XBVar i) = STR ''#'' + nat_lit i"
+| "xshow (Suc n) (XFVar x) = STR ''?'' + nat_lit x"
+| "xshow (Suc n) (XSort _) = STR ''Sort''"
+| "xshow (Suc n) (XConst c _) = name_lit c"
+| "xshow (Suc n) (XApp _ f a) = xshow (Suc n) f + STR '' '' + xpar a (xshow n a)"
+| "xshow (Suc n) (XLam _ t b) = STR ''fun ('' + xshow n t + STR '') => '' + xshow n b"
+| "xshow (Suc n) (XPi _ t b) = STR ''Pi ('' + xshow n t + STR ''), '' + xshow n b"
+| "xshow (Suc n) (XLet _ t v b _) = STR ''let ('' + xshow n t + STR '') := '' + xshow n v + STR ''; '' + xshow n b"
+| "xshow (Suc n) (XLit _) = STR ''#lit''"
+| "xshow (Suc n) (XProj _ S i e) = xpar e (xshow n e) + STR ''.'' + nat_lit i"
+
+text \<open>Numbers are integers in the generated code: no patterns on them.\<close>
+lemma xshow_code [code]:
+  "xshow n e = (if n = 0 then (if xatomic e then xhead e else STR ''..'')
+     else (case e of
+         XBVar i \<Rightarrow> STR ''#'' + nat_lit i
+       | XFVar x \<Rightarrow> STR ''?'' + nat_lit x
+       | XSort _ \<Rightarrow> STR ''Sort''
+       | XConst c _ \<Rightarrow> name_lit c
+       | XApp _ f a \<Rightarrow> xshow n f + STR '' '' + xpar a (xshow (n - 1) a)
+       | XLam _ t b \<Rightarrow> STR ''fun ('' + xshow (n - 1) t + STR '') => '' + xshow (n - 1) b
+       | XPi _ t b \<Rightarrow> STR ''Pi ('' + xshow (n - 1) t + STR ''), '' + xshow (n - 1) b
+       | XLet _ t v b _ \<Rightarrow> STR ''let ('' + xshow (n - 1) t + STR '') := '' + xshow (n - 1) v + STR ''; '' + xshow (n - 1) b
+       | XLit _ \<Rightarrow> STR ''#lit''
+       | XProj _ S i e' \<Rightarrow> xpar e' (xshow (n - 1) e') + STR ''.'' + nat_lit i))"
+  by (cases n; cases e) simp_all
+
+definition req_show :: "nat \<Rightarrow> req \<Rightarrow> String.literal" where
+  "req_show n r = (case r of
+      RInfer _ e \<Rightarrow> STR ''infer '' + xshow n (ctm e)
+    | RSort _ e \<Rightarrow> STR ''sort '' + xshow n (ctm e)
+    | RDefeq _ a b \<Rightarrow> STR ''defeq '' + xshow n (ctm a) + STR ''\<newline>      =?= '' + xshow n (ctm b)
+    | RWhnf d _ e \<Rightarrow> (if d then STR ''whnf '' else STR ''whnf0 '') + xshow n (ctm e)
+    | RNat _ e \<Rightarrow> STR ''nat '' + xshow n (ctm e))"
+
+text \<open>The description asked for: 0 for the short one, otherwise the terms down to that depth.\<close>
+definition req_text :: "req \<Rightarrow> integer \<Rightarrow> String.literal" where
+  "req_text r n = (if n = 0 then req_desc r else req_show (nat_of_integer n) r)"
+
+definition resp_failed :: "resp option \<Rightarrow> bool" where
+  "resp_failed a = (case a of None \<Rightarrow> True | Some PFail \<Rightarrow> True | Some (PBool False) \<Rightarrow> True | _ \<Rightarrow> False)"
+
+definition smemo2 :: "('c, 'k, 'v) stab2 \<Rightarrow> integer \<Rightarrow> 'c \<Rightarrow> integer \<Rightarrow> 'k \<Rightarrow>
+    (integer \<Rightarrow> String.literal) \<Rightarrow> ('v \<Rightarrow> bool) \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
+  "smemo2 T hc c hk k d bad f = f ()"
+
+text \<open>
+  \<open>Lean_Debug\<close>: for each declaration checked with debugging on, in a file of its own, why it does
+  not check or what its check was doing when it was stopped. The checks of a thread run with a state
+  of their own (\<open>with_debug\<close>, from \<open>lean_module.ML\<close>): the requests in progress, each with its
+  description and when it began; the requests that failed, with their depth; and how often each
+  kind of request was computed. A declaration that is answered no (\<open>answered\<close>, from
+  \<open>Lean_Progress.mark\<close>) gets \<open><dir>/<name>.rejected.txt\<close>: the failures, the deepest first, and the
+  counts. One that is stopped (\<open>snapshot\<close>, from the timer or the heap guard, before the interrupt)
+  gets \<open><dir>/<name>.<why>.txt\<close>: the requests in progress, the innermost first, and the counts.
+\<close>
+ML \<open>
+structure Lean_Debug =
+struct
+  type state =
+    {dir: string, names: string list Unsynchronized.ref,
+     stack: ((IntInf.int -> string) * Time.time) list Unsynchronized.ref,
+     fails: (int * (IntInf.int -> string)) list Unsynchronized.ref,
+     counts: int Symtab.table Unsynchronized.ref,
+     (*projection chains that the recorded bodies did not resolve: where it stopped, how often*)
+     (*for each depth, the latest request there that was answered no*)
+     faild: (IntInf.int -> string) Inttab.table Unsynchronized.ref,
+     (*the first requests that took long, in the order they ended: depth, time, whether it was
+       answered no, request; the first ones are those with nothing slow below them*)
+     slow: (int * Time.time * bool * (IntInf.int -> string)) list Unsynchronized.ref,
+     (*for the requests in progress, whether one below took long; and by kind, how many took long
+       with nothing long below them, and their time*)
+     (*who the time goes to: the request being computed (its kind) or the part of the checker
+       inside it that is marked (section); for each, its own time, how often it was entered,
+       and the requests it made that were found in the table and that were not*)
+     own: string Unsynchronized.ref, last: Time.time Unsynchronized.ref,
+     prof: (Time.time * int * int * int) Symtab.table Unsynchronized.ref,
+     marks: bool Unsynchronized.ref list Unsynchronized.ref,
+     (*the requests computed last (depth, time, answered no, request), how many were computed in
+       all, and how many traces of slow requests were written*)
+     ring: (int * Time.time * bool * (IntInf.int -> string)) list Unsynchronized.ref,
+     ncomp: int Unsynchronized.ref, nleaf: int Unsynchronized.ref,
+     slowtab: (int * Time.time) Symtab.table Unsynchronized.ref,
+     res: int Symtab.table Unsynchronized.ref, res_depth: int Unsynchronized.ref,
+     res_seen: bool Unsynchronized.ref};
+  val var : state Thread_Data.var = Thread_Data.var ();
+  (*the states of the threads with debugging on, for a snapshot from another thread*)
+  val registry = Synchronized.var "Lean_Debug.registry" ([]: (Isabelle_Thread.T * state) list);
+  fun active () = is_some (Thread_Data.get var);
+  val max_fails = 300;
+  (*requests that took at least this long are kept, the first max_slow of them*)
+  val slow_time = Unsynchronized.ref (Time.fromMilliseconds 100);
+  val max_slow = 60;
+  val ring_max = 20000;
+  val slow_depth = Unsynchronized.ref 7;
+  (*a snapshot shows the terms of the requests in progress down to this depth*)
+  val depth = Unsynchronized.ref 4;
+  fun safe_name n = String.translate (fn c => if Char.isAlphaNum c orelse c = #"." orelse c = #"_" then str c else "_") n;
+  fun current ({names, ...}: state) = (case ! names of n :: _ => n | [] => "(none)");
+  fun charge ({own, last, prof, ...}: state) entered =
+    let val now = Time.now () in
+      prof := Symtab.map_default (! own, (Time.zeroTime, 0, 0, 0))
+        (fn (t, n, h, m) => (t + (now - ! last), n, h, m)) (! prof);
+      last := now;
+      (case entered of
+        NONE => ()
+      | SOME l =>
+          (own := l;
+           prof := Symtab.map_default (l, (Time.zeroTime, 0, 0, 0))
+             (fn (t, n, h, m) => (t, n + 1, h, m)) (! prof)))
+    end;
+  fun owned (st: state) l f =
+    let
+      val old = ! (#own st);
+      val _ = charge st (SOME l);
+      val v = Exn.capture f ();
+      val _ = charge st NONE;
+      val _ = #own st := old;
+    in Exn.release v end;
+  (*a marked part of the checker: under a request it is named by itself, under another part
+    by both*)
+  fun section l f =
+    (case Thread_Data.get var of
+      NONE => f ()
+    | SOME st =>
+        let val old = ! (#own st)
+        in owned st (if String.isPrefix "request " old then l else old ^ "/" ^ l) f end);
+  (*a request made: found in the table or not*)
+  fun asked hit =
+    (case Thread_Data.get var of
+      NONE => ()
+    | SOME ({own, prof, ...}: state) =>
+        prof := Symtab.map_default (! own, (Time.zeroTime, 0, 0, 0))
+          (fn (t, n, h, m) => if hit then (t, n, h + 1, m) else (t, n, h, m + 1)) (! prof));
+  (*a request found in the table: kept among the last requests, for the trace of a slow one*)
+  fun found desc no =
+    (case Thread_Data.get var of
+      NONE => ()
+    | SOME (st: state) =>
+        (asked true;
+         #ncomp st := ! (#ncomp st) + 1;
+         #ring st := (length (! (#stack st)), Time.zeroTime, no, fn n => "FOUND " ^ desc n) :: ! (#ring st);
+         if length (! (#ring st)) > 2 * ring_max then #ring st := take ring_max (! (#ring st)) else ()));
+  fun kind d = "request " ^ (case space_explode " " d of k :: _ => k | [] => "");
+  fun within desc failed f0 =
+    (case Thread_Data.get var of
+      NONE => f0 ()
+    | SOME (state as {stack, fails, faild, counts, slow, marks, slowtab, ...}) =>
+        let
+          val d = desc 0;
+          val f = fn () => owned state (kind d) f0;
+          val st = ! stack;
+          val t0 = Time.now ();
+          val _ = stack := (desc, t0) :: st;
+          val n0 = ! (#ncomp state);
+          val ms = ! marks;
+          val mine = Unsynchronized.ref false;
+          val _ = marks := mine :: ms;
+          val f = fn () => Exn.release (Exn.capture f () before marks := ms);
+          val v = Exn.release (Exn.capture f () before stack := st);
+          val dt = Time.now () - t0;
+          val sub = ! (#ncomp state) - n0;
+          val _ = #ncomp state := ! (#ncomp state) + 1;
+          val ring = #ring state;
+          val _ = ring := (length st, dt, failed v, desc) :: ! ring;
+          val _ = if length (! ring) > 2 * ring_max then ring := take ring_max (! ring) else ();
+          val _ =
+            if dt >= ! slow_time andalso not (! mine) andalso ! (#nleaf state) < 3
+              andalso sub < ring_max
+            then
+              let
+                val i = ! (#nleaf state);
+                val _ = #nleaf state := i + 1;
+                val base = length st;
+                fun cutto n x = String.substring (x, 0, Int.min (size x, n));
+                fun line (dp, t, no, ds) =
+                  replicate_string (dp - base) " " ^ Time.toString t ^ (if no then " no " else " ") ^
+                    cutto 400 (ds 2);
+              in
+                File.write (Path.explode (#dir state) + Path.basic (safe_name (current state) ^
+                    ".leaf" ^ string_of_int i ^ ".txt"))
+                  ("a request that took " ^ Time.toString dt ^ "s with nothing slow below it, " ^
+                   string_of_int sub ^ " requests computed below it:\n" ^ cutto 60000 (desc 12) ^
+                   "\n\nthe requests computed for it, in the order they ended (indented by depth; " ^
+                   "time, request):\n" ^ cat_lines (map line (rev (take (sub + 1) (! ring)))) ^ "\n")
+                handle ERROR _ => () | IO.Io _ => ()
+              end
+            else ();
+          val _ =
+            if dt >= ! slow_time then
+              ((case ms of m :: _ => m := true | [] => ());
+               if ! mine then ()
+               else
+                 (slowtab := Symtab.map_default (d, (0, Time.zeroTime))
+                    (fn (n, t) => (n + 1, t + dt)) (! slowtab);
+                  if length (! slow) < max_slow then
+                    slow := (length st, dt, failed v, desc) :: ! slow
+                  else ()))
+            else ();
+          val _ = counts := Symtab.map_default (d, 0) (fn n => n + 1) (! counts);
+          val _ =
+            if failed v then
+              (fails := take max_fails ((length st, desc) :: ! fails);
+               faild := Inttab.update (length st, desc) (! faild))
+            else ();
+        in v end);
+  (*a step of following a projection chain (s_res): a failure is recorded where it begins, the
+    innermost step that fails, not for the steps around it*)
+  fun note desc failed f =
+    (case Thread_Data.get var of
+      NONE => f ()
+    | SOME {res, res_depth, res_seen, ...} =>
+        let
+          val d0 = ! res_depth;
+          val _ = if d0 = 0 then res_seen := false else ();
+          val _ = res_depth := d0 + 1;
+          val v = Exn.release (Exn.capture f () before res_depth := d0);
+          val _ =
+            if failed v andalso not (! res_seen) then
+              (res_seen := true; res := Symtab.map_default (desc (), 0) (fn n => n + 1) (! res))
+            else ();
+        in v end);
+  fun write ({dir, ...}: state) name what text =
+    (File.write (Path.explode dir + Path.basic (safe_name name ^ "." ^ what ^ ".txt")) text)
+      handle ERROR _ => () | IO.Io _ => ();
+  fun counts_text ({counts, ...}: state) =
+    let val top = take 40 (sort (fn ((_, a), (_, b)) => int_ord (b, a)) (Symtab.dest (! counts)))
+    in "requests computed, by kind and head constants (the 40 most frequent):\n" ^
+      cat_lines (map (fn (d, n) => "  " ^ string_of_int n ^ "\t" ^ d) top) ^ "\n" end;
+  fun prof_text ({prof, ...}: state) =
+    let val rows = sort (fn ((_, (a, _, _, _)), (_, (b, _, _, _))) => Time.compare (b, a)) (Symtab.dest (! prof))
+    in "where the time went: own time (without the requests computed below), entered, " ^
+      "requests made that were found, that were computed; who\n" ^
+      cat_lines (map (fn (l, (t, n, h, m)) => "  " ^ Time.toString t ^ "s\t" ^ string_of_int n ^
+        "\t" ^ string_of_int h ^ "\t" ^ string_of_int m ^ "\t" ^ l) rows) ^ "\n\n" end;
+  fun res_text ({res, ...}: state) =
+    let val top = take 400 (sort (fn ((_, a), (_, b)) => int_ord (b, a)) (Symtab.dest (! res)))
+    in "\nprojection chains not resolved through recorded bodies, by where it stopped " ^
+      "(out: in a term, in: in a recorded body; then the chain left; the 400 most frequent):\n" ^
+      cat_lines (map (fn (d, n) => "  " ^ string_of_int n ^ "\t" ^ d) top) ^ "\n" end;
+  (*the next declaration*)
+  fun next (st as {names, fails, counts, ...}: state) =
+    (names := (case ! names of _ :: ns => ns | [] => []); fails := []; #faild st := Inttab.empty; #slow st := []; #slowtab st := Symtab.empty;
+     #prof st := Symtab.empty; #ring st := []; #nleaf st := 0; #last st := Time.now (); counts := Symtab.empty; #res st := Symtab.empty);
+  (*a declaration answered (Lean_Progress.mark): one answered no gets its failures written*)
+  fun answered ok =
+    (case Thread_Data.get var of
+      NONE => ()
+    | SOME (state as {fails, ...}) =>
+        (if ok then ()
+         else
+           write state (current state) "rejected"
+             ("rejected: " ^ current state ^ "\n\nrequests that failed, the deepest first (depth, request):\n" ^
+              cat_lines (map (fn (d, s) => "  " ^ string_of_int d ^ "\t" ^ s 0)
+                (sort (fn ((a, _), (b, _)) => int_ord (b, a)) (! fails))) ^ "\n\n" ^ counts_text state ^ res_text state);
+         next state));
+  (*what the thread t is doing, written before it is interrupted (why: "timeout", "heap")*)
+  fun snapshot t why =
+    (case AList.lookup Isabelle_Thread.equal (Synchronized.value registry) t of
+      NONE => ()
+    | SOME (state as {stack, faild, slow, ...}) =>
+        let
+          val now = Time.now ();
+          val frames = ! stack;
+          val lines =
+            map (fn (d, t0) => "  " ^ Time.toString (now - t0) ^ "s\t" ^ d 0) (take 300 frames);
+          val cut = String.substring o (fn s => (s, 0, Int.min (size s, 3000)));
+          val nos =
+            map (fn (d, s) => string_of_int d ^ "\n    " ^ cut (s (! depth))) (take 120 (Inttab.dest (! faild)));
+          val slows =
+            map (fn (d, dt, no, s) => string_of_int d ^ "  " ^ Time.toString dt ^ "s" ^
+              (if no then "  (no)" else "") ^ "\n    " ^
+              (let val x = s (! slow_depth) in String.substring (x, 0, Int.min (size x, 40000)) end))
+              (rev (! slow));
+          val tab =
+            map (fn (d, (n, t)) => "  " ^ string_of_int n ^ "\t" ^ Time.toString t ^ "s\t" ^ d)
+              (take 60 (sort (fn ((_, (_, a)), (_, (_, b))) => Time.compare (b, a))
+                (Symtab.dest (! (#slowtab state)))));
+          val full =
+            map (fn (d, t0) => Time.toString (now - t0) ^ "s\n    " ^ cut (d (! depth))) (take 300 frames);
+        in
+          write state (current state) why
+            (why ^ ": " ^ current state ^ "\n\nrequests in progress, the innermost first (" ^
+             string_of_int (length frames) ^ " deep; running for, request):\n" ^ cat_lines lines ^
+             (if length frames > 300 then "\n  ..." else "") ^ "\n\n" ^ prof_text state ^ counts_text state ^ res_text state ^
+             "\nrequests that took " ^ Time.toString (! slow_time) ^
+             "s or more with nothing that long below them, by kind (how many, their time):\n" ^
+             cat_lines tab ^ "\n" ^
+             "\nthe first of these, in the order they ended (depth, time; request to depth " ^
+             string_of_int (! slow_depth) ^ "):\n" ^ cat_lines slows ^ "\n" ^
+             "\nfor each depth, the latest request there answered no or failed (depth; request):\n" ^
+             cat_lines nos ^ "\n" ^
+             "\nthe same requests with their terms (to depth " ^ string_of_int (! depth) ^
+             "; #i bound, ?x free):\n" ^ cat_lines full ^ "\n")
+        end);
+  (*f () with debugging on in this thread, for the declarations names in order, writing into dir*)
+  fun with_debug dir names f =
+    let
+      val self = Isabelle_Thread.self ();
+      val state =
+        {dir = dir, names = Unsynchronized.ref names, stack = Unsynchronized.ref [],
+         fails = Unsynchronized.ref [], counts = Unsynchronized.ref Symtab.empty,
+         faild = Unsynchronized.ref Inttab.empty, slow = Unsynchronized.ref [],
+         own = Unsynchronized.ref "outside", last = Unsynchronized.ref (Time.now ()),
+         prof = Unsynchronized.ref Symtab.empty,
+         ring = Unsynchronized.ref [], ncomp = Unsynchronized.ref 0, nleaf = Unsynchronized.ref 0,
+         marks = Unsynchronized.ref [], slowtab = Unsynchronized.ref Symtab.empty,
+         res = Unsynchronized.ref Symtab.empty, res_depth = Unsynchronized.ref 0,
+         res_seen = Unsynchronized.ref false};
+      val _ = Synchronized.change registry (cons (self, state));
+      val res = Exn.capture (Thread_Data.setmp var (SOME state) f) ();
+      val _ = Synchronized.change registry (filter_out (fn (t, _) => Isabelle_Thread.equal (t, self)));
+    in Exn.release res end;
+end;
+\<close>
+
+text \<open>
+  With debugging on, the steps of \<open>s_res\<close> that fail are recorded (\<open>Lean_Debug.note\<close>): in the logic
+  \<open>dnote d bad f\<close> is \<open>f ()\<close>.
+\<close>
+definition dnote :: "(unit \<Rightarrow> String.literal) \<Rightarrow> ('v \<Rightarrow> bool) \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
+  "dnote d bad f = f ()"
+
+code_printing constant dnote \<rightharpoonup> (SML) "Lean'_Debug.note"
+
+definition res_desc :: "rjob \<Rightarrow> (name \<times> nat) list \<Rightarrow> String.literal" where
+  "res_desc j p = (case j of ROut s \<Rightarrow> STR ''out '' + xhead (ctm s) | RIn _ _ _ u \<Rightarrow> STR ''in '' + xhead (ctm u))
+     + STR ''  /'' + foldr (\<lambda>(S, i) acc. STR '' '' + name_lit S + STR ''.'' + nat_lit i + acc) p (STR '''')"
+
+lemma s_res_code [code]:
+  "s_res C k \<Gamma> f j p = dnote (\<lambda>_. res_desc j p) resp_failed (\<lambda>_.
+     if f = 0 then failed else
+     (case j of
+      ROut s \<Rightarrow>
+        if p = [] then Some (PTm s) else
+        (case tview s of
+          VProj S i s1 \<Rightarrow> s_res C k \<Gamma> (f - 1) (ROut s1) ((S, i) # p)
+        | _ \<Rightarrow> (case tspine s of (h, args) \<Rightarrow> (case tview h of
+            VConst D us \<Rightarrow> (case s_litdef C D of
+                Some (xs, As, t) \<Rightarrow> (case s_defn C D of
+                    Some (ps, v, hh) \<Rightarrow>
+                      if length us = length ps \<and> length xs \<le> length args then
+                        (let n = length xs; sb = map_of (zip xs (take n args)) in
+                         andB (s_args k \<Gamma> (take n args) (map (\<lambda>A. tsubst sb (tInstL ps us A)) As))
+                           (\<lambda>_. if length args = n then s_res C k \<Gamma> (f - 1) (RIn sb ps us t) p
+                             else bindT (k (RWhnf False \<Gamma> (tApps (tsubst sb (tInstL ps us t)) (drop n args))))
+                               (\<lambda>s'. s_res C k \<Gamma> (f - 1) (ROut s') p)))
+                      else failed
+                  | None \<Rightarrow> failed)
+              | None \<Rightarrow> failed)
+          | _ \<Rightarrow> failed)))
+    | RIn sb ps us u \<Rightarrow>
+        if p = [] then Some (PTm (tsubst sb (tInstL ps us u))) else
+        (case tview u of
+          VProj S i u1 \<Rightarrow> s_res C k \<Gamma> (f - 1) (RIn sb ps us u1) ((S, i) # p)
+        | VFVar x \<Rightarrow> (case sb x of Some a \<Rightarrow> s_res C k \<Gamma> (f - 1) (ROut a) p | None \<Rightarrow> failed)
+        | _ \<Rightarrow> (case p of
+            (S, i) # p' \<Rightarrow> (case tspine u of (h, bs) \<Rightarrow> (case tview h of
+                VConst c vs \<Rightarrow> (case s_struct C S of
+                    Some (c', np, nf) \<Rightarrow>
+                      if c = c' \<and> is_ctor C c \<and> length bs = np + nf \<and> i < nf then
+                        s_res C k \<Gamma> (f - 1) (RIn sb ps us (bs ! (np + i))) p'
+                      else s_res C k \<Gamma> (f - 1) (ROut (tsubst sb (tInstL ps us u))) p
+                  | None \<Rightarrow> s_res C k \<Gamma> (f - 1) (ROut (tsubst sb (tInstL ps us u))) p)
+              | _ \<Rightarrow> s_res C k \<Gamma> (f - 1) (ROut (tsubst sb (tInstL ps us u))) p))
+          | [] \<Rightarrow> failed))))"
+  by (cases f) (simp_all only: dnote_def s_res.simps diff_Suc_1 nat.distinct simp_thms if_False if_True)
+
+text \<open>
+  Parts of the checker marked for \<open>Lean_Debug\<close> (where the time goes): in the logic \<open>dsec l f\<close> is
+  \<open>f ()\<close>. Each part is a copy of the function, which the function is by definition.
+\<close>
+definition dsec :: "String.literal \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
+  "dsec l f = f ()"
+
+code_printing constant dsec \<rightharpoonup> (SML) "Lean'_Debug.section"
+
+definition s_check_i :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where "s_check_i = s_check"
+definition s_irrel_i :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm \<Rightarrow> resp option" where "s_irrel_i = s_irrel"
+definition s_spine_i :: "chk \<Rightarrow> tctx \<Rightarrow> tm \<Rightarrow> tm list \<Rightarrow> resp option" where "s_spine_i = s_spine"
+definition s_args_i :: "chk \<Rightarrow> tctx \<Rightarrow> tm list \<Rightarrow> tm list \<Rightarrow> resp option" where "s_args_i = s_args"
+
+lemmas [code] = s_check_def[folded s_check_i_def] s_irrel_def[folded s_irrel_i_def]
+  s_spine.simps[folded s_spine_i_def] s_args.simps[folded s_args_i_def]
+
+lemma s_marked_code [code]:
+  "s_check k \<Gamma> e A = dsec STR ''check'' (\<lambda>_. s_check_i k \<Gamma> e A)"
+  "s_irrel k \<Gamma> a b = dsec STR ''irrel'' (\<lambda>_. s_irrel_i k \<Gamma> a b)"
+  "s_spine k \<Gamma> T as = dsec STR ''spine'' (\<lambda>_. s_spine_i k \<Gamma> T as)"
+  "s_args k \<Gamma> as Ts = dsec STR ''args'' (\<lambda>_. s_args_i k \<Gamma> as Ts)"
+  by (simp_all add: dsec_def s_check_i_def s_irrel_i_def s_spine_i_def s_args_i_def)
 
 definition new_stab2 :: "unit \<Rightarrow> (tctx, req, resp option) stab2" where
   "new_stab2 u = STab2"
@@ -877,8 +1306,11 @@ struct
       val kept = filter keep newer;
     in Array.update (log, 0, kept @ older); Array.update (logn, 0, s + length kept) end;
   fun memo (tab as {ctxs, total, seen, depth, log, logn}: (''c, ''k, 'v) tab)
-      (hc: IntInf.int) (c: ''c) (hk: IntInf.int) (k: ''k) (f: unit -> 'v) : 'v =
+      (hc: IntInf.int) (c: ''c) (hk: IntInf.int) (k: ''k) (desc: IntInf.int -> string)
+      (failed: 'v -> bool) (f0: unit -> 'v) : 'v =
     let
+      (*with debugging on (Lean_Debug), the request on the thread's stack while it is computed*)
+      val f = if Lean_Debug.active () then (fn () => Lean_Debug.within desc failed f0) else f0;
       (*the context's table, looked up once*)
       val ctab = (case lookup ctxs hc (fn (c', _) => c' = c) of SOME (_, t) => SOME t | NONE => NONE);
       val found =
@@ -887,8 +1319,9 @@ struct
         | NONE => NONE);
     in
       (case found of
-        SOME (v, hit) => (Array.update (hit, 0, true); v)
+        SOME (v, hit) => (Lean_Debug.found desc (failed v); Array.update (hit, 0, true); v)
       | NONE =>
+          (Lean_Debug.asked false;
           if ! Lean_Memo.after > 0 andalso not (store_now seen hc hk) then f ()
           else
             let
@@ -919,7 +1352,7 @@ struct
                       fn () => remove inner hk (fn (_, (_, h')) => PolyML.pointerEq (h', hit))) :: Array.sub (log, 0));
                    Array.update (logn, 0, Array.sub (logn, 0) + 1))
                 else ();
-            in v end)
+            in v end))
     end;
 end;
 \<close>
@@ -945,7 +1378,7 @@ lemma schk_m2_code [code]:
   "schk_m2 T C r = (case restrict_shr (req_ctx r) (req_fvl r) of (\<Gamma>', _) \<Rightarrow>
      (let r' = req_with \<Gamma>' r; ok = restrict_again_ok (req_ctx r) (req_fvl r); k = req_with cnil r in
       if no_memo r then (if ok then s_dispatch C (schk_m2 T C) r' else s_step C (schk_m2 T C) r') else
-      smemo2 T (hash_tctx \<Gamma>') \<Gamma>' (hash_req k) k
+      smemo2 T (hash_tctx \<Gamma>') \<Gamma>' (hash_req k) k (req_text k) resp_failed
         (\<lambda>_. if ok then s_dispatch C (schk_m2 T C) r' else s_step C (schk_m2 T C) r')))"
 proof -
   have "schk C r = (case restrict_shr (req_ctx r) (req_fvl r) of (\<Gamma>', _) \<Rightarrow>
