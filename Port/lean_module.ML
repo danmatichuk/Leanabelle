@@ -346,7 +346,7 @@ val plan_batch_size = Attrib.setup_config_int \<^binding>\<open>lean_plan_batch_
 datatype cand =
     CDef of string * string list * term * term * int option
   | CStruct of string * string * string list * term * term * int * int
-  | CThm of string * string list * term * term lazy * Lean_Exec.rexp lazy option
+  | CThm of string * string list * term * term lazy * (unit -> Lean_Exec.rexp) option
   | CAx of string * string list * term
   | CStmt of string * string list * term
   | CAcc of term * term * term * term   (*the types of Acc, Acc.intro, Acc.rec, the equation*)
@@ -791,10 +791,13 @@ fun ml_wlevel t =
   | \<^Const_>\<open>level.Param for \<^Const_>\<open>Name for l\<close>\<close> => Lean_Wire.WParam (ml_lit l)
   | _ => raise TERM ("ml_wlevel", [t]));
 
-(*A term read from a module file shares its subterms (Lean_Exec.read_dump). Each subterm is
-  converted once, and its value shared: a table by a hash of the top levels, where the same
-  subterm is found by pointer equality first. Without it a proof by omega (9,000 subterms) is
-  converted as 2.3 million.*)
+(*A term read from a module file shares its subterms (Lean_Exec.expr_of). Each subterm is
+  converted once, and its value shared. A subterm that was seen is found by pointer equality, in a
+  table by a hash of its top levels. One that was not is given by its kind and the numbers of the
+  wire terms of its parts (and what else it has: a name, a number): another term with these is
+  the same term, so that no terms are compared, and every node of the graph costs the same.
+  Before, a term not found by pointer was compared with every term of its bucket, and the terms
+  of a large value share their top levels: two minutes for a proof of 292,000 nodes.*)
 local
   fun thash d t =
     if d = 0 then 0
@@ -804,22 +807,43 @@ local
       | Const (c, _) => (size c * 7 + (if c = "" then 0 else Char.ord (String.sub (c, size c - 1)))) mod 1000003
       | Free (x, _) => size x + 3
       | _ => 5);
-  fun same (t, t') = pointer_eq (t, t') orelse t = t';
+  (*the kind of an expression, its parts that are expressions, and the rest of it*)
+  fun parts t =
+    (case t of
+      \<^Const_>\<open>App for f a\<close> => (1, [f, a], [])
+    | \<^Const_>\<open>Lam for A b\<close> => (2, [A, b], [])
+    | \<^Const_>\<open>ForallE for A b\<close> => (3, [A, b], [])
+    | \<^Const_>\<open>LetE for A v b nd\<close> => (4, [A, v, b], [nd])
+    | \<^Const_>\<open>Proj for n k e\<close> => (5, [e], [n, k])
+    | _ => (0, [], [t]));
 in
 fun share_conv conv =
   let
-    val tab = Unsynchronized.ref Inttab.empty;
-    fun memo t =
+    val seen = Unsynchronized.ref Inttab.empty;
+    val made = Unsynchronized.ref Inttab.empty;
+    val count = Unsynchronized.ref 0;
+    fun memo t = #1 (go t)
+    and go t =
       let val h = thash 6 t in
-        (case Inttab.lookup (! tab) h of
-          SOME es =>
-            (case find_first (fn (t', _) => same (t, t')) es of
-              SOME (_, v) => v
-            | NONE => add h es t)
-        | NONE => add h [] t)
-      end
-    and add h es t =
-      let val v = conv memo t in tab := Inttab.update (h, (t, v) :: es) (! tab); v end;
+        (case find_first (fn (t', _) => pointer_eq (t, t')) (Inttab.lookup_list (! seen) h) of
+          SOME (_, r) => r
+        | NONE =>
+            let
+              val (tag, ts, rest) = parts t;
+              val key = (tag, map (#2 o go) ts, rest);
+              val hk =
+                fold (fn i => fn x => (x * 31 + i) mod 1000003) (#2 key)
+                  (fold (fn a => fn x => (x * 17 + thash 8 a) mod 1000003) rest tag);
+              val r =
+                (case find_first (fn (key', _) => key' = key) (Inttab.lookup_list (! made) hk) of
+                  SOME (_, r) => r
+                | NONE =>
+                    let
+                      val w = conv memo t;
+                      val n = (count := ! count + 1; ! count);
+                    in made := Inttab.cons_list (hk, (key, (w, n))) (! made); (w, n) end);
+            in seen := Inttab.cons_list (h, (t, r)) (! seen); r end)
+      end;
   in memo end;
 end;
 
@@ -882,7 +906,7 @@ fun ml_wexpr_r root =
           in tab := Inttab.update (i, w) (! tab); w end);
   in go root end;
 
-fun ml_proof (CThm (_, _, _, _, SOME r)) = SOME (ml_wexpr_r (Lazy.force r))
+fun ml_proof (CThm (_, _, _, _, SOME r)) = SOME (ml_wexpr_r (r ()))
   | ml_proof (CThm (_, _, _, v, NONE)) = SOME (ml_wexpr (Lazy.force v))
   | ml_proof _ = NONE;
 
@@ -1031,7 +1055,7 @@ type state =
 (*lean_fast_forward: what a run before certified, and how to record what this one certifies*)
 type ff =
   {verified: string -> bool, add: string list -> unit, fail: string list -> unit,
-   side: (string -> term option) option};
+   side: (string -> Lean_Wire.wexpr option) option};
 
 (*progress, to the file given by lean_module_log: the file with the line added, written to a
   file beside it that then replaces it, so that a session that runs out of store while writing
@@ -1558,7 +1582,16 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
       fun side_check (link as (k, i, a, m)) =
         let
           val cands = link_cands link;
-          val proof_of = the side;
+          (*the proofs as wire terms: converted when their range comes, kept for the ranges that
+            a retry makes of it, and given up with the entries that are done*)
+          val proof_cache = Unsynchronized.ref (Symtab.empty: Lean_Wire.wexpr Symtab.table);
+          fun proof_of n =
+            (case Symtab.lookup (! proof_cache) n of
+              SOME w => SOME w
+            | NONE =>
+                (case the side n of
+                  SOME w => (proof_cache := Symtab.update (n, w) (! proof_cache); SOME w)
+                | NONE => NONE));
         in
           if all_verified cands then ()
           else
@@ -1573,6 +1606,11 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
               fun eval_range s e =
                 let
                   val sub = take (e - s) (drop s cands);
+                  val _ =
+                    proof_cache :=
+                      Symtab.fold (fn (n, w) =>
+                          if exists (fn c => cand_name c = n) sub then Symtab.update (n, w) else I)
+                        (! proof_cache) Symtab.empty;
                   val proofs =
                     map (fn c => the (proof_of (cand_name c)))
                       (filter (fn CStmt _ => true | _ => false) sub);
@@ -1594,7 +1632,7 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                 in
                   Lean_Progress.recording (fn () =>
                     debugging (fn () =>
-                    Lean_Blob.with_wexprs key (map ml_wexpr proofs) (fn () =>
+                    Lean_Blob.with_wexprs key proofs (fn () =>
                       paced heap limit (fn () =>
                         Code_Evaluation.dynamic_value_strict lthy3
                           \<^Const>\<open>accepted_seq_w for V \<open>at a\<close> \<open>slice W a m\<close> \<open>int s\<close> \<open>int e\<close>
@@ -2363,11 +2401,12 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
     val t_records = #elapsed (Timing.result start0);
     val proofs_tab =
       if not side_proofs then Symtab.empty
-      else Symtab.make (map_filter (fn CThm (c, _, _, v, _) => SOME (c, v) | _ => NONE) (candidates consts));
-    (*a proof is parsed when its side check needs it, in that check*)
+      else Symtab.make (map_filter (fn c as CThm (n, _, _, _, _) => SOME (n, c) | _ => NONE) (candidates consts));
+    (*a proof is parsed when its side check needs it, in that check, and goes to its wire term by
+      the numbers of its nodes in the file (ml_proof), not through its HOL term*)
     val ff =
       {verified = verified, add = ff_add, fail = ff_fail,
-       side = if side_proofs then SOME (Option.map Lazy.force o Symtab.lookup proofs_tab) else NONE};
+       side = if side_proofs then SOME (Option.mapPartial ml_proof o Symtab.lookup proofs_tab) else NONE};
     (*batches of the given size; a candidate that is larger than a batch by itself is left out*)
     val limit = Config.get lthy0 (if search then batch_size else plan_batch_size);
     val max = Config.get lthy0 max_size;

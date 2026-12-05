@@ -17,7 +17,7 @@ sig
     | RNat of int | RStr of string | RProj of term * int * rexp
   datatype kind =
       Axiom | Quot
-    | Def of term * hint | Thm of term lazy * rexp lazy | Opaq of term
+    | Def of term * hint | Thm of term lazy * (unit -> rexp) | Opaq of term
     | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
     | Ctor of {induct: string, nparams: int, nfields: int}
     | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
@@ -58,7 +58,7 @@ and rnode =
 
 datatype kind =
     Axiom | Quot
-  | Def of term * hint | Thm of term lazy * rexp lazy | Opaq of term
+  | Def of term * hint | Thm of term lazy * (unit -> rexp) | Opaq of term
   | Ind of {nparams: int, nindices: int, ctors: string list, is_rec: bool}
   | Ctor of {induct: string, nparams: int, nfields: int}
   | Rec of {nparams: int, nindices: int, nmotives: int, nminors: int, k: bool,
@@ -160,7 +160,9 @@ type module_file =
 
 (*the parsed expressions reachable from the given numbers, not going below those for which stop
   holds: the numbers, and a lookup of the parsed items*)
-fun reachable ({text, lines, items, ...}: module_file) stop roots =
+(*keep: the lines parsed for it stay in the table of the module file (not for a proof that is
+  only converted once: 300,000 parsed lines that nothing asks for again)*)
+fun reachable_gen keep ({text, lines, items, ...}: module_file) stop roots =
   let
     val known = Synchronized.value items
     fun item i tab =
@@ -183,10 +185,12 @@ fun reachable ({text, lines, items, ...}: module_file) stop roots =
             in go (expr_parts it @ rest) (Inttab.update (i, ()) seen) tab' end
     val (seen, tab) = go roots Inttab.empty Inttab.empty
     val _ =
-      if Inttab.is_empty tab then ()
+      if not keep orelse Inttab.is_empty tab then ()
       else Synchronized.change items (fn m => Inttab.fold (fn (i, it) => Inttab.update (i, it)) tab m)
     fun lookup i = (case Inttab.lookup tab i of SOME it => it | NONE => the (Inttab.lookup known i))
   in (seen, lookup) end
+
+fun reachable mf = reachable_gen true mf
 
 (*the names that the expressions reachable from the given numbers mention*)
 fun names_of mf roots =
@@ -245,10 +249,11 @@ fun expr_of (mf as {levels, exprs, ...}: module_file) root =
       end)
 
 (*the expression with the given number as the file has it, each node with its number: for a
-  proof, which is not built as a HOL term where it is only checked*)
+  proof, which is not built as a HOL term where it is only checked. Nothing of it is kept here:
+  it is made again where it is asked for again (a theorem has it as a function, Thm)*)
 fun rexpr_of (mf as {levels, ...}: module_file) root =
   let
-    val (seen, lookup) = reachable mf (K false) [root]
+    val (seen, lookup) = reachable_gen false mf (K false) [root]
     fun lev i = (case Inttab.lookup levels i of SOME l => l | NONE => error "Lean_Exec: level")
     fun lit n = (case mk_name n of _ $ l => l | t => raise TERM ("Lean_Exec: name", [t]))
     fun build (i, ()) tab =
@@ -363,7 +368,7 @@ fun read_module path =
                   | _ => bad "hint" item))) st
           | S [Sym "thm", n, ps, ty, Num v] =>
               add_const n ps ty (SOME v)
-                (Thm (Lazy.lazy (fn () => exp v), Lazy.lazy (fn () => rexpr_of mf v))) st
+                (Thm (Lazy.lazy (fn () => exp v), fn () => rexpr_of mf v)) st
           | S [Sym "opaque", n, ps, ty, Num v] => add_const n ps ty (SOME v) (Opaq (exp v)) st
           | S [Sym "ind", n, ps, ty, Num np, Num ni, cs, Num r] =>
               add_const n ps ty NONE
