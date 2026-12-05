@@ -135,6 +135,146 @@ lemma ok_ax_code [code]:
      s_const C c = None \<and> list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d ty))"
   by (auto simp: ok_ax_def set_tconsts_d list_all_iff split: prod.splits)
 
+section \<open>Other functions on terms as trees\<close>
+
+text \<open>
+  What else was defined on expressions and reached in code by turning a term back into one
+  (\<open>erase\<close>, found by looking through the generated code): the number of leading binders of a
+  value or a type and the head of a result type, which are asked for whenever a recorded body is
+  looked up or a constructor is recognised, and the checks of a structure's types. In code they
+  go down the binders of the representation of terms and leave the rest alone.
+\<close>
+primrec clams :: "cexpr \<Rightarrow> nat" where
+  "clams (XBVar i) = 0"
+| "clams (XFVar x) = 0"
+| "clams (XSort l) = 0"
+| "clams (XConst n us) = 0"
+| "clams (XApp i f a) = 0"
+| "clams (XLam i A b) = Suc (clams b)"
+| "clams (XPi i A b) = 0"
+| "clams (XLet i A v b nd) = 0"
+| "clams (XLit l) = 0"
+| "clams (XProj i S k e) = 0"
+
+lemma clams_erase: "elams (erase c) = clams c"
+  by (induction c) simp_all
+
+lemma tlams_code [code]: "tlams t = clams (ctm t)"
+  by (simp add: tlams.rep_eq clams_erase[symmetric])
+
+primrec carity :: "cexpr \<Rightarrow> nat" where
+  "carity (XBVar i) = 0"
+| "carity (XFVar x) = 0"
+| "carity (XSort l) = 0"
+| "carity (XConst n us) = 0"
+| "carity (XApp i f a) = 0"
+| "carity (XLam i A b) = 0"
+| "carity (XPi i A b) = Suc (carity b)"
+| "carity (XLet i A v b nd) = 0"
+| "carity (XLit l) = 0"
+| "carity (XProj i S k e) = 0"
+
+lemma carity_erase: "arity (erase c) = carity c"
+  by (induction c) simp_all
+
+lemma tarity_code [code]: "tarity t = carity (ctm t)"
+  by (simp add: tarity.rep_eq carity_erase[symmetric])
+
+primrec cres_head :: "cexpr \<Rightarrow> name option" where
+  "cres_head (XBVar i) = None"
+| "cres_head (XFVar x) = None"
+| "cres_head (XSort l) = None"
+| "cres_head (XConst n us) = Some n"
+| "cres_head (XApp i f a) = cres_head f"
+| "cres_head (XLam i A b) = None"
+| "cres_head (XPi i A b) = cres_head b"
+| "cres_head (XLet i A v b nd) = None"
+| "cres_head (XLit l) = None"
+| "cres_head (XProj i S k e) = None"
+
+lemma cres_head_erase: "eres_head (erase c) = cres_head c"
+  by (induction c) simp_all
+
+lemma tres_head_code [code]: "tres_head t = cres_head (ctm t)"
+  by (simp add: tres_head.rep_eq cres_head_erase[symmetric])
+
+text \<open>What is left of a type after its first binders: only that is turned into an expression.\<close>
+primrec cskip :: "cexpr \<Rightarrow> nat \<Rightarrow> cexpr" where
+  "cskip (XBVar i) n = XBVar i"
+| "cskip (XFVar x) n = XFVar x"
+| "cskip (XSort l) n = XSort l"
+| "cskip (XConst c us) n = XConst c us"
+| "cskip (XApp i f a) n = XApp i f a"
+| "cskip (XLam i A b) n = XLam i A b"
+| "cskip (XPi i A b) n = (if n = 0 then XPi i A b else cskip b (n - 1))"
+| "cskip (XLet i A v b nd) n = XLet i A v b nd"
+| "cskip (XLit l) n = XLit l"
+| "cskip (XProj i S k e) n = XProj i S k e"
+
+lemma cskip_erase: "erase (cskip c n) = skip (erase c) n"
+  by (induction c arbitrary: n) (case_tac [!] n, simp_all)
+
+lemma tskip_code [code]: "tskip t n = erase (cskip (ctm t) n)"
+  by (simp add: tskip.rep_eq cskip_erase)
+
+definition ctele_eq :: "nat \<Rightarrow> cexpr \<Rightarrow> cexpr \<Rightarrow> bool" where
+  "ctele_eq n a b = tele_eq n (erase a) (erase b)"
+
+lemma ctele_eq_code [code]:
+  "ctele_eq n a b = (if n = 0 then True else
+     case a of XPi i A B \<Rightarrow> (case b of XPi i' A' B' \<Rightarrow> erase A = erase A' \<and> ctele_eq (n - 1) B B' | _ \<Rightarrow> False)
+     | _ \<Rightarrow> False)"
+  by (cases n; cases a; cases b) (simp_all add: ctele_eq_def)
+
+lemma ttele_eq_code [code]: "ttele_eq n a b = ctele_eq n (ctm a) (ctm b)"
+  by (simp add: ttele_eq.rep_eq ctele_eq_def)
+
+definition cgood :: "senv \<Rightarrow> name list \<Rightarrow> cexpr \<Rightarrow> bool" where
+  "cgood C ps c = good C ps (erase c)"
+
+lemma cgood_code [code]:
+  "cgood C ps c = (list_all (\<lambda>x. s_const C x \<noteq> None) (cconsts_m SMemo_Tab c) \<and>
+     list_all (\<lambda>p. p \<in> list.set ps) (cparams_m SMemo_Tab c) \<and> cnofv_m SMemo_Tab c)"
+  by (simp add: cgood_def good_def list_all_iff cconsts_m_def cparams_m_def cnofv_m_def
+    set_cconsts set_cparams)
+
+definition ctele_good :: "senv \<Rightarrow> name list \<Rightarrow> cexpr \<Rightarrow> nat \<Rightarrow> bool" where
+  "ctele_good C ps c n = tele_all (good C ps) (erase c) n"
+
+lemma ctele_good_code [code]:
+  "ctele_good C ps c n = (if n = 0 then True else
+     case c of XPi i A B \<Rightarrow> cgood C ps A \<and> ctele_good C ps B (n - 1) | _ \<Rightarrow> True)"
+  by (cases n; cases c) (simp_all add: ctele_good_def cgood_def)
+
+lemma list_all_tconsts_d: "list_all P (tconsts t) = list_all P (tconsts_d t)"
+  by (simp add: list_all_iff set_tconsts_d)
+
+lemma ttele_good_c: "ttele_all (good C ps) t n = ctele_good C ps (ctm t) n"
+  by (simp add: ttele_all.rep_eq ctele_good_def)
+
+lemma ok_struct_code [code]:
+  "ok_struct C d = (case d of (S, ctor, ps, tyS, cty, np, nf) \<Rightarrow>
+     S \<noteq> ctor \<and> s_const C S = None \<and> s_const C ctor = None \<and>
+     np + nf \<le> carity (ctm cty) \<and> ctele_good C ps (ctm cty) (np + nf) \<and>
+     list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d tyS) \<and>
+     list_all (\<lambda>x. s_const C x \<noteq> None \<or> x = S) (tconsts_d cty) \<and>
+     ctele_eq np (ctm tyS) (ctm cty) \<and>
+     tskip cty (np + nf) = mkApps (Const S (map level.Param ps)) (map BVar (rev [nf..<nf + np])) \<and>
+     (case tskip tyS np of
+        Sort l \<Rightarrow> (nf = 0 \<or> equivL_dec (level.Max (level.Succ level.Zero) l) l) \<and>
+          tele_ok C l nf (np + nf) cnil cty
+      | _ \<Rightarrow> False))"
+  by (simp only: ok_struct_def list_all_tconsts_d ttele_good_c tarity_code ttele_eq_code)
+
+lemma ok_lit_code [code]:
+  "ok_lit C D = (case s_defn C D of
+      Some (ps, v, h) \<Rightarrow> (case lit_data v of
+          Some (xs, As, t) \<Rightarrow>
+            list_all (\<lambda>u. list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d u)) (t # As) \<and> s_lit_ok C v
+        | None \<Rightarrow> False)
+    | None \<Rightarrow> False)"
+  by (simp only: ok_lit_def list_all_tconsts_d cong: option.case_cong)
+
 section \<open>A theorem, checked\<close>
 
 text \<open>The statement is a proposition.\<close>
