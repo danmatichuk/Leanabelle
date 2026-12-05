@@ -20,39 +20,41 @@ text \<open>
   are defined on expressions as trees, with a list entry for every occurrence. A term from Lean
   is a graph with shared subterms: the proof of \<open>CommAlgCat.instMonoidalCategory._proof_18\<close> has
   5113 nodes, which are 10^9 as a tree, and looking through it as a tree filled the heap before
-  the checker was asked anything. In code the names are collected without repetitions over the
-  representation of terms (\<open>cexpr\<close>), through a table, each subterm once, as terms from outside
-  are converted (\<open>cexpr_of_w_m\<close>); the checks depend only on which names occur.
+  the checker was asked anything. In code what is asked of the names (that the constants are
+  declared, that the parameters are the declaration's) is decided over the representation of
+  terms (\<open>cexpr\<close>) through a table, each subterm once, as terms from outside are converted
+  (\<open>cexpr_of_w_m\<close>): a truth value for a subterm, not its names (a list of them without repetitions
+  for every subterm took minutes for a proof of 360000 nodes with some hundred constants). The
+  table is that of one question: it is made where the question is asked of a term.
 \<close>
-primrec cconsts :: "cexpr \<Rightarrow> name list" where
-  "cconsts (XBVar i) = []"
-| "cconsts (XFVar x) = []"
-| "cconsts (XSort l) = []"
-| "cconsts (XConst n us) = [n]"
-| "cconsts (XApp i f a) = remdups (cconsts f @ cconsts a)"
-| "cconsts (XLam i A b) = remdups (cconsts A @ cconsts b)"
-| "cconsts (XPi i A b) = remdups (cconsts A @ cconsts b)"
-| "cconsts (XLet i A v b nd) = remdups (cconsts A @ cconsts v @ cconsts b)"
-| "cconsts (XLit l) = []"
-| "cconsts (XProj i S k e) = cconsts e"
+definition cconsts_all_m :: "(cexpr, bool) smemo_tab \<Rightarrow> (name \<Rightarrow> bool) \<Rightarrow> cexpr \<Rightarrow> bool" where
+  "cconsts_all_m T P c = list_all P (econsts (erase c))"
 
-lemma set_cconsts: "list.set (cconsts c) = list.set (econsts (erase c))"
-  by (induction c) auto
+lemma cconsts_all_m_code [code]:
+  "cconsts_all_m T P c = smemo T (chash c) (\<lambda>c. case c of
+      XConst n us \<Rightarrow> P n
+    | XApp i f a \<Rightarrow> cconsts_all_m T P f \<and> cconsts_all_m T P a
+    | XLam i A b \<Rightarrow> cconsts_all_m T P A \<and> cconsts_all_m T P b
+    | XPi i A b \<Rightarrow> cconsts_all_m T P A \<and> cconsts_all_m T P b
+    | XLet i A v b nd \<Rightarrow> cconsts_all_m T P A \<and> cconsts_all_m T P v \<and> cconsts_all_m T P b
+    | XProj i S k e \<Rightarrow> cconsts_all_m T P e
+    | _ \<Rightarrow> True) c"
+  by (cases c) (simp_all add: smemo_def cconsts_all_m_def)
 
-primrec cparams :: "cexpr \<Rightarrow> name list" where
-  "cparams (XBVar i) = []"
-| "cparams (XFVar x) = []"
-| "cparams (XSort l) = remdups (lparams l)"
-| "cparams (XConst n us) = remdups (concat (map lparams us))"
-| "cparams (XApp i f a) = remdups (cparams f @ cparams a)"
-| "cparams (XLam i A b) = remdups (cparams A @ cparams b)"
-| "cparams (XPi i A b) = remdups (cparams A @ cparams b)"
-| "cparams (XLet i A v b nd) = remdups (cparams A @ cparams v @ cparams b)"
-| "cparams (XLit l) = []"
-| "cparams (XProj i S k e) = cparams e"
+definition cparams_all_m :: "(cexpr, bool) smemo_tab \<Rightarrow> (name \<Rightarrow> bool) \<Rightarrow> cexpr \<Rightarrow> bool" where
+  "cparams_all_m T P c = list_all P (eparams (erase c))"
 
-lemma set_cparams: "list.set (cparams c) = list.set (eparams (erase c))"
-  by (induction c) auto
+lemma cparams_all_m_code [code]:
+  "cparams_all_m T P c = smemo T (chash c) (\<lambda>c. case c of
+      XSort l \<Rightarrow> list_all P (lparams l)
+    | XConst n us \<Rightarrow> list_all P (concat (map lparams us))
+    | XApp i f a \<Rightarrow> cparams_all_m T P f \<and> cparams_all_m T P a
+    | XLam i A b \<Rightarrow> cparams_all_m T P A \<and> cparams_all_m T P b
+    | XPi i A b \<Rightarrow> cparams_all_m T P A \<and> cparams_all_m T P b
+    | XLet i A v b nd \<Rightarrow> cparams_all_m T P A \<and> cparams_all_m T P v \<and> cparams_all_m T P b
+    | XProj i S k e \<Rightarrow> cparams_all_m T P e
+    | _ \<Rightarrow> True) c"
+  by (cases c) (simp_all add: smemo_def cparams_all_m_def)
 
 lemma cnofv_erase: "nofv (erase c) = (case c of
       XFVar x \<Rightarrow> False
@@ -63,36 +65,6 @@ lemma cnofv_erase: "nofv (erase c) = (case c of
     | XProj i S k e \<Rightarrow> nofv (erase e)
     | _ \<Rightarrow> True)"
   by (cases c) simp_all
-
-text \<open>In code, through a table: a subterm that was seen is not looked through again.\<close>
-definition cconsts_m :: "(cexpr, name list) smemo_tab \<Rightarrow> cexpr \<Rightarrow> name list" where
-  "cconsts_m T c = cconsts c"
-
-lemma cconsts_m_code [code]:
-  "cconsts_m T c = smemo T (chash c) (\<lambda>c. case c of
-      XConst n us \<Rightarrow> [n]
-    | XApp i f a \<Rightarrow> remdups (cconsts_m T f @ cconsts_m T a)
-    | XLam i A b \<Rightarrow> remdups (cconsts_m T A @ cconsts_m T b)
-    | XPi i A b \<Rightarrow> remdups (cconsts_m T A @ cconsts_m T b)
-    | XLet i A v b nd \<Rightarrow> remdups (cconsts_m T A @ cconsts_m T v @ cconsts_m T b)
-    | XProj i S k e \<Rightarrow> cconsts_m T e
-    | _ \<Rightarrow> []) c"
-  by (cases c) (simp_all add: smemo_def cconsts_m_def)
-
-definition cparams_m :: "(cexpr, name list) smemo_tab \<Rightarrow> cexpr \<Rightarrow> name list" where
-  "cparams_m T c = cparams c"
-
-lemma cparams_m_code [code]:
-  "cparams_m T c = smemo T (chash c) (\<lambda>c. case c of
-      XSort l \<Rightarrow> remdups (lparams l)
-    | XConst n us \<Rightarrow> remdups (concat (map lparams us))
-    | XApp i f a \<Rightarrow> remdups (cparams_m T f @ cparams_m T a)
-    | XLam i A b \<Rightarrow> remdups (cparams_m T A @ cparams_m T b)
-    | XPi i A b \<Rightarrow> remdups (cparams_m T A @ cparams_m T b)
-    | XLet i A v b nd \<Rightarrow> remdups (cparams_m T A @ cparams_m T v @ cparams_m T b)
-    | XProj i S k e \<Rightarrow> cparams_m T e
-    | _ \<Rightarrow> []) c"
-  by (cases c) (simp_all add: smemo_def cparams_m_def)
 
 definition cnofv_m :: "(cexpr, bool) smemo_tab \<Rightarrow> cexpr \<Rightarrow> bool" where
   "cnofv_m T c = nofv (erase c)"
@@ -108,14 +80,17 @@ lemma cnofv_m_code [code]:
     | _ \<Rightarrow> True) c"
   unfolding smemo_def cnofv_m_def by (rule cnofv_erase)
 
-definition tconsts_d :: "tm \<Rightarrow> name list" where "tconsts_d t = cconsts_m SMemo_Tab (ctm t)"
-definition tparams_d :: "tm \<Rightarrow> name list" where "tparams_d t = cparams_m SMemo_Tab (ctm t)"
+definition tconsts_all :: "(name \<Rightarrow> bool) \<Rightarrow> tm \<Rightarrow> bool" where
+  "tconsts_all P t = list_all P (tconsts t)"
 
-lemma set_tconsts_d: "list.set (tconsts_d t) = list.set (tconsts t)"
-  by (simp add: tconsts_d_def cconsts_m_def set_cconsts tconsts.rep_eq)
+definition tparams_all :: "(name \<Rightarrow> bool) \<Rightarrow> tm \<Rightarrow> bool" where
+  "tparams_all P t = list_all P (tparams t)"
 
-lemma set_tparams_d: "list.set (tparams_d t) = list.set (tparams t)"
-  by (simp add: tparams_d_def cparams_m_def set_cparams tparams.rep_eq)
+lemma tconsts_all_code [code]: "tconsts_all P t = cconsts_all_m SMemo_Tab P (ctm t)"
+  by (simp add: tconsts_all_def cconsts_all_m_def tconsts.rep_eq)
+
+lemma tparams_all_code [code]: "tparams_all P t = cparams_all_m SMemo_Tab P (ctm t)"
+  by (simp add: tparams_all_def cparams_all_m_def tparams.rep_eq)
 
 lemma tnofv_code [code]: "tnofv t = cnofv_m SMemo_Tab (ctm t)"
   by (simp add: cnofv_m_def tnofv.rep_eq)
@@ -123,17 +98,17 @@ lemma tnofv_code [code]: "tnofv t = cnofv_m SMemo_Tab (ctm t)"
 lemma ok1_code [code]:
   "ok1 C d = (case d of (c, ps, ty, v, h) \<Rightarrow>
      s_const C c = None \<and>
-     list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d v) \<and>
-     list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d ty) \<and>
-     list_all (\<lambda>p. p \<in> list.set ps) (tparams_d v) \<and>
-     list_all (\<lambda>p. p \<in> list.set ps) (tparams_d ty) \<and>
+     tconsts_all (\<lambda>x. s_const C x \<noteq> None) v \<and>
+     tconsts_all (\<lambda>x. s_const C x \<noteq> None) ty \<and>
+     tparams_all (\<lambda>p. p \<in> list.set ps) v \<and>
+     tparams_all (\<lambda>p. p \<in> list.set ps) ty \<and>
      tnofv v \<and> tnofv ty \<and> s_value_ok C v ty)"
-  by (auto simp: ok1_def set_tconsts_d set_tparams_d list_all_iff split: prod.splits)
+  by (auto simp: ok1_def tconsts_all_def tparams_all_def split: prod.splits)
 
 lemma ok_ax_code [code]:
   "ok_ax C d = (case d of (c, ps, ty) \<Rightarrow>
-     s_const C c = None \<and> list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d ty))"
-  by (auto simp: ok_ax_def set_tconsts_d list_all_iff split: prod.splits)
+     s_const C c = None \<and> tconsts_all (\<lambda>x. s_const C x \<noteq> None) ty)"
+  by (auto simp: ok_ax_def tconsts_all_def split: prod.splits)
 
 section \<open>Other functions on terms as trees\<close>
 
@@ -233,10 +208,9 @@ definition cgood :: "senv \<Rightarrow> name list \<Rightarrow> cexpr \<Rightarr
   "cgood C ps c = good C ps (erase c)"
 
 lemma cgood_code [code]:
-  "cgood C ps c = (list_all (\<lambda>x. s_const C x \<noteq> None) (cconsts_m SMemo_Tab c) \<and>
-     list_all (\<lambda>p. p \<in> list.set ps) (cparams_m SMemo_Tab c) \<and> cnofv_m SMemo_Tab c)"
-  by (simp add: cgood_def good_def list_all_iff cconsts_m_def cparams_m_def cnofv_m_def
-    set_cconsts set_cparams)
+  "cgood C ps c = (cconsts_all_m SMemo_Tab (\<lambda>x. s_const C x \<noteq> None) c \<and>
+     cparams_all_m SMemo_Tab (\<lambda>p. p \<in> list.set ps) c \<and> cnofv_m SMemo_Tab c)"
+  by (simp add: cgood_def good_def cconsts_all_m_def cparams_all_m_def cnofv_m_def)
 
 definition ctele_good :: "senv \<Rightarrow> name list \<Rightarrow> cexpr \<Rightarrow> nat \<Rightarrow> bool" where
   "ctele_good C ps c n = tele_all (good C ps) (erase c) n"
@@ -246,8 +220,8 @@ lemma ctele_good_code [code]:
      case c of XPi i A B \<Rightarrow> cgood C ps A \<and> ctele_good C ps B (n - 1) | _ \<Rightarrow> True)"
   by (cases n; cases c) (simp_all add: ctele_good_def cgood_def)
 
-lemma list_all_tconsts_d: "list_all P (tconsts t) = list_all P (tconsts_d t)"
-  by (simp add: list_all_iff set_tconsts_d)
+lemma list_all_tconsts: "list_all P (tconsts t) = tconsts_all P t"
+  by (simp add: tconsts_all_def)
 
 lemma ttele_good_c: "ttele_all (good C ps) t n = ctele_good C ps (ctm t) n"
   by (simp add: ttele_all.rep_eq ctele_good_def)
@@ -256,24 +230,24 @@ lemma ok_struct_code [code]:
   "ok_struct C d = (case d of (S, ctor, ps, tyS, cty, np, nf) \<Rightarrow>
      S \<noteq> ctor \<and> s_const C S = None \<and> s_const C ctor = None \<and>
      np + nf \<le> carity (ctm cty) \<and> ctele_good C ps (ctm cty) (np + nf) \<and>
-     list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d tyS) \<and>
-     list_all (\<lambda>x. s_const C x \<noteq> None \<or> x = S) (tconsts_d cty) \<and>
+     tconsts_all (\<lambda>x. s_const C x \<noteq> None) tyS \<and>
+     tconsts_all (\<lambda>x. s_const C x \<noteq> None \<or> x = S) cty \<and>
      ctele_eq np (ctm tyS) (ctm cty) \<and>
      tskip cty (np + nf) = mkApps (Const S (map level.Param ps)) (map BVar (rev [nf..<nf + np])) \<and>
      (case tskip tyS np of
         Sort l \<Rightarrow> (nf = 0 \<or> equivL_dec (level.Max (level.Succ level.Zero) l) l) \<and>
           tele_ok C l nf (np + nf) cnil cty
       | _ \<Rightarrow> False))"
-  by (simp only: ok_struct_def list_all_tconsts_d ttele_good_c tarity_code ttele_eq_code)
+  by (simp only: ok_struct_def list_all_tconsts ttele_good_c tarity_code ttele_eq_code)
 
 lemma ok_lit_code [code]:
   "ok_lit C D = (case s_defn C D of
       Some (ps, v, h) \<Rightarrow> (case lit_data v of
           Some (xs, As, t) \<Rightarrow>
-            list_all (\<lambda>u. list_all (\<lambda>x. s_const C x \<noteq> None) (tconsts_d u)) (t # As) \<and> s_lit_ok C v
+            list_all (\<lambda>u. tconsts_all (\<lambda>x. s_const C x \<noteq> None) u) (t # As) \<and> s_lit_ok C v
         | None \<Rightarrow> False)
     | None \<Rightarrow> False)"
-  by (simp only: ok_lit_def list_all_tconsts_d cong: option.case_cong)
+  by (simp only: ok_lit_def list_all_tconsts cong: option.case_cong)
 
 section \<open>A theorem, checked\<close>
 

@@ -964,7 +964,7 @@ struct
         (asked true;
          #ncomp st := ! (#ncomp st) + 1;
          #ring st := (length (! (#stack st)), Time.zeroTime, no, fn n => "FOUND " ^ desc n) :: ! (#ring st);
-         if length (! (#ring st)) > 2 * ring_max then #ring st := take ring_max (! (#ring st)) else ()));
+         if ! (#ncomp st) mod ring_max = 0 then #ring st := take ring_max (! (#ring st)) else ()));
   fun kind d = "request " ^ (case space_explode " " d of k :: _ => k | [] => "");
   fun within desc failed f0 =
     (case Thread_Data.get var of
@@ -987,7 +987,8 @@ struct
           val _ = #ncomp state := ! (#ncomp state) + 1;
           val ring = #ring state;
           val _ = ring := (length st, dt, failed v, desc) :: ! ring;
-          val _ = if length (! ring) > 2 * ring_max then ring := take ring_max (! ring) else ();
+          val _ =
+            if ! (#ncomp state) mod ring_max = 0 then ring := take ring_max (! ring) else ();
           val _ =
             if dt >= ! slow_time andalso not (! mine) andalso ! (#nleaf state) < 3
               andalso sub < ring_max
