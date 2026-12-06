@@ -1678,7 +1678,9 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                   if null bad then ()
                   else (log lthy3 ("  does not check (on the side): " ^ commas bad); log_flush ())
                 end);
-              log lthy3 ("  on the side, done in " ^ elapsed side_start ^ ": " ^ what ^ heap ())
+              (log lthy3 ("  on the side, done in " ^ elapsed side_start ^ ": " ^ what ^ heap () ^
+                 " (" ^ string_of_int (length (filter I flags)) ^ " of " ^ string_of_int (length flags) ^ " check)");
+               log_flush ())
             end
         end;
       val side_thms =

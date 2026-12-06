@@ -156,7 +156,7 @@ elab_rules : command
     let replMods : List (Option ModuleIdx) := (repl.foldl (init := []) fun acc _ v =>
       v.getUsedConstants.toList.map env0.getModuleIdxFor? ++ acc).eraseDups
     let extra := Modules.replClosure env0 repl
-      (fun c => replMods.contains (env0.getModuleIdxFor? c) && (env0.getModuleIdxFor? c).isSome) roots0
+      (fun c => replMods.contains (env0.getModuleIdxFor? c)) roots0
     let roots := roots0 ++ extra.toList.filter (!roots0.contains ·)
     -- and those of the inductive types of the cone outside the chain (a library on top of Init,
     -- such as Mathlib), module by module in the order of the imports
