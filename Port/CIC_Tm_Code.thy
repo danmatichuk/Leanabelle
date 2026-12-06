@@ -221,12 +221,7 @@ lemma cmfv_cache [simp]: "cmfv (cache e) = mfv e"
 lemma clbr_cache [simp]: "clbr (cache e) = lbr e"
   by (induction e) (simp_all add: xcons_defs)
 
-text \<open>
-  Equality of representations is ML's structural equality, which takes a term to be equal to
-  itself at once: equal terms are often the same object (a subterm shared by the conversion or
-  left as it is by substitution), and the walk over them is then saved.
-\<close>
-code_printing constant "HOL.equal :: cexpr \<Rightarrow> cexpr \<Rightarrow> bool" \<rightharpoonup> (SML) infixl 6 "="
+text \<open>Equality of representations has its code below (\<open>ceq_m\<close>), once the tables are there.\<close>
 
 section \<open>Terms and bodies represented so\<close>
 
@@ -691,6 +686,18 @@ text \<open>
 \<close>
 datatype ('a, 'v) ptab = PTab
 
+text \<open>Where the code below reports the nodes that a substitution built (set by \<open>Lean_Debug\<close>).\<close>
+ML \<open>
+structure Lean_Built =
+struct
+  val hook = Unsynchronized.ref (fn (_: string) => fn (_: int) => ());
+  (*how to empty the tables that outlast an evaluation (PMemo.memo_eq); the loader does at the
+    end of a module (clear), so that a saved heap has none of their entries*)
+  val clears = Synchronized.var "Lean_Built.clears" ([]: (unit -> unit) list);
+  fun clear () = List.app (fn f => f ()) (Synchronized.value clears);
+end;
+\<close>
+
 definition pmemo :: "('a, 'v) ptab \<Rightarrow> integer \<Rightarrow> integer \<Rightarrow> 'a \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
   "pmemo T h k c f = f ()"
 
@@ -700,20 +707,25 @@ structure PMemo =
 struct
   (*one-element arrays as mutable cells: the buckets of (hash, depth, node, value), and the
     number of entries*)
-  type ('a, 'v) tab = {arr: (IntInf.int * IntInf.int * 'a * 'v) list array array, count: int array};
-  fun new () : ('a, 'v) tab = {arr = Array.array (1, Array.array (64, [])), count = Array.array (1, 0)};
+  type ('a, 'v) tab =
+    {arr: (IntInf.int * IntInf.int * 'a * 'v) list array array, count: int array, ticks: int array};
+  (*a table starts with few buckets: one is made for every comparison of terms that are not the
+    same object, and most of these need none or few*)
+  fun new () : ('a, 'v) tab =
+    {arr = Array.array (1, Array.array (2, [])), count = Array.array (1, 0), ticks = Array.array (1, 0)};
   fun slot n h k = IntInf.toInt (IntInf.mod (h * 31 + k, IntInf.fromInt n));
   (*A bucket keeps its newest entries only, and only those are looked at: copies of one subterm
     that are distinct objects have the same hash and would fill one bucket, to be scanned by
     pointer at every lookup (Mathlib's instance terms have many). The table only saves work, so
     a node that is not found is simply done again.*)
   val bucket_max = 8;
-  fun memo ({arr, count}: ('a, 'v) tab) (h: IntInf.int) (k: IntInf.int) (c: 'a) (f: unit -> 'v) : 'v =
+  fun memo_gen (same: 'a * 'a -> bool) ({arr, count, ...}: ('a, 'v) tab) (h: IntInf.int) (k: IntInf.int)
+      (c: 'a) (f: unit -> 'v) : 'v =
     let
       fun find _ [] = NONE
         | find 0 _ = NONE
         | find j ((h', k', c', v) :: rest) =
-            if h' = h andalso k' = k andalso PolyML.pointerEq (c', c) then SOME v
+            if h' = h andalso k' = k andalso same (c', c) then SOME v
             else find (j - 1) rest;
       val a = Array.sub (arr, 0);
     in
@@ -741,6 +753,38 @@ struct
             Array.update (count, 0, n + 1); v
           end)
     end;
+  fun memo tab = memo_gen PolyML.pointerEq tab;
+  (*for Lean_Debug: f () made the entries of the table, which are the nodes that it built anew;
+    they are reported under the label*)
+  fun built (l: string) ({count, ...}: ('a, 'v) tab) (f: unit -> 'w) : 'w =
+    let val v = f () in (! Lean_Built.hook) l (Array.sub (count, 0)); v end;
+  (*A table that is not made for one call but kept (the instances at universe levels, linst_tab):
+    for a node by pointer with something that is compared by equality. It is emptied past
+    keep_max entries, and by the loader (Lean_Built.clear), with which its first use registers
+    it. Several evaluations may use it at once: an entry is a tuple that is never changed, and a
+    bucket or the table is replaced by one assignment, so that at worst an entry is lost.*)
+  val keep_max = 100000;
+  fun clear ({arr, count, ...}: ('a, 'v) tab) =
+    (Array.update (arr, 0, Array.array (64, [])); Array.update (count, 0, 0));
+  fun memo_eq (tab as {count, ticks, ...}: ('a * ''u, 'v) tab) (h: IntInf.int) (c: 'a) (u: ''u)
+      (f: unit -> 'v) : 'v =
+    (if Array.sub (ticks, 0) = 0 then
+       (Array.update (ticks, 0, 1);
+        Synchronized.change Lean_Built.clears (cons (fn () => clear tab)))
+     else ();
+     if Array.sub (count, 0) > keep_max then clear tab else ();
+     memo_gen (fn ((c', u'), (c, u)) => PolyML.pointerEq (c', c) andalso u' = u) tab h 0 (c, u) f);
+  (*for a pair of nodes, each by pointer*)
+  fun memo2 (tab: ('a * 'a, 'v) tab) (h: IntInf.int) (a: 'a) (b: 'a) (f: unit -> 'v) : 'v =
+    memo_gen (fn ((a', b'), (a, b)) => PolyML.pointerEq (a', a) andalso PolyML.pointerEq (b', b))
+      tab h 0 (a, b) f;
+  (*the first of two ways to the same value for the first uses of a table, the second after that:
+    a walk that turns out long goes on with the table*)
+  val plain_max = 20000;
+  fun choose ({ticks, ...}: ('a, 'v) tab) (f: unit -> 'w) (g: unit -> 'w) : 'w =
+    let val n = Array.sub (ticks, 0) in
+      if n < plain_max then (Array.update (ticks, 0, n + 1); f ()) else g ()
+    end;
 end;
 \<close>
 | type_constructor ptab \<rightharpoonup> (SML) "(_, _) PMemo.tab"
@@ -762,12 +806,106 @@ fun cinst_m :: "(cexpr, cexpr) ptab \<Rightarrow> cexpr \<Rightarrow> cexpr \<Ri
         pmemo T (ci_hash ci) (integer_of_nat k) c (\<lambda>_. xProj S i (cinst_m T e a k)))
     | _ \<Rightarrow> c)"
 
+section \<open>Equality that follows the sharing\<close>
+
+text \<open>
+  Equality of representations was ML's structural equality, which takes a term to be equal to
+  itself at once. But equal terms need not be the same object: two requests instantiate the same
+  body, each with a table of its own, and get two copies. Each copy shares its subterms, and
+  structural equality walks two such copies as trees, a shared pair of subterms once for every
+  path to it. The cache of the requests compares its keys so at every lookup that finds its
+  request, and for the proofs with much sharing nearly all of the time went there
+  (\<open>CategoryTheory.Limits.colimitLimitToLimitColimit_surjective\<close>: 119 of 150 seconds).
+
+  Here a comparison remembers the pairs of compound nodes that it found equal or not (by their
+  pointers, in a table made for it), so that a pair is compared once; a node is equal to itself
+  at once, and nodes with different data (the hash first) are different without a walk. In the
+  logic \<open>ceq_m T a b\<close> is \<open>a = b\<close>, \<open>pmemo2 T h a b f\<close> is \<open>f ()\<close>, and \<open>cptr_or a b f\<close> is
+  \<open>a = b \<or> f ()\<close>. The code of \<open>cptr_or\<close> asks whether \<open>a\<close> and \<open>b\<close> are the same object instead of
+  whether they are equal: that is the same value wherever \<open>f ()\<close> holds for equal terms that are
+  not the same object, as it does in its two uses here, where \<open>f ()\<close> is \<open>a = b\<close>.
+\<close>
+definition pmemo2 :: "('a \<times> 'a, 'v) ptab \<Rightarrow> integer \<Rightarrow> 'a \<Rightarrow> 'a \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
+  "pmemo2 T h a b f = f ()"
+
+definition cptr_or :: "cexpr \<Rightarrow> cexpr \<Rightarrow> (unit \<Rightarrow> bool) \<Rightarrow> bool" where
+  "cptr_or a b f \<longleftrightarrow> a = b \<or> f ()"
+
+text \<open>
+  Most comparisons are of small terms, or of terms that share little, and a lookup for every pair
+  of nodes costs more there than it saves (the proofs by evaluation of
+  \<open>New.Exchange.GridParameters\<close> took a quarter longer with it). So a comparison walks plainly
+  at first and looks pairs up only once it has seen many nodes: \<open>pchoose T f g\<close> is \<open>f ()\<close> in the
+  logic, and \<open>g ()\<close> in the code after the first uses of \<open>T\<close>, where it is used with two ways to
+  the same value.
+\<close>
+definition pchoose :: "('a, 'v) ptab \<Rightarrow> (unit \<Rightarrow> 'w) \<Rightarrow> (unit \<Rightarrow> 'w) \<Rightarrow> 'w" where
+  "pchoose T f g = f ()"
+
+code_printing
+  constant pmemo2 \<rightharpoonup> (SML) "PMemo.memo2"
+| constant pchoose \<rightharpoonup> (SML) "PMemo.choose"
+| constant cptr_or \<rightharpoonup> (SML) "(fn a => fn b => fn f => PolyML.pointerEq (a, b) orelse f ())"
+
+text \<open>What is kept at a node has no terms in it: ML's equality compares it as the logic does.\<close>
+code_printing constant "HOL.equal :: cinfo \<Rightarrow> cinfo \<Rightarrow> bool" \<rightharpoonup> (SML) infixl 6 "="
+
+definition ceq_m :: "(cexpr \<times> cexpr, bool) ptab \<Rightarrow> cexpr \<Rightarrow> cexpr \<Rightarrow> bool" where
+  "ceq_m T a b \<longleftrightarrow> a = b"
+
+lemma ceq_m_code [code]:
+  "ceq_m T a b = cptr_or a b (\<lambda>_. case a of
+      XBVar i \<Rightarrow> (case b of XBVar j \<Rightarrow> i = j | _ \<Rightarrow> False)
+    | XFVar x \<Rightarrow> (case b of XFVar y \<Rightarrow> x = y | _ \<Rightarrow> False)
+    | XSort l \<Rightarrow> (case b of XSort l' \<Rightarrow> l = l' | _ \<Rightarrow> False)
+    | XConst c us \<Rightarrow> (case b of XConst c' us' \<Rightarrow> c = c' \<and> us = us' | _ \<Rightarrow> False)
+    | XLit l \<Rightarrow> (case b of XLit l' \<Rightarrow> l = l' | _ \<Rightarrow> False)
+    | XApp i f x \<Rightarrow> (case b of
+          XApp j g y \<Rightarrow> i = j \<and>
+            pchoose T (\<lambda>_. ceq_m T f g \<and> ceq_m T x y)
+              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T f g \<and> ceq_m T x y))
+        | _ \<Rightarrow> False)
+    | XLam i A c \<Rightarrow> (case b of
+          XLam j B e \<Rightarrow> i = j \<and>
+            pchoose T (\<lambda>_. ceq_m T A B \<and> ceq_m T c e)
+              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T c e))
+        | _ \<Rightarrow> False)
+    | XPi i A c \<Rightarrow> (case b of
+          XPi j B e \<Rightarrow> i = j \<and>
+            pchoose T (\<lambda>_. ceq_m T A B \<and> ceq_m T c e)
+              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T c e))
+        | _ \<Rightarrow> False)
+    | XLet i A v c nd \<Rightarrow> (case b of
+          XLet j B w e nd' \<Rightarrow> i = j \<and> nd = nd' \<and>
+            pchoose T (\<lambda>_. ceq_m T A B \<and> ceq_m T v w \<and> ceq_m T c e)
+              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T v w \<and> ceq_m T c e))
+        | _ \<Rightarrow> False)
+    | XProj i S k e \<Rightarrow> (case b of
+          XProj j S' k' e' \<Rightarrow> i = j \<and> S = S' \<and> k = k' \<and> ceq_m T e e'
+        | _ \<Rightarrow> False))"
+  by (cases a; cases b) (auto simp: ceq_m_def cptr_or_def pmemo2_def pchoose_def)
+
+lemma equal_cexpr_code [code]: "HOL.equal a b = ceq_m PTab a b"
+  by (simp add: equal_eq ceq_m_def)
+
 lemma cinst_m_eq: "cinst_m T c a k = cinst c a k"
 proof (induction c arbitrary: k)
 qed (subst cinst_m.simps, simp add: pmemo_def)+
 
-lemma cinst_code [code]: "cinst c a k = cinst_m PTab c a k"
-  by (rule cinst_m_eq[symmetric])
+text \<open>
+  For \<open>Lean_Debug\<close>: \<open>pbuilt l T f\<close> is \<open>f ()\<close>; its code reports the nodes that \<open>f ()\<close> built (the
+  entries it made in \<open>T\<close>) under the label \<open>l\<close>. A variable for the bound variable is the
+  opening of a binder, a term for it a \<open>\<beta>\<close>-reduction.
+\<close>
+definition pbuilt :: "String.literal \<Rightarrow> ('a, 'v) ptab \<Rightarrow> (unit \<Rightarrow> 'w) \<Rightarrow> 'w" where
+  "pbuilt l T f = f ()"
+
+code_printing constant pbuilt \<rightharpoonup> (SML) "PMemo.built"
+
+lemma cinst_code [code]:
+  "cinst c a k = (let T = PTab in
+     pbuilt (case a of XFVar x \<Rightarrow> STR ''opening a binder'' | _ \<Rightarrow> STR ''beta'') T (\<lambda>_. cinst_m T c a k))"
+  unfolding pbuilt_def Let_def by (rule cinst_m_eq[symmetric])
 
 text \<open>
   The same for instantiating universe parameters (\<open>cinstL\<close>), which every unfolding of a
@@ -794,8 +932,37 @@ lemma cinstL_m_eq: "cinstL_m T ps us c = cinstL ps us c"
 proof (induction c)
 qed (subst cinstL_m.simps, simp add: pmemo_def)+
 
-lemma cinstL_code [code]: "cinstL ps us c = cinstL_m PTab ps us c"
-  by (rule cinstL_m_eq[symmetric])
+text \<open>
+  The type and the value of a constant are instantiated at the levels of every one of its uses:
+  measured on four proofs, two fifths to a half of all the nodes that substitutions built were
+  built so (25 to 53 million in 150 seconds), the same instances again and again, each a new
+  copy that nothing recognises as the one before. An instance is therefore kept, for the term as
+  an object and the levels (\<open>pmemoE\<close>, in the logic \<open>f ()\<close>; the table \<open>linst_tab\<close> is one for all
+  evaluations): the next use of the constant at these levels gets the same object.
+\<close>
+definition pmemoE :: "('a \<times> 'u, 'v) ptab \<Rightarrow> integer \<Rightarrow> 'a \<Rightarrow> 'u \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
+  "pmemoE T h c u f = f ()"
+
+code_printing constant pmemoE \<rightharpoonup> (SML) "PMemo.memo'_eq"
+
+definition linst_tab :: "(cexpr \<times> name list \<times> level list, cexpr) ptab" where
+  "linst_tab = PTab"
+
+definition cinstL_run :: "name list \<Rightarrow> level list \<Rightarrow> cexpr \<Rightarrow> cexpr" where
+  "cinstL_run ps us c = (let T = PTab in pbuilt STR ''level parameters'' T (\<lambda>_. cinstL_m T ps us c))"
+
+lemma cinstL_run_eq: "cinstL_run ps us c = cinstL ps us c"
+  unfolding cinstL_run_def pbuilt_def Let_def by (rule cinstL_m_eq)
+
+lemma cinstL_code [code]:
+  "cinstL ps us c = (case c of
+      XApp i f a \<Rightarrow> pmemoE linst_tab (ci_hash i) c (ps, us) (\<lambda>_. cinstL_run ps us c)
+    | XLam i A b \<Rightarrow> pmemoE linst_tab (ci_hash i) c (ps, us) (\<lambda>_. cinstL_run ps us c)
+    | XPi i A b \<Rightarrow> pmemoE linst_tab (ci_hash i) c (ps, us) (\<lambda>_. cinstL_run ps us c)
+    | XLet i A v b nd \<Rightarrow> pmemoE linst_tab (ci_hash i) c (ps, us) (\<lambda>_. cinstL_run ps us c)
+    | XProj i S k e \<Rightarrow> pmemoE linst_tab (ci_hash i) c (ps, us) (\<lambda>_. cinstL_run ps us c)
+    | _ \<Rightarrow> cinstL_run ps us c)"
+  by (cases c; simp only: cexpr.case pmemoE_def cinstL_run_eq)
 
 text \<open>
   The same for substituting for free variables (\<open>csubst\<close>), which a projection of a recorded
@@ -821,8 +988,9 @@ lemma csubst_m_eq: "csubst_m T s c = csubst s c"
 proof (induction c)
 qed (subst csubst_m.simps, simp add: pmemo_def)+
 
-lemma csubst_code [code]: "csubst s c = csubst_m PTab s c"
-  by (rule csubst_m_eq[symmetric])
+lemma csubst_code [code]:
+  "csubst s c = (let T = PTab in pbuilt STR ''substitution of variables'' T (\<lambda>_. csubst_m T s c))"
+  unfolding pbuilt_def Let_def by (rule csubst_m_eq[symmetric])
 
 fun cabs_m :: "(cexpr, cexpr) ptab \<Rightarrow> cexpr \<Rightarrow> fvarId \<Rightarrow> nat \<Rightarrow> cexpr" where
   "cabs_m T c x k = (case c of
@@ -843,8 +1011,9 @@ lemma cabs_m_eq: "cabs_m T c x k = cabs c x k"
 proof (induction c arbitrary: k)
 qed (subst cabs_m.simps, simp add: pmemo_def)+
 
-lemma cabs_code [code]: "cabs c x k = cabs_m PTab c x k"
-  by (rule cabs_m_eq[symmetric])
+lemma cabs_code [code]:
+  "cabs c x k = (let T = PTab in pbuilt STR ''closing a binder'' T (\<lambda>_. cabs_m T c x k))"
+  unfolding pbuilt_def Let_def by (rule cabs_m_eq[symmetric])
 
 section \<open>Restricting the context of a request\<close>
 

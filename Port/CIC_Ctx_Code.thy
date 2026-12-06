@@ -778,7 +778,7 @@ text \<open>
   anew by the restriction for every request: so every entry held its own copy of a context that
   most other entries share. Here the cache is in two levels (\<open>smemo2\<close>): the contexts, each once,
   and for each of them the requests in it, without their context (\<open>req_with cnil\<close>). In the
-  logic \<open>smemo2 T hc c hk k d bad f\<close> is \<open>f ()\<close>; \<open>d\<close> and \<open>bad\<close> are for \<open>Lean_Debug\<close>.
+  logic \<open>smemo2 T eqc hc c eqk hk k d bad f\<close> is \<open>f ()\<close>; \<open>d\<close> and \<open>bad\<close> are for \<open>Lean_Debug\<close>.
 \<close>
 datatype ('c, 'k, 'v) stab2 = STab2
 
@@ -864,9 +864,73 @@ definition req_text :: "req \<Rightarrow> integer \<Rightarrow> String.literal" 
 definition resp_failed :: "resp option \<Rightarrow> bool" where
   "resp_failed a = (case a of None \<Rightarrow> True | Some PFail \<Rightarrow> True | Some (PBool False) \<Rightarrow> True | _ \<Rightarrow> False)"
 
-definition smemo2 :: "('c, 'k, 'v) stab2 \<Rightarrow> integer \<Rightarrow> 'c \<Rightarrow> integer \<Rightarrow> 'k \<Rightarrow>
+definition smemo2 :: "('c, 'k, 'v) stab2 \<Rightarrow> ('c \<Rightarrow> 'c \<Rightarrow> bool) \<Rightarrow> integer \<Rightarrow> 'c \<Rightarrow>
+    ('k \<Rightarrow> 'k \<Rightarrow> bool) \<Rightarrow> integer \<Rightarrow> 'k \<Rightarrow>
     (integer \<Rightarrow> String.literal) \<Rightarrow> ('v \<Rightarrow> bool) \<Rightarrow> (unit \<Rightarrow> 'v) \<Rightarrow> 'v" where
-  "smemo2 T hc c hk k d bad f = f ()"
+  "smemo2 T eqc hc c eqk hk k d bad f = f ()"
+
+text \<open>
+  The contexts of the cache are compared by \<open>eqc\<close>, which must hold of equal contexts only (the
+  code takes a context to be equal to itself at once): \<open>ctx_same\<close>, the same bound and the same
+  type for every variable, the types compared by the equality that follows their sharing. ML's
+  structural equality on contexts walked the types of two equal contexts that are not the same
+  objects as trees (\<open>reflectionSum_mul_labelIdem\<close>: 140 of 150 seconds, once the requests were
+  compared by \<open>req_same\<close>).
+\<close>
+definition ctx_same :: "tctx \<Rightarrow> tctx \<Rightarrow> bool" where
+  "ctx_same \<Gamma> \<Delta> \<longleftrightarrow> cbound \<Gamma> = cbound \<Delta> \<and>
+     (\<forall>x\<in>Mapping.keys (cmap \<Gamma>). Mapping.lookup (cmap \<Gamma>) x = Mapping.lookup (cmap \<Delta>) x) \<and>
+     (\<forall>x\<in>Mapping.keys (cmap \<Delta>). x \<in> Mapping.keys (cmap \<Gamma>))"
+
+lemma ctx_same_eq: "ctx_same \<Gamma> \<Delta> \<longleftrightarrow> \<Gamma> = \<Delta>"
+proof
+  assume c: "ctx_same \<Gamma> \<Delta>"
+  have "cmap \<Gamma> = cmap \<Delta>"
+  proof (rule mapping_eqI)
+    fix x show "Mapping.lookup (cmap \<Gamma>) x = Mapping.lookup (cmap \<Delta>) x"
+    proof (cases "x \<in> Mapping.keys (cmap \<Gamma>)")
+      case True then show ?thesis using c by (simp add: ctx_same_def)
+    next
+      case False
+      then have "x \<notin> Mapping.keys (cmap \<Delta>)" using c by (auto simp: ctx_same_def)
+      with False show ?thesis by (simp add: keys_dom_lookup domIff)
+    qed
+  qed
+  with c show "\<Gamma> = \<Delta>" by (simp add: ctx_same_def tctx.expand)
+qed (simp add: ctx_same_def)
+
+lemma keys_cm_ty: "Mapping.keys (cm_ty m) = Mapping.keys m"
+  by (auto simp: keys_dom_lookup lookup_cm_ty domIff)
+
+lemma ctx_same_code [code]:
+  "ctx_same (ctx_of r) (ctx_of s) \<longleftrightarrow> (let m = cr_map (crep r); n = cr_map (crep s) in
+     cr_b (crep r) = cr_b (crep s) \<and>
+     (\<forall>x\<in>Mapping.keys m. map_option fst (Mapping.lookup m x) = map_option fst (Mapping.lookup n x)) \<and>
+     (\<forall>x\<in>Mapping.keys n. case Mapping.lookup m x of None \<Rightarrow> False | Some _ \<Rightarrow> True))"
+proof -
+  have k: "(case Mapping.lookup m x of None \<Rightarrow> False | Some _ \<Rightarrow> True) \<longleftrightarrow> x \<in> Mapping.keys m"
+    for m :: cmapc and x
+    by (auto simp: keys_dom_lookup split: option.splits)
+  show ?thesis
+    by (simp add: ctx_same_def ctx_of_def keys_cm_ty lookup_cm_ty Let_def k)
+qed
+
+text \<open>
+  The requests of the cache are compared by \<open>eqk\<close>, which must hold of equal keys only. They are
+  requests in the empty context (the context is the other key), so that their terms decide:
+  \<open>req_same\<close>, which compares the terms by the equality that follows their sharing (\<open>ceq_m\<close>). ML's
+  structural equality on requests walked two equal terms that are not the same object as trees.
+\<close>
+definition req_same :: "req \<Rightarrow> req \<Rightarrow> bool" where
+  "req_same r s = (case r of
+      RInfer _ e \<Rightarrow> (case s of RInfer _ e' \<Rightarrow> e = e' | _ \<Rightarrow> False)
+    | RSort _ e \<Rightarrow> (case s of RSort _ e' \<Rightarrow> e = e' | _ \<Rightarrow> False)
+    | RDefeq _ a b \<Rightarrow> (case s of RDefeq _ a' b' \<Rightarrow> a = a' \<and> b = b' | _ \<Rightarrow> False)
+    | RWhnf d _ e \<Rightarrow> (case s of RWhnf d' _ e' \<Rightarrow> d = d' \<and> e = e' | _ \<Rightarrow> False)
+    | RNat _ e \<Rightarrow> (case s of RNat _ e' \<Rightarrow> e = e' | _ \<Rightarrow> False))"
+
+lemma req_same_eq: "req_ctx r = req_ctx s \<Longrightarrow> req_same r s \<longleftrightarrow> r = s"
+  by (cases r; cases s) (auto simp: req_same_def)
 
 text \<open>
   \<open>Lean_Debug\<close>: for each declaration checked with debugging on, in a file of its own, why it does
@@ -906,11 +970,23 @@ struct
      ncomp: int Unsynchronized.ref, nleaf: int Unsynchronized.ref,
      slowtab: (int * Time.time) Symtab.table Unsynchronized.ref,
      res: int Symtab.table Unsynchronized.ref, res_depth: int Unsynchronized.ref,
-     res_seen: bool Unsynchronized.ref};
+     res_seen: bool Unsynchronized.ref,
+     (*nodes built by substitutions, by kind: calls, calls that built something, nodes*)
+     built: (int * int * int) Symtab.table Unsynchronized.ref,
+     (*requests found in the table, by kind and head (as counts for those computed)*)
+     hits: int Symtab.table Unsynchronized.ref};
   val var : state Thread_Data.var = Thread_Data.var ();
   (*the states of the threads with debugging on, for a snapshot from another thread*)
   val registry = Synchronized.var "Lean_Debug.registry" ([]: (Isabelle_Thread.T * state) list);
   fun active () = is_some (Thread_Data.get var);
+  (*a substitution of the kind l built n nodes (PMemo.built, CIC_Tm_Code)*)
+  fun built l n =
+    (case Thread_Data.get var of
+      NONE => ()
+    | SOME (st: state) =>
+        #built st := Symtab.map_default (l, (0, 0, 0))
+          (fn (c, d, m) => (c + 1, if n > 0 then d + 1 else d, m + n)) (! (#built st)));
+  val _ = Lean_Built.hook := built;
   val max_fails = 300;
   (*requests that took at least this long are kept, the first max_slow of them*)
   val slow_time = Unsynchronized.ref (Time.fromMilliseconds 100);
@@ -962,6 +1038,7 @@ struct
       NONE => ()
     | SOME (st: state) =>
         (asked true;
+         #hits st := Symtab.map_default (desc 0, 0) (fn n => n + 1) (! (#hits st));
          #ncomp st := ! (#ncomp st) + 1;
          #ring st := (length (! (#stack st)), Time.zeroTime, no, fn n => "FOUND " ^ desc n) :: ! (#ring st);
          if ! (#ncomp st) mod ring_max = 0 then #ring st := take ring_max (! (#ring st)) else ()));
@@ -1048,16 +1125,27 @@ struct
   fun write ({dir, ...}: state) name what text =
     (File.write (Path.explode dir + Path.basic (safe_name name ^ "." ^ what ^ ".txt")) text)
       handle ERROR _ => () | IO.Io _ => ();
-  fun counts_text ({counts, ...}: state) =
-    let val top = take 40 (sort (fn ((_, a), (_, b)) => int_ord (b, a)) (Symtab.dest (! counts)))
+  fun counts_text ({counts, hits, ...}: state) =
+    let
+      val top = take 40 (sort (fn ((_, a), (_, b)) => int_ord (b, a)) (Symtab.dest (! counts)));
+      val all = Symtab.join (fn _ => fn ((c, _), (_, h)) => (c, h))
+        (Symtab.map (fn _ => fn c => (c, 0)) (! counts), Symtab.map (fn _ => fn h => (0, h)) (! hits));
+      val topf = take 40 (sort (fn ((_, (_, a)), (_, (_, b))) => int_ord (b, a)) (Symtab.dest all));
     in "requests computed, by kind and head constants (the 40 most frequent):\n" ^
-      cat_lines (map (fn (d, n) => "  " ^ string_of_int n ^ "\t" ^ d) top) ^ "\n" end;
+      cat_lines (map (fn (d, n) => "  " ^ string_of_int n ^ "\t" ^ d) top) ^ "\n" ^
+      "\nrequests found in the table, by kind and head constants (found, computed; the 40 most found):\n" ^
+      cat_lines (map (fn (d, (c, h)) => "  " ^ string_of_int h ^ "\t" ^ string_of_int c ^ "\t" ^ d) topf) ^ "\n" end;
   fun prof_text ({prof, ...}: state) =
     let val rows = sort (fn ((_, (a, _, _, _)), (_, (b, _, _, _))) => Time.compare (b, a)) (Symtab.dest (! prof))
     in "where the time went: own time (without the requests computed below), entered, " ^
       "requests made that were found, that were computed; who\n" ^
       cat_lines (map (fn (l, (t, n, h, m)) => "  " ^ Time.toString t ^ "s\t" ^ string_of_int n ^
         "\t" ^ string_of_int h ^ "\t" ^ string_of_int m ^ "\t" ^ l) rows) ^ "\n\n" end;
+  fun built_text ({built, ...}: state) =
+    "\nnodes built by substitutions (calls, calls that built something, nodes built; kind):\n" ^
+    cat_lines (map (fn (l, (c, d, m)) => "  " ^ string_of_int c ^ "\t" ^ string_of_int d ^ "\t" ^
+      string_of_int m ^ "\t" ^ l)
+      (sort (fn ((_, (_, _, a)), (_, (_, _, b))) => int_ord (b, a)) (Symtab.dest (! built)))) ^ "\n";
   fun res_text ({res, ...}: state) =
     let val top = take 400 (sort (fn ((_, a), (_, b)) => int_ord (b, a)) (Symtab.dest (! res)))
     in "\nprojection chains not resolved through recorded bodies, by where it stopped " ^
@@ -1066,7 +1154,7 @@ struct
   (*the next declaration*)
   fun next (st as {names, fails, counts, ...}: state) =
     (names := (case ! names of _ :: ns => ns | [] => []); fails := []; #faild st := Inttab.empty; #slow st := []; #slowtab st := Symtab.empty;
-     #prof st := Symtab.empty; #ring st := []; #nleaf st := 0; #last st := Time.now (); counts := Symtab.empty; #res st := Symtab.empty);
+     #prof st := Symtab.empty; #ring st := []; #nleaf st := 0; #last st := Time.now (); counts := Symtab.empty; #res st := Symtab.empty; #built st := Symtab.empty; #hits st := Symtab.empty);
   (*a declaration answered (Lean_Progress.mark): one answered no gets its failures written*)
   fun answered ok =
     (case Thread_Data.get var of
@@ -1107,7 +1195,7 @@ struct
           write state (current state) why
             (why ^ ": " ^ current state ^ "\n\nrequests in progress, the innermost first (" ^
              string_of_int (length frames) ^ " deep; running for, request):\n" ^ cat_lines lines ^
-             (if length frames > 300 then "\n  ..." else "") ^ "\n\n" ^ prof_text state ^ counts_text state ^ res_text state ^
+             (if length frames > 300 then "\n  ..." else "") ^ "\n\n" ^ prof_text state ^ built_text state ^ counts_text state ^ res_text state ^
              "\nrequests that took " ^ Time.toString (! slow_time) ^
              "s or more with nothing that long below them, by kind (how many, their time):\n" ^
              cat_lines tab ^ "\n" ^
@@ -1131,7 +1219,8 @@ struct
          ring = Unsynchronized.ref [], ncomp = Unsynchronized.ref 0, nleaf = Unsynchronized.ref 0,
          marks = Unsynchronized.ref [], slowtab = Unsynchronized.ref Symtab.empty,
          res = Unsynchronized.ref Symtab.empty, res_depth = Unsynchronized.ref 0,
-         res_seen = Unsynchronized.ref false};
+         res_seen = Unsynchronized.ref false, built = Unsynchronized.ref Symtab.empty,
+         hits = Unsynchronized.ref Symtab.empty};
       val _ = Synchronized.change registry (cons (self, state));
       val res = Exn.capture (Thread_Data.setmp var (SOME state) f) ();
       val _ = Synchronized.change registry (filter_out (fn (t, _) => Isabelle_Thread.equal (t, self)));
@@ -1306,17 +1395,22 @@ struct
         else true;
       val kept = filter keep newer;
     in Array.update (log, 0, kept @ older); Array.update (logn, 0, s + length kept) end;
-  fun memo (tab as {ctxs, total, seen, depth, log, logn}: (''c, ''k, 'v) tab)
-      (hc: IntInf.int) (c: ''c) (hk: IntInf.int) (k: ''k) (desc: IntInf.int -> string)
+  fun memo (tab as {ctxs, total, seen, depth, log, logn}: ('c, 'k, 'v) tab)
+      (eqc: 'c -> 'c -> bool) (hc: IntInf.int) (c: 'c) (eqk: 'k -> 'k -> bool) (hk: IntInf.int) (k: 'k)
+      (desc: IntInf.int -> string)
       (failed: 'v -> bool) (f0: unit -> 'v) : 'v =
     let
       (*with debugging on (Lean_Debug), the request on the thread's stack while it is computed*)
       val f = if Lean_Debug.active () then (fn () => Lean_Debug.within desc failed f0) else f0;
       (*the context's table, looked up once*)
-      val ctab = (case lookup ctxs hc (fn (c', _) => c' = c) of SOME (_, t) => SOME t | NONE => NONE);
+      val ctab =
+        Lean_Debug.section "memo context" (fn () =>
+          (case lookup ctxs hc (fn (c', _) => PolyML.pointerEq (c', c) orelse eqc c' c) of SOME (_, t) => SOME t | NONE => NONE));
       val found =
         (case ctab of
-          SOME t => (case lookup t hk (fn (k', _) => k' = k) of SOME (_, vh) => SOME vh | NONE => NONE)
+          SOME t =>
+            Lean_Debug.section "memo request" (fn () =>
+              (case lookup t hk (fn (k', _) => eqk k' k) of SOME (_, vh) => SOME vh | NONE => NONE))
         | NONE => NONE);
     in
       (case found of
@@ -1332,7 +1426,7 @@ struct
               val v = Exn.release (Exn.capture f () before Array.update (depth, 0, d));
               val inner =
                 (case (case ctab of SOME t => SOME t | NONE =>
-                        (case lookup ctxs hc (fn (c', _) => c' = c) of SOME (_, t) => SOME t | NONE => NONE)) of
+                        (case lookup ctxs hc (fn (c', _) => PolyML.pointerEq (c', c) orelse eqc c' c) of SOME (_, t) => SOME t | NONE => NONE)) of
                   SOME t => t
                 | NONE =>
                     let
@@ -1379,7 +1473,7 @@ lemma schk_m2_code [code]:
   "schk_m2 T C r = (case restrict_shr (req_ctx r) (req_fvl r) of (\<Gamma>', _) \<Rightarrow>
      (let r' = req_with \<Gamma>' r; ok = restrict_again_ok (req_ctx r) (req_fvl r); k = req_with cnil r in
       if no_memo r then (if ok then s_dispatch C (schk_m2 T C) r' else s_step C (schk_m2 T C) r') else
-      smemo2 T (hash_tctx \<Gamma>') \<Gamma>' (hash_req k) k (req_text k) resp_failed
+      smemo2 T ctx_same (hash_tctx \<Gamma>') \<Gamma>' req_same (hash_req k) k (req_text k) resp_failed
         (\<lambda>_. if ok then s_dispatch C (schk_m2 T C) r' else s_step C (schk_m2 T C) r')))"
 proof -
   have "schk C r = (case restrict_shr (req_ctx r) (req_fvl r) of (\<Gamma>', _) \<Rightarrow>

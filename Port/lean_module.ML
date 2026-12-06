@@ -2523,6 +2523,8 @@ fun gen_load searching (plan: (string * string list option) option) b path lthy0
          else "all of them") ^
         " (" ^ Time.toString (#elapsed (Timing.result start)) ^ "s)";
     val _ = log lthy0 summary;
+    (*the tables of the checker's code that outlast an evaluation are emptied*)
+    val _ = Lean_Built.clear ();
     val _ =
       log lthy0 ("  prepared in " ^ Time.toString prepared ^ "s (reading " ^ Time.toString t_read ^
         "s, up to the records " ^ Time.toString t_records ^ "s), in all " ^
