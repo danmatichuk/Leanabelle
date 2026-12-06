@@ -22,7 +22,8 @@ namespace Modules
 
 /-- What the roots depend on, through types and values (proofs too), constructors and recursors
     to their types, structures to their projections. -/
-partial def fullCone (env : Environment) (roots : List Name) : NameSet := Id.run do
+partial def fullCone (env : Environment) (roots : List Name) (ov : NameMap Expr := {}) :
+    NameSet := Id.run do
   let mut seen : NameSet := {}
   let mut todo : Array Name := roots.toArray
   while h : todo.size > 0 do
@@ -32,7 +33,9 @@ partial def fullCone (env : Environment) (roots : List Name) : NameSet := Id.run
     seen := seen.insert n
     let some ci := env.find? n | continue
     let mut used : Array Name := ci.type.getUsedConstants
-    if let some v := ci.value? (allowOpaque := true) then used := used ++ v.getUsedConstants
+    -- a replaced proof (`readReplacements`): what replaces it, not what it was
+    if let some v := (ov.get? n).orElse fun _ => ci.value? (allowOpaque := true) then
+      used := used ++ v.getUsedConstants
     match ci with
     | .inductInfo v =>
       used := used ++ v.ctors.toArray ++ v.all.toArray
@@ -49,13 +52,18 @@ partial def fullCone (env : Environment) (roots : List Name) : NameSet := Id.run
 
 end Modules
 
-syntax "#port_cone_modules " str (ident <|> str)+ : command
+syntax "#port_cone_modules " str ("replacing " str)? (ident <|> str)+ : command
 
 elab_rules : command
-  | `(#port_cone_modules $dir:str $ids*) => do
+  | `(#port_cone_modules $dir:str $[replacing $rf:str]? $ids*) => do
     let dir : System.FilePath := dir.getString
     IO.FS.createDirAll dir
     let env0 ← getEnv
+    -- proofs replaced for the export (`Modules.readReplacements`): the replacing constants are
+    -- written with the module of what they replace, as constants that it needs from later modules
+    let repl ← match rf with
+      | some f => Modules.readReplacements env0 f.getString
+      | none => pure {}
     let roots ← ids.toList.mapM fun id =>
       match id.raw.isStrLit? with
       | some s => pure (Modules.nameOfString s)
@@ -63,7 +71,7 @@ elab_rules : command
     -- Init, as in the chain: its implementations first, and its modules count as written
     for m in Modules.chain env0 do
       liftTermElabM <| Modules.generate (Modules.moduleConsts env0 m)
-    let cone := Modules.fullCone env0 roots
+    let cone := Modules.fullCone env0 roots repl
     let isInit (m : Name) : Bool := m.getRoot == `Init
     let mut byMod : Std.HashMap Nat (Array Name) := {}
     for n in cone do
@@ -96,14 +104,20 @@ elab_rules : command
     for i in [0:env0.header.moduleNames.size] do
       let some ns0 := byMod.get? i | continue
       let m := env0.header.moduleNames[i]!
-      mods := mods.push m
       let here := done.push i
       let inChain (c : Name) : Bool := match env0.getModuleIdxFor? c with
         | some j => here.contains j
         | none => true
       let ns := (ns0.qsort (fun a b => a.toString < b.toString)).filter (!writtenForeign.contains ·)
       done := here
-      liftTermElabM <| Modules.generate ns
+      -- a module all of whose constants were written with earlier ones (replacing proofs)
+      if ns.isEmpty then continue
+      mods := mods.push m
+      -- what replaces the proofs of this module's constants, written here
+      let replExtra := Modules.replClosure env0 repl
+        (fun c => !inChain c && !Modules.isImplName c && !writtenForeign.contains c && env0.contains c)
+        ns.toList
+      liftTermElabM <| Modules.generate (ns ++ replExtra.toArray.qsort (fun a b => a.toString < b.toString))
       let env ← getEnv
       let own := ns.foldl (·.insert ·) ({} : NameSet)
       let pool : Array Name := env.constants.map₂.foldl (init := importedImpl) fun acc n _ =>
@@ -123,7 +137,8 @@ elab_rules : command
           if (`Impl).isPrefixOf n && env.contains orig && !ofCone orig then acc
           else acc.insert n
         else acc
-      let foreign := Modules.foreignDeps env inChain writtenForeign ns
+      let foreign := replExtra.foldl (·.insert ·)
+        (Modules.foreignDeps env inChain writtenForeign (ns ++ replExtra.toArray))
       writtenForeign := foreign.foldl (·.insert ·) writtenForeign
       let only := foreign.foldl (·.insert ·) (ns.foldl (·.insert ·) impls)
       let eqs := natOpEqs.foldl (init := []) fun acc (c, es) => if own.contains c then acc ++ es else acc
@@ -131,7 +146,8 @@ elab_rules : command
         if (`ImplAux.Iota).isPrefixOf n && !writtenImpl.contains n &&
             Modules.ownPrefix own (n.replacePrefix `ImplAux.Iota .anonymous)
         then n :: acc else acc
-      let overrides ← liftTermElabM <| Modules.propProjOverrides ns
+      let overrides0 ← liftTermElabM <| Modules.propProjOverrides ns
+      let overrides := repl.foldl (init := overrides0) fun acc n v => acc.insert n v
       let tyOverrides ← liftTermElabM <| Modules.propProjTypeOverrides ns
       let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) (ns.toList ++ eqs) [] (some only)
         overrides (typeOverrides := tyOverrides)
