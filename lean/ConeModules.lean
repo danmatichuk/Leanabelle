@@ -146,9 +146,13 @@ elab_rules : command
         if (`ImplAux.Iota).isPrefixOf n && !writtenImpl.contains n &&
             Modules.ownPrefix own (n.replacePrefix `ImplAux.Iota .anonymous)
         then n :: acc else acc
-      let overrides0 ← liftTermElabM <| Modules.propProjOverrides ns
+      -- projections out of implemented propositions rewritten in everything this file writes:
+      -- the module's constants and those written with it from later modules, the replacing
+      -- proofs among them (`foreign`)
+      let writtenHere := foreign.foldl (·.push ·) ns
+      let overrides0 ← liftTermElabM <| Modules.propProjOverrides writtenHere
       let overrides := repl.foldl (init := overrides0) fun acc n v => acc.insert n v
-      let tyOverrides ← liftTermElabM <| Modules.propProjTypeOverrides ns
+      let tyOverrides ← liftTermElabM <| Modules.propProjTypeOverrides writtenHere
       let written ← dumpToSet env (dir / (m.toString ++ ".sexp")) (ns.toList ++ eqs) [] (some only)
         overrides (typeOverrides := tyOverrides)
       writtenImpl := written.foldl (init := writtenImpl) fun acc n =>
