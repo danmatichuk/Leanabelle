@@ -146,11 +146,10 @@ does not change the value.
   caches of substitution and of term equality) are identities in the logic. Their ML
   (`SMemo`, `SMemo2`, `PMemo`) keeps hash tables of earlier results, keyed by ML equality on the
   key, or by pointer for nodes, which the table keeps alive. Trusted: that a lookup returns `f k`.
-- *Two ways to the same value.* `pchoose T f g = f ()` in the logic; its ML runs `f` for the
-  first uses of a table and `g` after that. Trusted: that at its uses `f ()` and `g ()` are equal
-  (a plain walk and a walk through the table, for equality of terms).
-  `cptr_or a b f = (a = b ∨ f ())` is computed as pointer equality or `f ()`, which is the same
-  value at its uses, where `f ()` is `a = b`.
+  (`pmemo2` runs `f ()` directly for the first uses of its table and through the table after that;
+  either way the result is `f ()` or what the table kept for it.)
+- *Pointer equality.* `cptr_or a b f = (a = b ∨ f ())` is computed as pointer equality or `f ()`.
+  That is the same value at its uses, where `f ()` is `a = b`.
 - *Primitive functions:* hashes as ML on machine integers and string bytes (`hmod`,
   `hash_wlit`), and equality of `cinfo` (the data kept at a term's node) as ML's `=`. What is
   relied on is less than agreement with the HOL definitions: a hash only has to be a function of

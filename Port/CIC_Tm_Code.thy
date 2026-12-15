@@ -835,16 +835,12 @@ text \<open>
   Most comparisons are of small terms, or of terms that share little, and a lookup for every pair
   of nodes costs more there than it saves (the proofs by evaluation of
   \<open>New.Exchange.GridParameters\<close> took a quarter longer with it). So a comparison walks plainly
-  at first and looks pairs up only once it has seen many nodes: \<open>pchoose T f g\<close> is \<open>f ()\<close> in the
-  logic, and \<open>g ()\<close> in the code after the first uses of \<open>T\<close>, where it is used with two ways to
-  the same value.
+  at first and looks pairs up only once it has seen many nodes: the code of \<open>pmemo2 T h a b f\<close>
+  runs \<open>f ()\<close> itself for the first uses of \<open>T\<close>, and through the table after that. Either way its
+  value is \<open>f ()\<close> or one that the table kept for it, so that the choice needs no trust of its own.
 \<close>
-definition pchoose :: "('a, 'v) ptab \<Rightarrow> (unit \<Rightarrow> 'w) \<Rightarrow> (unit \<Rightarrow> 'w) \<Rightarrow> 'w" where
-  "pchoose T f g = f ()"
-
 code_printing
-  constant pmemo2 \<rightharpoonup> (SML) "PMemo.memo2"
-| constant pchoose \<rightharpoonup> (SML) "PMemo.choose"
+  constant pmemo2 \<rightharpoonup> (SML) "(fn t => fn h => fn a => fn b => fn f => PMemo.choose t f (fn () => PMemo.memo2 t h a b f))"
 | constant cptr_or \<rightharpoonup> (SML) "(fn a => fn b => fn f => PolyML.pointerEq (a, b) orelse f ())"
 
 text \<open>What is kept at a node has no terms in it: ML's equality compares it as the logic does.\<close>
@@ -862,28 +858,24 @@ lemma ceq_m_code [code]:
     | XLit l \<Rightarrow> (case b of XLit l' \<Rightarrow> l = l' | _ \<Rightarrow> False)
     | XApp i f x \<Rightarrow> (case b of
           XApp j g y \<Rightarrow> i = j \<and>
-            pchoose T (\<lambda>_. ceq_m T f g \<and> ceq_m T x y)
-              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T f g \<and> ceq_m T x y))
+            pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T f g \<and> ceq_m T x y)
         | _ \<Rightarrow> False)
     | XLam i A c \<Rightarrow> (case b of
           XLam j B e \<Rightarrow> i = j \<and>
-            pchoose T (\<lambda>_. ceq_m T A B \<and> ceq_m T c e)
-              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T c e))
+            pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T c e)
         | _ \<Rightarrow> False)
     | XPi i A c \<Rightarrow> (case b of
           XPi j B e \<Rightarrow> i = j \<and>
-            pchoose T (\<lambda>_. ceq_m T A B \<and> ceq_m T c e)
-              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T c e))
+            pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T c e)
         | _ \<Rightarrow> False)
     | XLet i A v c nd \<Rightarrow> (case b of
           XLet j B w e nd' \<Rightarrow> i = j \<and> nd = nd' \<and>
-            pchoose T (\<lambda>_. ceq_m T A B \<and> ceq_m T v w \<and> ceq_m T c e)
-              (\<lambda>_. pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T v w \<and> ceq_m T c e))
+            pmemo2 T (ci_hash i) a b (\<lambda>_. ceq_m T A B \<and> ceq_m T v w \<and> ceq_m T c e)
         | _ \<Rightarrow> False)
     | XProj i S k e \<Rightarrow> (case b of
           XProj j S' k' e' \<Rightarrow> i = j \<and> S = S' \<and> k = k' \<and> ceq_m T e e'
         | _ \<Rightarrow> False))"
-  by (cases a; cases b) (auto simp: ceq_m_def cptr_or_def pmemo2_def pchoose_def)
+  by (cases a; cases b) (auto simp: ceq_m_def cptr_or_def pmemo2_def)
 
 lemma equal_cexpr_code [code]: "HOL.equal a b = ceq_m PTab a b"
   by (simp add: equal_eq ceq_m_def)
