@@ -84,8 +84,9 @@ A HOL theorem ported from a checked environment rests on:
 - **The loader's table of module data** (`Lean_Blob` in `Port/lean_module.ML`): the declarations
   and proofs of a module are HOL constants without definition (`wires_id`, `wexprs_id`) whose
   generated code looks up the data the loader read from the module file. That evaluation proves
-  only true things requires each key to stand for one value; the loader gives a key its value
-  once, and puts proofs in the table only while one evaluation runs.
+  only true things requires each key to stand for one value throughout a build. The table refuses
+  a second value for a key; each evaluation that reads proofs gets a fresh key, whose proofs are
+  in the table only while it runs and which can never be given a value again.
 
 Not trusted: Lean (its elaborator, kernel and libraries), the exporter, the generated
 implementations, the plans, and the loader's choices of what to load and in which order. If any

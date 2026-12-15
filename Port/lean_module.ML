@@ -95,17 +95,21 @@
 *)
 
 (*The values of wires_id and wexprs_id (CIC_Module): the declarations and proofs of a module, as
-  the loader read them, by key. A key is given a value once; giving it another raises.
+  the loader read them, by key. Evaluation is sound only if a key stands for one value throughout:
+  a key is given a value once, and giving it another raises.
 
   The declarations are read once, when the structure that their constants are compiled into is
-  made (Code_Runtime.code_reflect); that structure keeps them. Proofs are read by each evaluation
-  of a term that names their key: they are in the table only while that runs (with_wexprs), so
-  that a long chain does not keep all of its proofs.*)
+  made (Code_Runtime.code_reflect); that structure keeps them. Proofs are read by the one
+  evaluation that names their key, and are in the table only while it runs (with_wexprs), so that
+  a long chain does not keep all of its proofs. Each such evaluation gets a key of its own (a fresh
+  serial after the caller's name), and the key stays in use after its proofs are dropped: it can
+  never be given a value again.*)
 structure Lean_Blob =
 struct
 
 val wires_tab = Synchronized.var "Lean_Blob.wires" (Symtab.empty: Lean_Wire.wentry list Symtab.table);
 val wexprs_tab = Synchronized.var "Lean_Blob.wexprs" (Symtab.empty: Lean_Wire.wexpr list Symtab.table);
+val wexprs_used = Synchronized.var "Lean_Blob.wexprs_used" Symset.empty;
 
 fun put tab k v =
   Synchronized.change tab (fn t =>
@@ -122,11 +126,16 @@ val put_wires = put wires_tab;
 val wires = get "declarations" wires_tab;
 val wexprs = get "proofs" wexprs_tab;
 
-(*f () with the proofs ps under key k*)
-fun with_wexprs k ps f =
+(*f key with the proofs ps under a fresh key (name, then a serial), used for nothing else*)
+fun with_wexprs name ps f =
   let
+    val k = name ^ "/" ^ serial_string ();
+    val _ =
+      Synchronized.change wexprs_used (fn used =>
+        if Symset.member used k then error ("Lean_Blob: key used before " ^ quote k)
+        else Symset.insert k used);
     val _ = put wexprs_tab k ps;
-    val res = Exn.result f ();
+    val res = Exn.result f k;
     val _ = Synchronized.change wexprs_tab (Symtab.delete_safe k);
   in Exn.release res end;
 
@@ -1354,9 +1363,9 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
               if skip then
                 eval \<^Const>\<open>accepted_seq_stmts_w for V1 i0 W1 \<open>int (off + a)\<close> \<open>int (off + b)\<close>\<close>
               else
-                let val key = run ^ "/" ^ string_of_int k ^ "/" ^ string_of_int a ^ "-" ^ string_of_int b ^ "/proofs"
+                let val name = run ^ "/" ^ string_of_int k ^ "/" ^ string_of_int a ^ "-" ^ string_of_int b ^ "/proofs"
                 in
-                  Lean_Blob.with_wexprs key (map_filter ml_proof sub) (fn () =>
+                  Lean_Blob.with_wexprs name (map_filter ml_proof sub) (fn key =>
                     eval \<^Const>\<open>accepted_seq_w for V1 i0 W1 \<open>int (off + a)\<close> \<open>int (off + b)\<close>
                       \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>)
                 end;
@@ -1494,11 +1503,11 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
             end
           else
             let
-              val key = run ^ "/" ^ string_of_int i ^ "/kept/proofs";
-              val ps = \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>;
+              val name = run ^ "/" ^ string_of_int i ^ "/kept/proofs";
               val okw =
-                Lean_Blob.with_wexprs key (map_filter ml_proof cands) (fn () =>
-                  prove \<^Const>\<open>ok_seq_w for V \<open>at a\<close> \<open>slice W a m\<close> ps\<close>);
+                Lean_Blob.with_wexprs name (map_filter ml_proof cands) (fn key =>
+                  prove \<^Const>\<open>ok_seq_w for V \<open>at a\<close> \<open>slice W a m\<close>
+                    \<^Const>\<open>wexprs_id for \<open>HOLogic.mk_literal key\<close>\<close>\<close>);
             in (@{thm ok_seq_by_w} OF [okw]) RS @{thm ok_seq_ex_I} end)
           handle ERROR msg =>
             let
@@ -1614,7 +1623,7 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                   val proofs =
                     map (fn c => the (proof_of (cand_name c)))
                       (filter (fn CStmt _ => true | _ => false) sub);
-                  val key =
+                  val name =
                     run ^ "/" ^ string_of_int i ^ "/side/" ^ string_of_int s ^ "-" ^ string_of_int e;
                   val heap =
                     (Config.get lthy3 heap_gb * 1024, Time.fromSeconds (Config.get lthy3 heap_min_seconds));
@@ -1632,7 +1641,7 @@ fun commit_batches name refs ({verified, add, fail, side}: ff) skip search secon
                 in
                   Lean_Progress.recording (fn () =>
                     debugging (fn () =>
-                    Lean_Blob.with_wexprs key proofs (fn () =>
+                    Lean_Blob.with_wexprs name proofs (fn key =>
                       paced heap limit (fn () =>
                         Code_Evaluation.dynamic_value_strict lthy3
                           \<^Const>\<open>accepted_seq_w for V \<open>at a\<close> \<open>slice W a m\<close> \<open>int s\<close> \<open>int e\<close>
