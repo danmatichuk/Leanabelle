@@ -100,3 +100,42 @@ session CIC_PIDE_Base = ZFC_in_HOL +
     "HOL-Library.RBT_Mapping"
     "HOL-Library.AList_Mapping"
     "HOL-Library.Code_Target_Numeral"
+
+session W_Universes in "WTypes/Universes" = CIC_Base +
+  description "
+    W-types from the other universe axioms: a copy of the trees in U n (W_copy), with
+    U_trans, U_step, U_omega, U_Pi and U_Sigma only; carving it out as a subset is not available.
+  "
+  options [timeout = 400]
+  theories
+    W_From_Universes
+
+session W_Independence in "WTypes/Independence" = W_Universes +
+  description "
+    U_W does not follow from the other universe axioms: from a family of universes closed under
+    subsets, one that satisfies the other five but not U_W.
+  "
+  options [timeout = 400]
+  theories
+    W_Independence
+
+session W_Model in "WTypes/Model" = CIC_Model +
+  description "
+    A model of W-types without U_W: the trees are represented by their copy in U n (wcopy), in
+    place of the set of trees (Model/CIC_W.thy). A candidate replacement for CIC_W.
+  "
+  options [timeout = 400]
+  sessions
+    W_Universes
+  theories
+    W_Model
+
+session W_Port_Check in "WTypes/Port_Check" = CIC_Port +
+  description "
+    Port/CIC_W_Port.thy on the model of W_Model in place of CIC_W.
+  "
+  options [timeout = 1200]
+  sessions
+    W_Model
+  theories
+    W_Port_Check
