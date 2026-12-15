@@ -80,13 +80,9 @@ A HOL theorem ported from a checked environment rests on:
   there are infinitely many inaccessible cardinals, which is the strength of Lean's own type
   theory; it does not follow from `ZFC_in_HOL`.
 - **The code generator and Poly/ML**: the checker runs as generated code, and its results enter
-  the logic through the oracle `Code_Generator.holds_by_evaluation`.
-- **The loader's table of module data** (`Lean_Blob` in `Port/lean_module.ML`): the declarations
-  and proofs of a module are HOL constants without definition (`wires_id`, `wexprs_id`) whose
-  generated code looks up the data the loader read from the module file. That evaluation proves
-  only true things requires each key to stand for one value throughout a build. The table refuses
-  a second value for a key; each evaluation that reads proofs gets a fresh key, whose proofs are
-  in the table only while it runs and which can never be given a value again.
+  the logic through the oracle `Code_Generator.holds_by_evaluation`. What this covers is set out
+  below: most of the code comes from proved code equations; the ML pieces written by hand that
+  are trusted are listed there.
 
 Not trusted: Lean (its elaborator, kernel and libraries), the exporter, the generated
 implementations, the plans, and the loader's choices of what to load and in which order. If any
@@ -97,6 +93,71 @@ Three build options trade checking for speed: `lean_skip_proofs` (theorems by th
 only), `lean_fast_forward` (what a previous run certified is not checked again) and `lean_trust`
 (nothing checked). Each one is an oracle of its own and shows in `thm_oracles` of everything
 that depends on it.
+
+### How the checker runs as code
+
+Checking an environment is a proof by evaluation: a HOL proposition such as "these entries check
+against this environment" is evaluated by the code generator, and holds by its oracle if the
+evaluation returns `True`. That code comes in three kinds.
+
+**Proved code equations (the usual way).** The checker (`schk`) and everything it runs on are
+HOL definitions. The code generator runs them through code
+equations, each of which is a HOL theorem: the defining equations, or lemmas marked `[code]` that
+give a faster form with a proof that it computes the same. These include:
+
+- abstract code types with proved operations: names as string literals of the target language
+  (`Code_Name_Literal.thy`); terms as a representation whose nodes carry their hash, free
+  variables and loose bound variables (`cexpr`, `Port/CIC_Tm_Code.thy`, by `setup_lifting`);
+  contexts as finite maps (`tctx`); environments as search trees (`Port/Code_Senv_Wire.thy`,
+  `Port/Code_Venv.thy`);
+- normalizing a request to the part of its context it needs before answering it (`req_norm`,
+  `schk_norm`), proved to give the same answer;
+- the environment of each link of a chain, as a constant whose code equation is the theorem that
+  it is the environment of a compiled base (`wenv_exts`).
+
+**Unusual but proved conventions of the loader** (`Port/CIC_Module.thy`, `Port/lean_module.ML`).
+Two conventions keep large environments fast. Neither changes what is proved.
+
+- *Compile once, then drop the equations.* The checks of a batch (`ok_entries_w` and the others)
+  and the environment of each link are compiled into ML structures once, by `code_reflect`, from
+  their proved code equations. The equations are then declared unimplemented, so that later
+  evaluations call the compiled structure instead of translating the checker again. The code is
+  the one generated from proved equations, compiled earlier.
+- *Lean's terms never become HOL terms.* A module's declarations and proofs are not written into
+  the theory as HOL terms, which would be far too large. They are arguments of the evaluated
+  proposition only through two constants without definition, `wires_id key` and
+  `wexprs_id key`. What evaluation establishes is a statement about whatever those constants
+  denote (that the declarations under one key check with the proofs under another), which gives
+  `∃ps. ok_entries C es ps`, and that is all the model needs (`inv_entries_ex`). The proof
+  terms are existentially quantified away, so no proof term appears in any theorem.
+
+**Trusted ML written by hand** (`code_printing`). Here the code of a HOL constant is ML written
+by hand, and the code generator takes it on trust. In each case the constant has a simple HOL
+definition, and the ML is meant to compute the same value faster, or with a side effect that
+does not change the value.
+
+- *The module data* (`Lean_Blob`, `Port/lean_module.ML`): `wires_id` and `wexprs_id` are looked up
+  in a table that the loader fills from the module file. Evaluation is sound only if a key stands
+  for one value throughout a build. The table refuses a second value for a key; each evaluation
+  that reads proofs gets a fresh key, whose proofs are in the table only while it runs and which
+  can never be given a value again.
+- *Memoization.* `smemo T h f k = f k` (`Base/CIC_SRun.thy`, the cache of the checker's requests,
+  through `schk_m T C = schk C`) and `pmemo`, `pmemo2`, `pmemoE` (`Port/CIC_Tm_Code.thy`, the
+  caches of substitution and of term equality) are identities in the logic. Their ML
+  (`SMemo`, `SMemo2`, `PMemo`) keeps hash tables of earlier results, keyed by ML equality on the
+  key, or by pointer for nodes, which the table keeps alive. Trusted: that a lookup returns `f k`.
+- *Two ways to the same value.* `pchoose T f g = f ()` in the logic; its ML runs `f` for the
+  first uses of a table and `g` after that. Trusted: that at its uses `f ()` and `g ()` are equal
+  (a plain walk and a walk through the table, for equality of terms).
+  `cptr_or a b f = (a = b ∨ f ())` is computed as pointer equality or `f ()`, which is the same
+  value at its uses, where `f ()` is `a = b`.
+- *Primitive functions:* hashes as ML on machine integers and string bytes (`hmod`,
+  `hash_wlit`), and equality of `cinfo` (the data kept at a term's node) as ML's `=`. What is
+  relied on is less than agreement with the HOL definitions: a hash only has to be a function of
+  its argument, since equal terms then get equal data, and a lookup that finds a hash also
+  compares the keys.
+- *Side effects around an identity:* `pmark`, `ctx_seen`, `dnote`, `dsec` and `pbuilt` return
+  their argument, and record progress, measurements or debugging output on the way.
 
 ## Limitations
 
