@@ -79,10 +79,6 @@ session Lean_Frontier in Frontier = Lean_Init +
   theories
     Lean_Next
 
-session Lean_Survey in Survey = CIC_Port +
-  theories
-    Lean_Survey
-
 session CIC_Tests in Tests = CIC_Port +
   description "
     Exported Lean environments, checked and ported.
@@ -103,7 +99,7 @@ session CIC_Tests in Tests = CIC_Port +
     Test_Sum
     Test_List
 
-session CIC_PIDE_Base in PIDE_Base = ZFC_in_HOL +
+session CIC_PIDE_Base = ZFC_in_HOL +
   description "
     A base for PIDE sessions on the CIC theories: ZFC_in_HOL with the mappings and code setup that
     the theories of CIC_Base and CIC_Port import from HOL-Library, so that PIDE does not process
