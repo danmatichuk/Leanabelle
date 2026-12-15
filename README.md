@@ -1,5 +1,9 @@
 # Leanabelle: Lean 4 proofs checked in Isabelle/HOL
 
+> **Note on AI use.** Nearly all of the code and documentation in this repository, including
+> the proofs, was written by AI (Claude Code), working under human direction. For an overview
+> of the trust base, see [What is trusted](#what-is-trusted) below.
+
 Leanabelle checks Lean 4 environments, with their proofs, by a type checker for Lean's type
 theory that is defined in Isabelle/HOL and proved sound there, and carries the checked theorems
 over to HOL. A Lean theorem about, say, natural numbers becomes a HOL theorem about HOL's
