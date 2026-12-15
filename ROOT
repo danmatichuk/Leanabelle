@@ -35,6 +35,7 @@ session CIC_Model in Model = CIC_Base +
     CIC_Acc
     CIC_Quot
     CIC_PEmpty
+    CIC_W_Copy
     CIC_W
 
 session CIC_Port in Port = CIC_Model +
@@ -101,41 +102,12 @@ session CIC_PIDE_Base = ZFC_in_HOL +
     "HOL-Library.AList_Mapping"
     "HOL-Library.Code_Target_Numeral"
 
-session W_Universes in "WTypes/Universes" = CIC_Base +
+session W_Independence in "WTypes/Independence" = CIC_Model +
   description "
-    W-types from the other universe axioms: a copy of the trees in U n (W_copy), with
-    U_trans, U_step, U_omega, U_Pi and U_Sigma only; carving it out as a subset is not available.
-  "
-  options [timeout = 400]
-  theories
-    W_From_Universes
-
-session W_Independence in "WTypes/Independence" = W_Universes +
-  description "
-    U_W does not follow from the other universe axioms: from a family of universes closed under
-    subsets, one that satisfies the other five but not U_W.
+    U_W, the set of trees of a W-type in the universes, does not follow from the universe axioms
+    of CIC_Sets: from a family of universes closed under subsets, one that satisfies those axioms
+    but does not contain the trees of the natural numbers.
   "
   options [timeout = 400]
   theories
     W_Independence
-
-session W_Model in "WTypes/Model" = CIC_Model +
-  description "
-    A model of W-types without U_W: the trees are represented by their copy in U n (wcopy), in
-    place of the set of trees (Model/CIC_W.thy). A candidate replacement for CIC_W.
-  "
-  options [timeout = 400]
-  sessions
-    W_Universes
-  theories
-    W_Model
-
-session W_Port_Check in "WTypes/Port_Check" = CIC_Port +
-  description "
-    Port/CIC_W_Port.thy on the model of W_Model in place of CIC_W.
-  "
-  options [timeout = 1200]
-  sessions
-    W_Model
-  theories
-    W_Port_Check

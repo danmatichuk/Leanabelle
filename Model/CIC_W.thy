@@ -1,40 +1,48 @@
 theory CIC_W
-  imports CIC_Model
+  imports CIC_Model CIC_W_Copy
 begin
 
 text \<open>
-  W-types, for inductive types that branch over a type (Mathlib's \<open>WType\<close>): the values in the
-  model of \<open>WType\<close>, \<open>WType.mk\<close> and \<open>WType.rec\<close>, with their types and the equation by which
-  the recursor computes. \<open>WType \<beta>\<close> for \<open>\<beta> : \<alpha> \<rightarrow> Type\<close> is the set of well-founded trees
-  whose nodes are labelled by \<open>a \<in> \<alpha>\<close> and have a child for every element of \<open>\<beta> a\<close>; a node is
-  the pair of its label and the function from \<open>\<beta> a\<close> to its children.
+  W-types in the model, without an axiom of their own: the type \<open>WType\<close> is interpreted by the
+  copy \<open>wcopy\<close> of the trees (\<open>CIC_W_Copy\<close>), whose membership in the universes follows
+  from \<open>U_Pi\<close>, \<open>U_Sigma\<close> and \<open>U_omega\<close>. (The set of trees itself need not be in the
+  universes: that would be an axiom of its own, which does not follow from the others, see
+  \<open>WTypes/Independence\<close>.) A value of \<open>WType\<close> is the code \<open>wenc t\<close> of a tree
+  \<open>t\<close>; \<open>WType.mk\<close> builds the tree of a node from the decoded children and encodes it; the
+  recursor decodes and recurses on the tree. \<open>CIC_W_Port\<close> uses the lemmas
+  \<open>wV_mem\<close>, \<open>wmkV_mem\<close>, \<open>wrecV_mem\<close>, \<open>wrecV_app\<close>, \<open>wF_mem\<close>, \<open>wrec_iota\<close> and \<open>wV_app\<close>, about
+  the types \<open>wT\<close>, \<open>wmkT\<close>, \<open>wrecT\<close>, ...
 \<close>
 
-section \<open>The trees\<close>
-
-inductive_set wset :: "V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V set" for A B where
-  wI: "a \<in> elts A \<Longrightarrow> f = alam (B a) (aapp f) \<Longrightarrow> (\<And>b. b \<in> elts (B a) \<Longrightarrow> aapp f b \<in> wset A B) \<Longrightarrow>
-       vpair a f \<in> wset A B"
-
-text \<open>
-  The universes are closed under W-types: a third AXIOM about them (\<open>CIC_Sets\<close>), which holds of
-  the universes below an inaccessible cardinal that the first one describes, as the closure
-  under dependent pairs does.
-\<close>
-axiomatization where
-  U_W: "A \<in> elts (U n) \<Longrightarrow> (\<And>a. a \<in> elts A \<Longrightarrow> B a \<in> elts (U n)) \<Longrightarrow>
-        small (wset A B) \<and> set (wset A B) \<in> elts (U n)"
+section \<open>The values of \<open>WType\<close>\<close>
 
 definition wtype :: "V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V" where
-  "wtype A B = set (wset A B)"
+  "wtype A B = wcopy A B"
+
+lemma elts_wtype: "elts (wtype A B) = wenc B ` wset A B"
+  by (auto simp: wtype_def wcopy_def elts_tag wenc_def code_mem)
+
+lemma wenc_inj: "inj_on (wenc B) (wset A B)"
+  using code_inj by (auto simp: inj_on_def wenc_def)
 
 lemma wtype_U:
   "A \<in> elts (U n) \<Longrightarrow> (\<And>a. a \<in> elts A \<Longrightarrow> B a \<in> elts (U n)) \<Longrightarrow> wtype A B \<in> elts (U n)"
-  using U_W by (simp add: wtype_def)
+  unfolding wtype_def by (rule W_copy(2))
 
-lemma elts_wtype:
-  "A \<in> elts (U n) \<Longrightarrow> (\<And>a. a \<in> elts A \<Longrightarrow> B a \<in> elts (U n)) \<Longrightarrow> elts (wtype A B) = wset A B"
-  using U_W by (simp add: wtype_def)
+definition wdec :: "V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V \<Rightarrow> V" where
+  "wdec A B = inv_into (wset A B) (wenc B)"
+
+lemma wdec_wenc [simp]: "t \<in> wset A B \<Longrightarrow> wdec A B (wenc B t) = t"
+  by (simp add: wdec_def wenc_inj)
+
+lemma wdec_mem: "x \<in> elts (wtype A B) \<Longrightarrow> wdec A B x \<in> wset A B"
+  by (auto simp: elts_wtype)
+
+lemma wenc_wdec [simp]: "x \<in> elts (wtype A B) \<Longrightarrow> wenc B (wdec A B x) = x"
+  by (auto simp: elts_wtype)
+
+lemma wenc_mem: "t \<in> wset A B \<Longrightarrow> wenc B t \<in> elts (wtype A B)"
+  by (simp add: elts_wtype)
 
 text \<open>The subtrees, along which the recursion goes.\<close>
 definition wsub :: "V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> (V \<times> V) set" where
@@ -68,7 +76,6 @@ qed
 
 section \<open>\<open>WType\<close> and \<open>WType.mk\<close>\<close>
 
-text \<open>At levels \<open>u\<close> (labels) and \<open>v\<close> (branchings): \<open>\<alpha> : Type u\<close>, \<open>\<beta> : \<alpha> \<rightarrow> Type v\<close>.\<close>
 definition brT :: "nat \<Rightarrow> V \<Rightarrow> V" where
   "brT v A = aPi A (\<lambda>_. sortV (Suc v))"
 
@@ -86,10 +93,6 @@ lemma wt_sort:
   "A \<in> elts (sortV (Suc u)) \<Longrightarrow> Bv \<in> elts (brT v A) \<Longrightarrow> wt A Bv \<in> elts (sortV (Suc (max u v)))"
   by (simp add: sortV_def wtype_U A_U brT_U)
 
-lemma elts_wt:
-  "A \<in> elts (sortV (Suc u)) \<Longrightarrow> Bv \<in> elts (brT v A) \<Longrightarrow> elts (wt A Bv) = wset A (aapp Bv)"
-  by (rule elts_wtype[of _ "max u v"]) (simp_all add: A_U brT_U)
-
 definition wV :: "nat \<Rightarrow> nat \<Rightarrow> V" where
   "wV u v = alam (sortV (Suc u)) (\<lambda>A. alam (brT v A) (\<lambda>Bv. wt A Bv))"
 
@@ -103,69 +106,97 @@ lemma wV_app:
   "A \<in> elts (sortV (Suc u)) \<Longrightarrow> Bv \<in> elts (brT v A) \<Longrightarrow> aapp (aapp (wV u v) A) Bv = wt A Bv"
   by (simp add: wV_def)
 
-text \<open>The children of a node with label \<open>a\<close>.\<close>
 definition kidsT :: "nat \<Rightarrow> nat \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V" where
   "kidsT u v A Bv a = aPi (aapp Bv a) (\<lambda>_. aapp (aapp (wV u v) A) Bv)"
 
+text \<open>The node with label \<open>a\<close> and children \<open>f\<close> (a function into codes).\<close>
+definition wnode :: "V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V" where
+  "wnode A B a f = wenc B (vpair a (alam (B a) (\<lambda>b. wdec A B (aapp f b))))"
+
 definition wmkV :: "nat \<Rightarrow> nat \<Rightarrow> V" where
   "wmkV u v = alam (sortV (Suc u)) (\<lambda>A. alam (brT v A) (\<lambda>Bv. alam A (\<lambda>a.
-     alam (kidsT u v A Bv a) (\<lambda>f. vpair a f))))"
+     alam (kidsT u v A Bv a) (\<lambda>f. wnode A (aapp Bv) a f))))"
 
 definition wmkT :: "nat \<Rightarrow> nat \<Rightarrow> V" where
   "wmkT u v = aPi (sortV (Suc u)) (\<lambda>A. aPi (brT v A) (\<lambda>Bv. aPi A (\<lambda>a.
      aPi (kidsT u v A Bv a) (\<lambda>_. aapp (aapp (wV u v) A) Bv))))"
 
+lemma node_tree:
+  assumes a: "a \<in> elts A" and f: "f \<in> elts (aPi (B a) (\<lambda>_. wtype A B))"
+  shows "vpair a (alam (B a) (\<lambda>b. wdec A B (aapp f b))) \<in> wset A B"
+proof (rule wI[OF a])
+  show "alam (B a) (\<lambda>b. wdec A B (aapp f b)) =
+      alam (B a) (aapp (alam (B a) (\<lambda>b. wdec A B (aapp f b))))"
+    by (rule alam_cong) simp
+  fix b assume "b \<in> elts (B a)"
+  then show "aapp (alam (B a) (\<lambda>b. wdec A B (aapp f b))) b \<in> wset A B"
+    using aPi_D[OF f] by (simp add: wdec_mem)
+qed
+
 lemma node_mem:
   assumes A: "A \<in> elts (sortV (Suc u))" and Bv: "Bv \<in> elts (brT v A)" and a: "a \<in> elts A"
     and f: "f \<in> elts (kidsT u v A Bv a)"
-  shows "vpair a f \<in> elts (wt A Bv)"
-proof -
-  have f': "f \<in> elts (aPi (aapp Bv a) (\<lambda>_. wt A Bv))"
-    using f by (simp add: kidsT_def wV_app[OF A Bv])
-  have "vpair a f \<in> wset A (aapp Bv)"
-  proof (rule wI[OF a])
-    show "f = alam (aapp Bv a) (aapp f)" by (rule alam_aapp[OF f', symmetric])
-    fix b assume "b \<in> elts (aapp Bv a)"
-    from aPi_D[OF f' this] show "aapp f b \<in> wset A (aapp Bv)" by (simp add: elts_wt[OF A Bv])
-  qed
-  then show ?thesis by (simp add: elts_wt[OF A Bv])
-qed
+  shows "wnode A (aapp Bv) a f \<in> elts (wt A Bv)"
+  using f node_tree[OF a, of f "aapp Bv"]
+  by (simp add: kidsT_def wV_app[OF A Bv] wnode_def wenc_mem)
 
 lemma wmkV_mem: "wmkV u v \<in> elts (wmkT u v)"
   unfolding wmkV_def wmkT_def by (intro aPi_I) (simp add: wV_app node_mem)
 
 lemma wmkV_app:
   "A \<in> elts (sortV (Suc u)) \<Longrightarrow> Bv \<in> elts (brT v A) \<Longrightarrow> a \<in> elts A \<Longrightarrow> f \<in> elts (kidsT u v A Bv a) \<Longrightarrow>
-   aapp (aapp (aapp (aapp (wmkV u v) A) Bv) a) f = vpair a f"
+   aapp (aapp (aapp (aapp (wmkV u v) A) Bv) a) f = wnode A (aapp Bv) a f"
   by (simp add: wmkV_def)
 
 section \<open>The recursor\<close>
 
-text \<open>One step: the minor premise at the label, the children and the results for them.\<close>
-definition wG :: "V \<Rightarrow> V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V \<Rightarrow> V" where
-  "wG Bv i F t = aapp (aapp (aapp i (vfst t)) (vsnd t))
+text \<open>One step on trees: the minor premise at the label, the codes of the children and the
+  results for them.\<close>
+definition wG :: "V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V \<Rightarrow> V" where
+  "wG A Bv i F t = aapp (aapp (aapp i (vfst t))
+       (alam (aapp Bv (vfst t)) (\<lambda>b. wenc (aapp Bv) (aapp (vsnd t) b))))
      (alam (aapp Bv (vfst t)) (\<lambda>b. F (aapp (vsnd t) b)))"
 
-definition wF :: "V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V" where
-  "wF A Bv i = wfrec (wsub A (aapp Bv)) (wG Bv i)"
+definition wFt :: "V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V" where
+  "wFt A Bv i = wfrec (wsub A (aapp Bv)) (wG A Bv i)"
 
-lemma wF_unfold:
+definition wF :: "V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V \<Rightarrow> V" where
+  "wF A Bv i x = wFt A Bv i (wdec A (aapp Bv) x)"
+
+lemma wFt_unfold:
   assumes t: "vpair a f \<in> wset A (aapp Bv)"
-  shows "wF A Bv i (vpair a f) = aapp (aapp (aapp i a) f) (alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b)))"
+  shows "wFt A Bv i (vpair a f) =
+    aapp (aapp (aapp i a) (alam (aapp Bv a) (\<lambda>b. wenc (aapp Bv) (aapp f b))))
+      (alam (aapp Bv a) (\<lambda>b. wFt A Bv i (aapp f b)))"
 proof -
-  have "alam (aapp Bv a) (\<lambda>b. Wfrec.cut (wF A Bv i) (wsub A (aapp Bv)) (vpair a f) (aapp f b)) =
-      alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b))"
+  have "alam (aapp Bv a) (\<lambda>b. Wfrec.cut (wFt A Bv i) (wsub A (aapp Bv)) (vpair a f) (aapp f b)) =
+      alam (aapp Bv a) (\<lambda>b. wFt A Bv i (aapp f b))"
   proof (rule alam_cong)
     fix b assume "b \<in> elts (aapp Bv a)"
     with t have "(aapp f b, vpair a f) \<in> wsub A (aapp Bv)" by (auto simp: wsub_def)
-    then show "Wfrec.cut (wF A Bv i) (wsub A (aapp Bv)) (vpair a f) (aapp f b) = wF A Bv i (aapp f b)"
+    then show "Wfrec.cut (wFt A Bv i) (wsub A (aapp Bv)) (vpair a f) (aapp f b) = wFt A Bv i (aapp f b)"
       by (simp add: Wfrec.cut_apply)
   qed
-  then have "wG Bv i (Wfrec.cut (wF A Bv i) (wsub A (aapp Bv)) (vpair a f)) (vpair a f) =
-      aapp (aapp (aapp i a) f) (alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b)))"
-    by (simp add: wG_def)
-  with wfrec[OF wf_wsub, of A "aapp Bv" "wG Bv i" "vpair a f"] show ?thesis
-    by (simp add: wF_def)
+  then show ?thesis
+    using wfrec[OF wf_wsub, of A "aapp Bv" "wG A Bv i" "vpair a f"]
+    by (simp add: wFt_def wG_def)
+qed
+
+lemma wF_unfold:
+  assumes A: "A \<in> elts (sortV (Suc u))" and Bv: "Bv \<in> elts (brT v A)" and a: "a \<in> elts A"
+    and f: "f \<in> elts (kidsT u v A Bv a)"
+  shows "wF A Bv i (wnode A (aapp Bv) a f) = aapp (aapp (aapp i a) f) (alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b)))"
+proof -
+  have f': "f \<in> elts (aPi (aapp Bv a) (\<lambda>_. wt A Bv))"
+    using f by (simp add: kidsT_def wV_app[OF A Bv])
+  let ?g = "alam (aapp Bv a) (\<lambda>b. wdec A (aapp Bv) (aapp f b))"
+  have t: "vpair a ?g \<in> wset A (aapp Bv)" by (rule node_tree[OF a f'])
+  have "alam (aapp Bv a) (\<lambda>b. wenc (aapp Bv) (aapp ?g b)) = f"
+    by (subst alam_aapp[OF f', symmetric]) (rule alam_cong, simp add: aPi_D[OF f'])
+  moreover have "alam (aapp Bv a) (\<lambda>b. wFt A Bv i (aapp ?g b)) = alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b))"
+    by (rule alam_cong) (simp add: wF_def)
+  ultimately show ?thesis
+    by (simp add: wF_def wnode_def t wFt_unfold[OF t])
 qed
 
 text \<open>The types of the motive and of the minor premise, at levels \<open>w\<close> (motive), \<open>u\<close> and \<open>v\<close>.\<close>
@@ -179,26 +210,31 @@ definition wminT :: "nat \<Rightarrow> nat \<Rightarrow> V \<Rightarrow> V \<Rig
 
 lemma wF_mem:
   assumes A: "A \<in> elts (sortV (Suc u))" and Bv: "Bv \<in> elts (brT v A)"
-    and i: "i \<in> elts (wminT u v A Bv mo)" and t: "t \<in> elts (wt A Bv)"
-  shows "wF A Bv i t \<in> elts (aapp mo t)"
+    and i: "i \<in> elts (wminT u v A Bv mo)" and x: "x \<in> elts (wt A Bv)"
+  shows "wF A Bv i x \<in> elts (aapp mo x)"
 proof -
-  from t have "t \<in> wset A (aapp Bv)" by (simp add: elts_wt[OF A Bv])
-  then show ?thesis
+  have "wFt A Bv i t \<in> elts (aapp mo (wenc (aapp Bv) t))" if "t \<in> wset A (aapp Bv)" for t
+    using that
   proof (induction rule: wset.induct)
-    case (wI a f)
-    have tw: "vpair a f \<in> wset A (aapp Bv)"
+    case (wI a g)
+    have tw: "vpair a g \<in> wset A (aapp Bv)"
       using wI.hyps wI.IH by (blast intro: wset.wI)
-    have fk: "f \<in> elts (kidsT u v A Bv a)"
+    let ?f = "alam (aapp Bv a) (\<lambda>b. wenc (aapp Bv) (aapp g b))"
+    have fk: "?f \<in> elts (kidsT u v A Bv a)"
+      unfolding kidsT_def wV_app[OF A Bv] by (rule aPi_I) (simp add: wenc_mem wI.hyps(3))
+    have rs: "alam (aapp Bv a) (\<lambda>b. wFt A Bv i (aapp g b)) \<in> elts (aPi (aapp Bv a) (\<lambda>b. aapp mo (aapp ?f b)))"
+      by (rule aPi_I) (simp add: wI.IH)
+    have node: "wnode A (aapp Bv) a ?f = wenc (aapp Bv) (vpair a g)"
     proof -
-      have "alam (aapp Bv a) (aapp f) \<in> elts (aPi (aapp Bv a) (\<lambda>_. wt A Bv))"
-        by (rule aPi_I) (simp add: elts_wt[OF A Bv] wI.hyps(3))
-      then show ?thesis using wI.hyps(2) by (simp add: kidsT_def wV_app[OF A Bv])
+      have "alam (aapp Bv a) (\<lambda>b. wdec A (aapp Bv) (aapp ?f b)) = alam (aapp Bv a) (aapp g)"
+        by (rule alam_cong) (simp add: wI.hyps(3))
+      then show ?thesis using wI.hyps(2) by (simp add: wnode_def)
     qed
-    have rs: "alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b)) \<in> elts (aPi (aapp Bv a) (\<lambda>b. aapp mo (aapp f b)))"
-      by (rule aPi_I) (rule wI.IH)
     from aPi_D[OF aPi_D[OF aPi_D[OF i[unfolded wminT_def] wI.hyps(1)] fk] rs]
-    show ?case by (simp add: wF_unfold[OF tw] wmkV_app[OF A Bv wI.hyps(1) fk])
+    show ?case by (simp add: wFt_unfold[OF tw] wmkV_app[OF A Bv wI.hyps(1) fk] node)
   qed
+  moreover from x have "wdec A (aapp Bv) x \<in> wset A (aapp Bv)" by (rule wdec_mem)
+  ultimately show ?thesis using x by (fastforce simp: wF_def)
 qed
 
 definition wrecT :: "nat \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> V" where
@@ -225,10 +261,6 @@ lemma wrecV_app:
   shows "aapp (aapp (aapp (aapp (aapp (wrecV w u v) A) Bv) mo) i) t = wF A Bv i t"
   using assms by (simp add: wrecV_def)
 
-text \<open>
-  How the recursor computes: at \<open>WType.mk a f\<close> it is the minor premise at \<open>a\<close>, \<open>f\<close> and the
-  recursor at the children.
-\<close>
 lemma wrec_iota:
   assumes A: "A \<in> elts (sortV (Suc u))" and Bv: "Bv \<in> elts (brT v A)"
     and mo: "mo \<in> elts (wmoT w u v A Bv)" and i: "i \<in> elts (wminT u v A Bv mo)"
@@ -237,14 +269,12 @@ lemma wrec_iota:
     aapp (aapp (aapp i a) f) (alam (aapp Bv a) (\<lambda>b.
       aapp (aapp (aapp (aapp (aapp (wrecV w u v) A) Bv) mo) i) (aapp f b)))"
 proof -
-  have node: "vpair a f \<in> wset A (aapp Bv)"
-    using node_mem[OF A Bv a f] by (simp add: elts_wt[OF A Bv])
   have f': "f \<in> elts (aPi (aapp Bv a) (\<lambda>_. aapp (aapp (wV u v) A) Bv))"
     using f by (simp add: kidsT_def)
   have "alam (aapp Bv a) (\<lambda>b. aapp (aapp (aapp (aapp (aapp (wrecV w u v) A) Bv) mo) i) (aapp f b)) =
       alam (aapp Bv a) (\<lambda>b. wF A Bv i (aapp f b))"
     by (rule alam_cong) (simp add: wrecV_app[OF A Bv mo i] aPi_D[OF f'])
-  then show ?thesis by (simp add: wmkV_app[OF A Bv a f] wF_unfold[OF node])
+  then show ?thesis by (simp add: wmkV_app[OF A Bv a f] wF_unfold[OF A Bv a f])
 qed
 
 end

@@ -1,5 +1,5 @@
 theory W_Independence
-  imports W_Universes.W_From_Universes
+  imports CIC_Model.CIC_W_Copy
 begin
 
 text \<open>

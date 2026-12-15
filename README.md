@@ -38,7 +38,8 @@ extended one declaration at a time, each step keeping the invariant `inv` (the m
 - an axiom, with a HOL proof that it holds in the model: `propext`, `funext` (which Lean proves
   from quotients), `Classical.choice` (HOL's choice), `Quot.sound`;
 - a few types given directly in the model: `Nat` and `Eq`, `Acc` (accessibility, for
-  well-founded recursion), `Quot`, `PEmpty`, and W-types (`CIC_W.thy`).
+  well-founded recursion), `Quot`, `PEmpty`, and W-types (`CIC_W.thy`, on a copy of their trees
+  that the universes contain, `CIC_W_Copy.thy`).
 
 **Inductive types by implementation** (`lean/Impl.lean`, `lean/ImplGen.lean`,
 `lean/ImplRose.lean`). Apart from the primitives above, the model has no inductive types.
@@ -78,9 +79,11 @@ A HOL theorem ported from a checked environment rests on:
 
 - **Isabelle**: its kernel and the axioms of Pure and HOL.
 - **`ZFC_in_HOL`** (AFP): its axiom, the type of sets.
-- **Universes**: three axioms about `U` (`Base/CIC_Sets.thy`: `U` is a hierarchy of transitive
+- **Universes**: two axioms about `U` (`Base/CIC_Sets.thy`): `U` is a hierarchy of transitive
   sets closed under dependent function spaces and containing the natural numbers, and closed
-  under dependent pairs; `Model/CIC_W.thy`: closed under W-types). Such a hierarchy exists if
+  under dependent pairs. W-types need no axiom of their own: a copy of their trees is in the
+  universes by these (`Model/CIC_W_Copy.thy`), and the model of W-types is built on it (the trees
+  themselves need not be, `WTypes/Independence`). Such a hierarchy exists if
   there are infinitely many inaccessible cardinals, which is the strength of Lean's own type
   theory; it does not follow from `ZFC_in_HOL`.
 - **The code generator and Poly/ML**: the checker runs as generated code, and its results enter
@@ -183,6 +186,7 @@ does not change the value.
 |---|---|---|
 | `CIC_Base` | `Base/` | the type theory, the semantics, the checker and its soundness proof, reading exports |
 | `CIC_Model` | `Model/` | the model of an environment, step by step; `Acc`, `Quot`, `PEmpty`, W-types |
+| `W_Independence` | `WTypes/Independence/` | that closure under W-types does not follow from the other universe axioms |
 | `CIC_Port` | `Port/` | the base environment, the loader, the bridge to HOL, the axioms of the model |
 | `Lean_Init` | `Modules/` | all of Lean's `Init`, as a chain of modules |
 | `CIC_Tests` | `Tests/` | small exports (in `export/`, written by `lean/`), checked and ported |

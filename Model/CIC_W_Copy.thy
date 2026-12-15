@@ -1,11 +1,11 @@
-theory W_From_Universes
+theory CIC_W_Copy
   imports CIC_Base.CIC_Sets
 begin
 
 text \<open>
   What the axioms of \<open>CIC_Sets\<close> (\<open>U_trans\<close>, \<open>U_step\<close>, \<open>U_omega\<close>, \<open>U_Pi\<close>, \<open>U_Sigma\<close>) give
-  about W-types, without \<open>U_W\<close>. The trees are those of \<open>CIC_W\<close> (copied here, so that the
-  axiom \<open>U_W\<close> of that theory is not imported).
+  about W-types: the set of trees \<open>wset A B\<close> is small, and a copy of it, \<open>wcopy A B\<close>, is in
+  \<open>U n\<close> when \<open>A\<close> and every \<open>B a\<close> are. \<open>CIC_W\<close> models W-types on that copy.
 \<close>
 
 inductive_set wset :: "V \<Rightarrow> (V \<Rightarrow> V) \<Rightarrow> V set" for A B where
