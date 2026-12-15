@@ -212,3 +212,8 @@ and then `isabelle build -d <afp>/thys/ZFC_in_HOL -d . Lean_Init`.
 
 With `CIC_HEAPS=<dir>`, a build writes its heaps there (for a second checkout whose sessions have
 the same names, see `isabelle-component/etc/settings`).
+
+## License
+
+BSD 3-Clause ([LICENSE](LICENSE)), except as listed in [NOTICE](NOTICE). The exports in `export/*.sexp`, which contain declarations of Lean's core library, are under
+the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), as Lean is.
